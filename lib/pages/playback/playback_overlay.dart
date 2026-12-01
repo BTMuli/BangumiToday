@@ -158,6 +158,24 @@ class _PlaybackOverlayController extends ChangeNotifier {
   double audibleVolume = 100;
   _PlaybackFeedback? feedback;
   final menuClosers = <bool Function()>{};
+  final upscalePreparers = <Future<bool> Function(PlaybackUpscaleMode mode)>{};
+  final upscaleCancellers = <void Function(bool resume)>{};
+  final upscalePause = PlaybackTransitionPause();
+
+  void cancelUpscaleTransition({bool resume = false}) {
+    if (!resume) upscalePause.cancel();
+    for (var cancel in List.of(upscaleCancellers)) {
+      cancel(resume);
+    }
+  }
+
+  Future<void> prepareUpscaleTransition(PlaybackUpscaleMode mode) async {
+    // The fullscreen controls mount last; let the visible surface capture.
+    for (var prepare in List.of(upscalePreparers).reversed) {
+      if (_disposed) return;
+      if (await prepare(mode)) return;
+    }
+  }
 
   bool closeMenus() {
     var closed = false;
@@ -199,8 +217,11 @@ class _PlaybackOverlayController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    cancelUpscaleTransition();
     _timer?.cancel();
     menuClosers.clear();
+    upscalePreparers.clear();
+    upscaleCancellers.clear();
     super.dispose();
   }
 }

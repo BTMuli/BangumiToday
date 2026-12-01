@@ -1,0 +1,259 @@
+// Dart imports:
+import 'dart:async';
+
+// Package imports:
+import 'package:flutter_test/flutter_test.dart';
+
+// Project imports:
+import 'package:bangumi_today/core/services/playback_upscaler.dart';
+import 'package:bangumi_today/models/playback/playback_janai_frame_rate.dart';
+import 'package:bangumi_today/models/playback/playback_janai_status.dart';
+import 'package:bangumi_today/models/playback/playback_upscale.dart';
+
+void main() {
+  test('画面捕获完成前不改变滤镜、渲染配置或输出尺寸', () async {
+    var backend = _Backend();
+    var captured = Completer<void>();
+    var release = Completer<void>();
+    var upscaler = _createUpscaler(
+      backend,
+      onBeforeModeChange: (mode) async {
+        backend.events.add('capture:${mode.name}');
+        captured.complete();
+        await release.future;
+      },
+    );
+    _releaseOnTearDown(release);
+
+    upscaler.preferences(PlaybackUpscaleMode.high);
+    await captured.future;
+
+    expect(backend.events, ['capture:high']);
+    expect(backend.shaderWrites, isEmpty);
+    expect(backend.resizes, isEmpty);
+    expect(upscaler.configuredMode, isNull);
+
+    release.complete();
+    await _until(() => upscaler.configuredMode == PlaybackUpscaleMode.high);
+
+    expect(backend.events.first, 'capture:high');
+    expect(backend.shaderWrites, [
+      ['high.glsl'],
+    ]);
+    expect(backend.resizes, [(width: 1920, height: 1080)]);
+  });
+
+  test('等待捕获时新选择淘汰旧计划且不安装旧档位', () async {
+    var backend = _Backend();
+    var captured = Completer<void>();
+    var release = Completer<void>();
+    var targets = <PlaybackUpscaleMode>[];
+    var upscaler = _createUpscaler(
+      backend,
+      onBeforeModeChange: (mode) async {
+        targets.add(mode);
+        if (mode == PlaybackUpscaleMode.standard) {
+          captured.complete();
+          await release.future;
+        }
+      },
+    );
+    _releaseOnTearDown(release);
+
+    upscaler.preferences(PlaybackUpscaleMode.standard);
+    await captured.future;
+    upscaler.preferences(PlaybackUpscaleMode.high);
+    expect(backend.events, isEmpty);
+
+    release.complete();
+    await _until(() => upscaler.configuredMode == PlaybackUpscaleMode.high);
+
+    expect(targets, [PlaybackUpscaleMode.standard, PlaybackUpscaleMode.high]);
+    expect(backend.shaderWrites, [
+      ['high.glsl'],
+    ]);
+    expect(upscaler.selectedMode, PlaybackUpscaleMode.high);
+  });
+
+  test('同档位仅调整视口尺寸不重复捕获画面', () async {
+    var backend = _Backend();
+    var targets = <PlaybackUpscaleMode>[];
+    var upscaler = _createUpscaler(
+      backend,
+      onBeforeModeChange: (mode) async => targets.add(mode),
+    );
+    upscaler.preferences(PlaybackUpscaleMode.standard);
+    await _until(() => upscaler.configuredMode == PlaybackUpscaleMode.standard);
+    expect(targets, [PlaybackUpscaleMode.standard]);
+
+    upscaler.viewport((width: 2560, height: 1440, dpr: 1));
+    await _until(() => upscaler.actualOutput == (width: 2560, height: 1440));
+
+    expect(targets, [PlaybackUpscaleMode.standard]);
+    expect(backend.shaderWrites, [
+      ['standard.glsl'],
+    ]);
+    expect(backend.resizes, [
+      (width: 1920, height: 1080),
+      (width: 2560, height: 1440),
+    ]);
+  });
+
+  test('画面捕获失败仅记录诊断且不阻止超分配置', () async {
+    var backend = _Backend();
+    var errors = <Object>[];
+    var diagnostics = <String>[];
+    var upscaler = _createUpscaler(
+      backend,
+      onBeforeModeChange: (_) async => throw StateError('capture failed'),
+      onError: errors.add,
+      onDiagnostics: diagnostics.add,
+    );
+
+    upscaler.preferences(PlaybackUpscaleMode.high);
+    await _until(() => upscaler.configuredMode == PlaybackUpscaleMode.high);
+
+    expect(errors, isEmpty);
+    expect(upscaler.warning, isNull);
+    expect(upscaler.plan.enabled, isTrue);
+    expect(backend.shaderWrites, [
+      ['high.glsl'],
+    ]);
+    expect(diagnostics, contains(contains('before_mode_change failed error=')));
+  });
+
+  test('关闭超分在旧滤镜清理及输出还原之前捕获', () async {
+    var backend = _Backend();
+    var captured = Completer<void>();
+    var release = Completer<void>();
+    var upscaler = _createUpscaler(
+      backend,
+      onBeforeModeChange: (mode) async {
+        backend.events.add('capture:${mode.name}');
+        if (mode == PlaybackUpscaleMode.off) {
+          captured.complete();
+          await release.future;
+        }
+      },
+    );
+    _releaseOnTearDown(release);
+    upscaler.preferences(PlaybackUpscaleMode.standard);
+    await _until(() => upscaler.configuredMode == PlaybackUpscaleMode.standard);
+    backend.events.clear();
+
+    upscaler.preferences(PlaybackUpscaleMode.off);
+    await captured.future;
+
+    expect(backend.events, ['capture:off']);
+    expect(upscaler.configuredMode, PlaybackUpscaleMode.standard);
+    expect(backend.shaderWrites, hasLength(1));
+    expect(backend.resizes, hasLength(1));
+
+    release.complete();
+    await _until(
+      () => upscaler.configuredMode == null && !upscaler.plan.enabled,
+    );
+
+    expect(backend.events.first, 'capture:off');
+    expect(backend.shaderWrites, [
+      ['standard.glsl'],
+      <String>[],
+    ]);
+    expect(backend.resizes, [(width: 1920, height: 1080), null]);
+  });
+}
+
+PlaybackUpscaler _createUpscaler(
+  _Backend backend, {
+  required Future<void> Function(PlaybackUpscaleMode) onBeforeModeChange,
+  void Function(Object)? onError,
+  void Function(String)? onDiagnostics,
+}) {
+  var upscaler = PlaybackUpscaler(
+    backend: backend,
+    loadShaders: (mode) async => ['${mode.name}.glsl'],
+    onBeforeModeChange: onBeforeModeChange,
+    onChanged: () {},
+    onError: onError ?? (_) {},
+    onDiagnostics: onDiagnostics,
+    debounce: Duration.zero,
+  );
+  backend.upscaler = upscaler;
+  addTearDown(upscaler.close);
+  upscaler.log('vo/gpu', 'info', "GL_RENDERER='NVIDIA Test'");
+  upscaler.viewport((width: 1920, height: 1080, dpr: 1));
+  upscaler.mediaReady(
+    playbackVideoSource(width: 1280, height: 720, gamma: 'bt.1886'),
+  );
+  return upscaler;
+}
+
+void _releaseOnTearDown(Completer<void> release) {
+  addTearDown(() {
+    if (!release.isCompleted) release.complete();
+  });
+}
+
+Future<void> _until(bool Function() condition) async {
+  for (var i = 0; i < 100; i++) {
+    if (condition()) return;
+    await Future<void>.delayed(Duration.zero);
+  }
+  fail('超分状态未完成预期转换');
+}
+
+class _Backend extends PlaybackUpscaleBackend {
+  late final PlaybackUpscaler upscaler;
+  final events = <String>[];
+  final shaderWrites = <List<String>>[];
+  final resizes = <PlaybackPixels?>[];
+  List<String> _shaders = [];
+
+  @override
+  Future<void> command(List<String> arguments) async {
+    events.add('command:${arguments.join(' ')}');
+  }
+
+  @override
+  Future<Object?> read(String property) async => switch (property) {
+    'gpu-dumb-mode' => 'auto',
+    'glsl-shaders' => List<String>.of(_shaders),
+    _ => null,
+  };
+
+  @override
+  Future<void> shaders(List<String> paths) async {
+    events.add('shaders:${paths.join(',')}');
+    _shaders = List<String>.of(paths);
+    shaderWrites.add(_shaders);
+  }
+
+  @override
+  Future<void> resize(PlaybackPixels? size) async {
+    events.add('resize:$size');
+    resizes.add(size);
+    upscaler.texture(size);
+  }
+
+  @override
+  Future<void> prepareJanai(
+    int slot,
+    PlaybackVideoSource source,
+    String renderer,
+  ) async {}
+
+  @override
+  Future<void> janai(int? slot, {PlaybackJanaiFrameRate? frameRate}) async {}
+
+  @override
+  Future<void> janaiFrameRate(PlaybackJanaiFrameRate? value) async {}
+
+  @override
+  Future<PlaybackJanaiStatus?> janaiStatus() async => null;
+
+  @override
+  Future<List<Map<Object?, Object?>>> filterList() async => [];
+
+  @override
+  Future<void> close() async {}
+}

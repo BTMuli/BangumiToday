@@ -122,6 +122,7 @@ class _PlaybackVideoControlsState
   }
 
   void _seekInteraction(bool value) {
+    if (value) widget.overlay.cancelUpscaleTransition(resume: true);
     _seeking = value;
     _showChrome();
   }
@@ -176,6 +177,26 @@ class _PlaybackVideoControlsState
               ),
       ),
     );
+  }
+
+  PlaybackUpscaleMode? get _upscaleTransitionMode {
+    var store = widget.store;
+    var upscaler = store.upscaler;
+    var mode = store.upscaleMode;
+    if (store.loading || store.isOpening || upscaler == null) return null;
+    if (mode == PlaybackUpscaleMode.off) {
+      return upscaler.configuredMode == null && !upscaler.plan.enabled
+          ? mode
+          : null;
+    }
+    if (upscaler.configuredMode != mode ||
+        upscaler.plan.mode != mode ||
+        !upscaler.plan.enabled ||
+        upscaler.actualOutput != upscaler.plan.output ||
+        (mode.isJanai && upscaler.janaiStatus?.active != true)) {
+      return null;
+    }
+    return mode;
   }
 
   @override
@@ -250,6 +271,14 @@ class _PlaybackVideoControlsState
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
+                              _PlaybackUpscaleTransition(
+                                key: ValueKey(item.key),
+                                mode: _upscaleTransitionMode,
+                                selectedMode: widget.store.upscaleMode,
+                                aspectRatio: widget.store.aspectRatio,
+                                store: widget.store,
+                                overlay: widget.overlay,
+                              ),
                               MaterialDesktopVideoControlsTheme(
                                 normal: theme,
                                 fullscreen: theme,

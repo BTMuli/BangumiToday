@@ -115,6 +115,9 @@ class PlaybackStore extends ChangeNotifier {
 
   /// The mounted video surface can leave fullscreen before native teardown.
   Future<void> Function()? beforeVideoDispose;
+
+  /// Captures the visible frame before changing the configured upscale mode.
+  Future<void> Function(PlaybackUpscaleMode)? beforeUpscaleModeChange;
   late final _rateMemory = PlaybackRateMemory(
     read: () => settingsStore.read('playbackRememberedRate'),
     write: (value) => settingsStore.write('playbackRememberedRate', value),
@@ -134,6 +137,9 @@ class PlaybackStore extends ChangeNotifier {
     readUpscaler: () => _mpv.upscaler,
     isClosed: () => _closed,
     onChanged: _notify,
+    onBeforeModeChange: (mode) async {
+      await beforeUpscaleModeChange?.call(mode);
+    },
   );
   late final PlaybackMpvCoordinator _mpv = PlaybackMpvCoordinator(
     playerAllowed: playerAllowed,
@@ -229,6 +235,7 @@ class PlaybackStore extends ChangeNotifier {
   bool get autoMarkWatched => _autoMarkWatched;
   bool get isClosed => _closed;
   bool get isOpening => _openingStatus != null;
+  String get sessionId => _session.id;
   String? get openingStatus => _openingStatus;
   String? get openingFile => isOpening ? _operationFile : null;
 

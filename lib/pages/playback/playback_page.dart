@@ -1,6 +1,7 @@
 // Dart imports:
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 // Flutter imports:
 import 'package:flutter/gestures.dart';
@@ -22,6 +23,7 @@ import '../../core/errors/playback_unavailable.dart';
 import '../../core/logging/log_tool.dart';
 import '../../core/platform_capabilities.dart';
 import '../../core/services/playback_subtitle_files.dart';
+import '../../core/services/playback_transition_pause.dart';
 import '../../core/theme/bt_theme.dart';
 import '../../core/utils/tool_func.dart';
 import '../../core/utils/window_effect.dart';
@@ -61,6 +63,7 @@ part 'playback_overlay.dart';
 part 'playback_seek_bar.dart';
 part 'playback_video_info.dart';
 part 'playback_tensorrt_progress.dart';
+part 'playback_upscale_transition.dart';
 part 'playback_viewport.dart';
 part 'playback_library_panel.dart';
 part 'playback_loading.dart';
@@ -95,6 +98,7 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage> {
     widget.windowMode?.addListener(_onWindowModeChanged);
     _wasActive = _isPlaybackActive;
     _store.beforeVideoDispose = _exitVideoFullscreen;
+    _store.beforeUpscaleModeChange = _overlay.prepareUpscaleTransition;
     _onPlaybackChanged();
     unawaited(_run(_store.refreshHistory));
   }
@@ -165,7 +169,10 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage> {
 
   void _onNavigation() {
     var active = _isPlaybackActive;
-    if (_wasActive && !active) unawaited(_run(_store.pause));
+    if (_wasActive && !active) {
+      _overlay.cancelUpscaleTransition();
+      unawaited(_run(_store.pause));
+    }
     _wasActive = active;
     if (active) _schedulePlaybackNotices();
   }
@@ -222,6 +229,9 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage> {
   void dispose() {
     if (_store.beforeVideoDispose == _exitVideoFullscreen) {
       _store.beforeVideoDispose = null;
+    }
+    if (_store.beforeUpscaleModeChange == _overlay.prepareUpscaleTransition) {
+      _store.beforeUpscaleModeChange = null;
     }
     widget.windowMode?.removeListener(_onWindowModeChanged);
     _overlay.dispose();

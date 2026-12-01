@@ -31,6 +31,7 @@ extension _PlaybackControlCommands on _PlaybackVideoControlsState {
                 width: display.width,
                 height: display.height,
               );
+        widget.overlay.cancelUpscaleTransition();
         await store.pause();
         if (!mounted || store.current?.key != item.key) return;
         await showDialog<void>(
@@ -125,6 +126,7 @@ extension _PlaybackControlCommands on _PlaybackVideoControlsState {
       case _PlaybackCommand.toggle:
       case _PlaybackCommand.play:
       case _PlaybackCommand.pause:
+        overlay.cancelUpscaleTransition();
         var pause =
             command == _PlaybackCommand.pause ||
             (command == _PlaybackCommand.toggle && player.state.playing);
@@ -139,6 +141,7 @@ extension _PlaybackControlCommands on _PlaybackVideoControlsState {
       case _PlaybackCommand.forward5:
       case _PlaybackCommand.back10:
       case _PlaybackCommand.forward10:
+        overlay.cancelUpscaleTransition(resume: true);
         var seconds = switch (command) {
           _PlaybackCommand.back5 => -5,
           _PlaybackCommand.forward5 => 5,
@@ -269,6 +272,7 @@ extension _PlaybackControlCommands on _PlaybackVideoControlsState {
 
   Future<void> _seekChapter(PlaybackChapter chapter) async {
     if (widget.store.loading || !mounted) return;
+    widget.overlay.cancelUpscaleTransition(resume: true);
     await widget.player.seek(chapter.start);
     widget.overlay.show(
       chapter.title,

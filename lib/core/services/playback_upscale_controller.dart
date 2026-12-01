@@ -33,12 +33,14 @@ class PlaybackUpscaleController {
     required this.readUpscaler,
     required this.isClosed,
     required this.onChanged,
+    this.onBeforeModeChange,
   });
 
   final PlaybackSettingsStore settingsStore;
   final PlaybackUpscaler? Function() readUpscaler;
   final bool Function() isClosed;
   final void Function() onChanged;
+  final Future<void> Function(PlaybackUpscaleMode)? onBeforeModeChange;
   PlaybackUpscaleMode _mode = PlaybackUpscaleMode.off;
   bool _tensorRtEnabled = false;
 
@@ -224,6 +226,7 @@ class PlaybackUpscaleController {
         ),
         loadShaders: assets.load,
         onChanged: onChanged,
+        onBeforeModeChange: onBeforeModeChange,
         onError: (error) => BTLogTool.warn('视频超分：$error'),
         onDiagnostics: diagnostics.upscaleEvent,
       )

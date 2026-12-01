@@ -67,6 +67,7 @@ class PlaybackUpscaler {
     required this.loadShaders,
     required this.onChanged,
     required this.onError,
+    this.onBeforeModeChange,
     this.onDiagnostics,
     this.debounce = const Duration(milliseconds: 150),
     this.viewportGrace = const Duration(seconds: 1),
@@ -76,6 +77,7 @@ class PlaybackUpscaler {
   final Future<List<String>> Function(PlaybackUpscaleMode) loadShaders;
   final void Function() onChanged;
   final void Function(Object) onError;
+  final Future<void> Function(PlaybackUpscaleMode)? onBeforeModeChange;
   final void Function(String)? onDiagnostics;
   final Duration debounce;
   final Duration viewportGrace;
@@ -677,6 +679,22 @@ class PlaybackUpscaler {
       );
       var outcome = 'superseded';
       try {
+        var effectiveMode = next.enabled ? next.mode : PlaybackUpscaleMode.off;
+        var beforeModeChange = onBeforeModeChange;
+        if (!_failed &&
+            beforeModeChange != null &&
+            effectiveMode != (_loadedMode ?? PlaybackUpscaleMode.off)) {
+          try {
+            await beforeModeChange(effectiveMode);
+          } catch (error) {
+            // Visual transitions are optional and must never fail playback.
+            _trace(
+              'before_mode_change failed error=$error',
+              generation: generation,
+            );
+          }
+          if (!_current(generation)) continue;
+        }
         if (!next.enabled) {
           // open() may return before the first video-params event. The old
           // shaders are already cleared; keep its output until new parameters
