@@ -21,7 +21,7 @@ class PlaybackShaderCacheService {
 
   Future<PlaybackShaderCache> _getCache() async {
     return _cache ??= PlaybackShaderCache(
-      Directory(await BTFileTool().getAppDataPath('cache/playback/shaders')),
+      Directory(await BTFileTool().getCachePath('playback/shaders')),
     );
   }
 

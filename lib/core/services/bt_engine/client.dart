@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 // Project imports:
 import '../../../core/logging/log_tool.dart';
 import '../../../request/core/client.dart';
+import '../file_service.dart';
 import 'gateway.dart';
 import 'protocol.dart';
 import 'transport.dart';
@@ -99,8 +100,12 @@ class BtEngineClient implements BtEngineGateway {
 
     var engineStatePath = statePath;
     if (engineStatePath == null) {
-      var supportDirectory = await getApplicationSupportDirectory();
-      engineStatePath = path.join(supportDirectory.path, 'bt_download');
+      if (Platform.isMacOS) {
+        engineStatePath = await BTFileTool().getAppDataPath('bt_download');
+      } else {
+        var supportDirectory = await getApplicationSupportDirectory();
+        engineStatePath = path.join(supportDirectory.path, 'bt_download');
+      }
     }
     engineStatePath = path.absolute(engineStatePath);
 

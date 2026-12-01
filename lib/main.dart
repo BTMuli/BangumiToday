@@ -85,6 +85,7 @@ Future<void> main() async {
   // 首帧前读取主题模式并应用窗口材质，让启动加载页与窗口背景在深浅主题下
   // 都与应用主题一致，避免启动阶段先出现白屏。
   var themeMode = ThemeMode.system;
+  String? storageError;
   try {
     await BTLogTool.init();
     await BTSqlite.init();
@@ -92,6 +93,7 @@ Future<void> main() async {
     await applyWindowMaterial(dark: _resolveDark(themeMode));
   } catch (error, stackTrace) {
     _reportUnhandledError(error, stackTrace);
+    if (!BTSqlite.isInitialized) storageError = error.toString();
   }
 
   WindowOptions windowOpts = const WindowOptions(
@@ -104,7 +106,8 @@ Future<void> main() async {
     () async => await windowManager.show(),
   );
 
-  _runApp(BTSplashScreen(themeMode: themeMode));
+  _runApp(BTSplashScreen(errorMessage: storageError, themeMode: themeMode));
+  if (storageError != null) return;
 
   try {
     await _initBackgroundServices();

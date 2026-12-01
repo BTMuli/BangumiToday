@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 // Project imports:
 import '../../core/logging/log_tool.dart';
 import '../../ui/bt_infobar.dart';
+import 'app_data_identity.dart';
 
 /// Cached result of the one-time TensorRT component directory resolution.
 Future<String>? _tensorRtDirectory;
@@ -66,8 +67,19 @@ class BTFileTool {
 
   /// 获取应用数据目录
   Future<String> getAppDataDir() async {
+    if (Platform.isMacOS) {
+      var support = await getApplicationSupportDirectory();
+      return path.join(support.path, appDataIdentity);
+    }
     var dir = await getApplicationDocumentsDirectory();
     return path.join(dir.path, 'BangumiToday');
+  }
+
+  /// 可重建缓存与核心数据分开存放；保留其他平台现有路径。
+  Future<String> getCachePath(String relativePath) async {
+    if (!Platform.isMacOS) return getAppDataPath('cache/$relativePath');
+    var cache = await getApplicationCacheDirectory();
+    return path.join(cache.path, appDataIdentity, relativePath);
   }
 
   /// 获取相对应用数据目录的路径
@@ -154,8 +166,18 @@ class BTFileTool {
   Future<bool> openDir(String dirPath) async {
     var check = await isDirExist(dirPath);
     if (!check) return false;
-    await Process.run('explorer', [dirPath]);
-    return true;
+    try {
+      var result = await Process.run(
+        Platform.isMacOS ? '/usr/bin/open' : 'explorer',
+        [path.absolute(dirPath)],
+        runInShell: false,
+      );
+      if (result.exitCode == 0) return true;
+      BTLogTool.warn('打开目录失败：$dirPath（退出码 ${result.exitCode}）');
+    } on ProcessException catch (error) {
+      BTLogTool.warn('打开目录失败：$dirPath，$error');
+    }
+    return false;
   }
 
   /// 将unit8list写入文件并返回文件路径

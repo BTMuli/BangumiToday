@@ -16,7 +16,7 @@ abstract final class PlaybackCache {
   static Future<void> configure(Player player) async {
     var adapter = NativeUpscaleAdapter(player.platform as NativePlayer);
     try {
-      var root = await BTFileTool().getAppDataPath('cache/playback');
+      var root = await BTFileTool().getCachePath('playback');
       var shaders = await PlaybackShaderCacheService.instance
           .prepareDirectory();
       var demuxer = Directory(path.join(root, 'demuxer'));

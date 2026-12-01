@@ -39,7 +39,7 @@ class AppCacheService {
     var files = BTFileTool();
     return switch (kind) {
       AppCacheKind.playback => DirectoryCache(
-        Directory(await files.getAppDataPath('cache/playback/demuxer')),
+        Directory(await files.getCachePath('playback/demuxer')),
         recursive: true,
       ),
       AppCacheKind.engines => PlaybackEngineCache(

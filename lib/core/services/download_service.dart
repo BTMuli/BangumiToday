@@ -1,3 +1,6 @@
+// Dart imports:
+import 'dart:io';
+
 // Package imports:
 import 'package:dio/dio.dart';
 import 'package:fluent_ui/fluent_ui.dart';
@@ -36,7 +39,9 @@ class BTDownloadTool {
   /// 初始化
   static Future<void> init() async {
     if (instance.isInit) return;
-    downloadDir = await instance.fileTool.getAppDataPath('download');
+    downloadDir = Platform.isMacOS
+        ? await instance.fileTool.getCachePath('torrents')
+        : await instance.fileTool.getAppDataPath('download');
     var check = await instance.fileTool.isDirExist(downloadDir);
     if (!check) {
       BTLogTool.info('Create default download dir');

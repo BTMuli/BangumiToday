@@ -5,6 +5,9 @@ import 'dart:io';
 // Package imports:
 import 'package:hive_ce/hive_ce.dart';
 
+// Project imports:
+import '../services/file_service.dart';
+
 class CacheEntry<T> {
   final T data;
   final DateTime timestamp;
@@ -73,7 +76,12 @@ class BTCacheManager {
   }
 
   Future<void> _initialize() async {
-    _box = await Hive.openBox(_boxName);
+    String? cachePath;
+    if (Platform.isMacOS) {
+      cachePath = await BTFileTool().getCachePath('hive');
+      await Directory(cachePath).create(recursive: true);
+    }
+    _box = await Hive.openBox(_boxName, path: cachePath);
   }
 
   /// 保证缓存箱已经打开。
