@@ -112,7 +112,7 @@ def native_info(path):
             minimum = re.search(r"(?m)^\s*minos (\S+)", block)[1]
         elif command == "LC_VERSION_MIN_MACOSX":
             minimum = re.search(r"(?m)^\s*version (\S+)", block)[1]
-    if minimum is None or version(minimum) > version("13.0"):
+    if minimum is None or version(minimum) > version("15.0"):
         raise ValueError(f"Invalid minimum macOS version {minimum!r}: {path}")
     # LC_ID_DYLIB is deliberately not treated as a load dependency.
     return {"dependencies": dependencies, "rpaths": rpaths, "archs": archs}
@@ -207,7 +207,7 @@ def validate_engine(app):
             raise ValueError(f"Symlink in engine runtime directory: {directory}")
     manifest = json.loads((metadata / "runtime-manifest.json").read_text())
     if (manifest["schemaVersion"] != 1 or manifest["architecture"] != "arm64"
-            or manifest["minimumSystemVersion"] != "13.0"):
+            or manifest["minimumSystemVersion"] not in {"13.0", "15.0"}):
         raise ValueError("Unsupported engine runtime manifest")
     sources = set()
     for entry in manifest["files"]:
@@ -291,8 +291,8 @@ def validate(app, expected_version=None, build_number=None, distribution=False):
         raise ValueError("Missing application bundle identity")
     version(plist["CFBundleShortVersionString"])
     version(plist["CFBundleVersion"])
-    if version(plist["LSMinimumSystemVersion"]) > version("13.0"):
-        raise ValueError("App minimum system version exceeds macOS 13.0")
+    if version(plist["LSMinimumSystemVersion"]) != version("15.0"):
+        raise ValueError("App minimum system version must be macOS 15.0")
     if expected_version is not None and plist["CFBundleShortVersionString"] != expected_version:
         raise ValueError("App version does not match --version")
     if build_number is not None and plist["CFBundleVersion"] != build_number:

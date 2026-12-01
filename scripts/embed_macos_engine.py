@@ -29,15 +29,17 @@ def validate_native(helper: Path):
     if not minimum or "platform MACOS" not in build:
         raise ValueError("Missing macOS deployment target in bt_download")
     version = tuple(int(part) for part in minimum[1].split("."))
-    if version > (13, 0, 0)[:len(version)]:
-        raise ValueError(f"bt_download requires macOS {minimum[1]}, expected <=13.0")
+    if version > (15, 0, 0)[:len(version)]:
+        raise ValueError(f"bt_download requires macOS {minimum[1]}, expected <=15.0")
 
 
 def validate_runtime(runtime: Path):
     manifest = json.loads((runtime / "runtime-manifest.json").read_text())
     if (manifest["schemaVersion"] != 1 or manifest["architecture"] != "arm64"
-            or manifest["minimumSystemVersion"] != "13.0"):
+            or manifest["minimumSystemVersion"] not in {"13.0", "15.0"}):
         raise ValueError("Unsupported bt_download runtime manifest")
+    # A previously built helper targeting 13 can run inside the macOS 15 app.
+    # Preserve its real manifest and binary; new builds are produced at 15.
     sources = set()
     for entry in manifest["files"]:
         source = entry["source"]
