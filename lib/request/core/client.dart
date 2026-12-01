@@ -172,6 +172,7 @@ class BtrClient {
       return;
     }
     var source = _usesSystemProxy ? '系统代理' : '手动代理';
+    if (config.notice case var notice?) BTLogTool.warn('$source：$notice');
     if (!config.isAvailable) {
       BTLogTool.warn('已启用应用代理（$source），但没有可用的代理地址，请求将直连');
       return;

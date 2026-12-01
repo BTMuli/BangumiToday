@@ -54,9 +54,8 @@ void main() {
   });
 
   test('尚未接入系统代理的平台返回直连配置', () async {
-    if (Platform.isWindows) return;
     var resolved = await const ProxySettings().resolve();
     expect(resolved.isAvailable, false);
     expect(resolved.findProxy(Uri.parse('https://example.com')), 'DIRECT');
-  });
+  }, skip: Platform.isWindows || Platform.isMacOS);
 }

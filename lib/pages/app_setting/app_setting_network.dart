@@ -1,3 +1,6 @@
+// Dart imports:
+import 'dart:async';
+
 // Flutter imports:
 import 'package:flutter/services.dart';
 
@@ -33,11 +36,15 @@ class _AppConfigNetworkWidgetState
   final _portController = TextEditingController();
   bool _useSystemProxy = true;
   bool _busy = false;
+  StreamSubscription<void>? _proxySubscription;
 
   @override
   void initState() {
     super.initState();
     _loadDraft(ref.read(appStoreProvider).proxySettings);
+    _proxySubscription = SystemProxyController.changes.listen((_) {
+      if (mounted) setState(() {});
+    });
   }
 
   void _loadDraft(ProxySettings settings) {
@@ -48,6 +55,7 @@ class _AppConfigNetworkWidgetState
 
   @override
   void dispose() {
+    unawaited(_proxySubscription?.cancel());
     _hostController.dispose();
     _portController.dispose();
     super.dispose();
@@ -94,10 +102,12 @@ class _AppConfigNetworkWidgetState
     }
     var config = SystemProxyController.config;
     if (!config.isAvailable) {
-      return '已启用应用代理，但没有可用的代理地址，网络请求当前会直连';
+      return config.notice ?? '已启用应用代理，但没有可用的代理地址，网络请求当前会直连';
     }
     var source = saved.useSystemProxy ? '系统代理' : '手动代理';
-    return '当前生效：${config.describe()}（$source）';
+    var notice = config.notice;
+    return '当前生效：${config.describe()}（$source）'
+        '${notice == null ? '' : '；$notice'}';
   }
 
   @override
@@ -120,7 +130,8 @@ class _AppConfigNetworkWidgetState
         );
     var proxyUnavailable =
         SystemProxyController.enabled &&
-        !SystemProxyController.config.isAvailable;
+        (!SystemProxyController.config.isAvailable ||
+            SystemProxyController.config.notice != null);
     var proxyStatus = _proxyStatus(settings.proxySettings);
     return BTSettingSection(
       icon: FluentIcons.network_tower,

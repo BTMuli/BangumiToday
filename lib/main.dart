@@ -347,7 +347,7 @@ Future<void> _initBackgroundServices() async {
     }),
   );
 
-  if (Platform.isWindows) {
+  if (supportsSystemProxy) {
     unawaited(
       _runOptionalService('系统代理监听', () async {
         await SystemProxyWatchService.instance.start(

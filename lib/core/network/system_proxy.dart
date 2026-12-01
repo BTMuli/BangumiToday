@@ -1,23 +1,24 @@
 // Dart imports:
+import 'dart:async';
 import 'dart:io';
 
-// Project imports:
-import '../../core/logging/log_tool.dart';
-
-/// Windows 当前用户的 Internet 代理配置。
+/// 应用与引擎共用的静态 HTTP/HTTPS 代理配置。
 class SystemProxyConfig {
   /// 构造函数。
   const SystemProxyConfig({
     this.httpProxy,
     this.httpsProxy,
     this.bypass = const <String>[],
+    this.schemeFallback = true,
+    this.notice,
   });
 
   /// 直连配置。
-  const SystemProxyConfig.direct()
+  const SystemProxyConfig.direct({this.notice})
     : httpProxy = null,
       httpsProxy = null,
-      bypass = const <String>[];
+      bypass = const <String>[],
+      schemeFallback = false;
 
   /// 根据 Windows Internet 设置创建代理配置。
   factory SystemProxyConfig.fromWindows({
@@ -69,6 +70,12 @@ class SystemProxyConfig {
   /// 不经过代理的主机匹配规则。
   final List<String> bypass;
 
+  /// Windows / 手动配置沿用缺省协议回退；macOS 按各协议独立开关。
+  final bool schemeFallback;
+
+  /// 不支持或读取失败的原因，也用于标识只采用了部分系统配置。
+  final String? notice;
+
   /// 是否至少配置了一个代理地址。
   bool get isAvailable => httpProxy != null || httpsProxy != null;
 
@@ -103,19 +110,30 @@ class SystemProxyConfig {
         other is SystemProxyConfig &&
             httpProxy == other.httpProxy &&
             httpsProxy == other.httpsProxy &&
+            schemeFallback == other.schemeFallback &&
+            notice == other.notice &&
             _listEquals(bypass, other.bypass);
   }
 
   @override
-  int get hashCode =>
-      Object.hash(httpProxy, httpsProxy, Object.hashAll(bypass));
+  int get hashCode => Object.hash(
+    httpProxy,
+    httpsProxy,
+    schemeFallback,
+    notice,
+    Object.hashAll(bypass),
+  );
 
   /// 转换为下载引擎使用的运行期代理对象。
   Map<String, dynamic> toEngineJson({required bool enabled}) {
     if (!enabled) return const <String, dynamic>{'enabled': false};
 
-    var http = _parseEngineEndpoint(httpProxy);
-    var https = _parseEngineEndpoint(httpsProxy);
+    var http = _parseEngineEndpoint(
+      httpProxy ?? (schemeFallback ? httpsProxy : null),
+    );
+    var https = _parseEngineEndpoint(
+      httpsProxy ?? (schemeFallback ? httpProxy : null),
+    );
     var peer = https ?? http;
     return <String, dynamic>{
       'enabled': true,
@@ -138,8 +156,8 @@ class SystemProxyConfig {
     if (_isBypassed(uri.host)) return 'DIRECT';
 
     var proxy = uri.isScheme('https')
-        ? httpsProxy ?? httpProxy
-        : httpProxy ?? httpsProxy;
+        ? httpsProxy ?? (schemeFallback ? httpProxy : null)
+        : httpProxy ?? (schemeFallback ? httpsProxy : null);
     if (proxy == null || proxy.isEmpty) return 'DIRECT';
 
     // 复用 dart:io 的解析逻辑，支持 host:port、带协议前缀以及认证信息。
@@ -160,9 +178,21 @@ class SystemProxyConfig {
 
   bool _isBypassed(String host) {
     var normalizedHost = host.toLowerCase().replaceFirst(RegExp(r'\.+$'), '');
+    if (normalizedHost.startsWith('[') && normalizedHost.endsWith(']')) {
+      normalizedHost = normalizedHost.substring(1, normalizedHost.length - 1);
+    }
     for (var pattern in bypass) {
-      if (pattern == '<local>' && !normalizedHost.contains('.')) return true;
+      pattern = pattern.toLowerCase();
+      if (pattern == '<local>' &&
+          !normalizedHost.contains('.') &&
+          !normalizedHost.contains(':')) {
+        return true;
+      }
       if (pattern == '*') return true;
+      if (pattern.contains('/')) {
+        if (_matchesSubnet(normalizedHost, pattern)) return true;
+        continue;
+      }
 
       var regex = RegExp(
         "^${RegExp.escape(pattern).replaceAll(r'\*', '.*')}\$",
@@ -170,6 +200,34 @@ class SystemProxyConfig {
       if (regex.hasMatch(normalizedHost)) return true;
     }
     return false;
+  }
+
+  static bool _matchesSubnet(String host, String rule) {
+    var parts = rule.split('/');
+    if (parts.length != 2 || !RegExp(r'^\d+$').hasMatch(parts[1])) return false;
+    var prefix = int.tryParse(parts[1]) ?? -1;
+    var network = parts[0];
+    // macOS also accepts shortened IPv4 networks, for example 169.254/16.
+    if (!network.contains(':')) {
+      var octets = network.split('.');
+      if (octets.length > 4) return false;
+      network = [...octets, ...List.filled(4 - octets.length, '0')].join('.');
+    }
+    var address = InternetAddress.tryParse(host);
+    var subnet = InternetAddress.tryParse(network);
+    if (address == null || subnet == null || address.type != subnet.type) {
+      return false;
+    }
+    var bytes = address.rawAddress;
+    var subnetBytes = subnet.rawAddress;
+    if (prefix < 0 || prefix > bytes.length * 8) return false;
+    for (var index = 0; index < bytes.length && prefix > 0; index++) {
+      var count = prefix >= 8 ? 8 : prefix;
+      var mask = (0xff << (8 - count)) & 0xff;
+      if (bytes[index] & mask != subnetBytes[index] & mask) return false;
+      prefix -= count;
+    }
+    return true;
   }
 
   static _EngineProxyEndpoint? _parseEngineEndpoint(String? value) {
@@ -204,7 +262,7 @@ class SystemProxyConfig {
         }
       }
       return _EngineProxyEndpoint(
-        url: uri.toString(),
+        url: text,
         host: uri.host,
         port: port,
         username: username,
@@ -235,6 +293,7 @@ bool _listEquals<T>(List<T> left, List<T> right) {
 
 /// 为应用内所有 dart:io HTTP 客户端提供统一的代理回调。
 class SystemProxyController {
+  static final _changes = StreamController<void>.broadcast();
   static SystemProxyConfig _config = const SystemProxyConfig.direct();
   static bool _enabled = false;
   static _SystemProxyHttpOverrides? _overrides;
@@ -244,6 +303,8 @@ class SystemProxyController {
 
   /// 当前生效的系统代理配置。
   static SystemProxyConfig get config => _config;
+
+  static Stream<void> get changes => _changes.stream;
 
   /// 当前配置对应的下载引擎运行期代理对象。
   static Map<String, dynamic> get engineProxyConfig =>
@@ -255,8 +316,10 @@ class SystemProxyController {
     required SystemProxyConfig config,
   }) {
     _installOverrides();
+    var changed = _config != config || _enabled != enabled;
     _config = config;
     _enabled = enabled;
+    if (changed) _changes.add(null);
   }
 
   /// 返回 dart:io 使用的 PAC 代理指令。
@@ -300,98 +363,5 @@ class _SystemProxyHttpOverrides extends HttpOverrides {
         _parent?.createHttpClient(context) ?? super.createHttpClient(context);
     client.findProxy = SystemProxyController.findProxy;
     return client;
-  }
-}
-
-/// 读取 Windows 当前用户的系统代理。
-class WindowsSystemProxy {
-  WindowsSystemProxy._();
-
-  static const _internetSettingsKey =
-      r'HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings';
-
-  /// 按开关构建下载引擎运行期代理对象；关闭时始终直连。
-  static Future<Map<String, dynamic>> engineConfig({
-    required bool enabled,
-  }) async {
-    if (!enabled) return const <String, dynamic>{'enabled': false};
-    return (await read()).toEngineJson(enabled: true);
-  }
-
-  /// 读取当前系统代理设置。
-  static Future<SystemProxyConfig> read() async {
-    if (!Platform.isWindows) return const SystemProxyConfig.direct();
-
-    try {
-      var values = await _readRegistryValues();
-      var enabled = _parseDword(values['ProxyEnable']) == 1;
-      var proxyServer = values['ProxyServer'];
-      var autoConfigUrl = values['AutoConfigURL'];
-      var hasAutoConfig =
-          autoConfigUrl != null && autoConfigUrl.trim().isNotEmpty;
-      var config = SystemProxyConfig.fromWindows(
-        enabled: enabled,
-        proxyServer: proxyServer,
-        proxyOverride: values['ProxyOverride'],
-      );
-      if (enabled && !config.isAvailable) {
-        if (hasAutoConfig) {
-          BTLogTool.warn('Windows 系统代理使用自动配置脚本，应用暂不支持，请求将直连');
-        } else if (_onlyUnsupportedScheme(proxyServer)) {
-          BTLogTool.warn('Windows 系统代理仅提供 SOCKS 代理，应用暂不支持，请求将直连');
-        } else {
-          BTLogTool.warn('Windows 系统代理已启用但没有可用的代理地址，请求将直连');
-        }
-      }
-      if (!enabled && hasAutoConfig) {
-        BTLogTool.warn('Windows 系统代理使用自动配置脚本，应用暂不支持，请求将直连');
-      }
-      return config;
-    } catch (error) {
-      BTLogTool.warn('读取 Windows 系统代理失败：$error');
-      return const SystemProxyConfig.direct();
-    }
-  }
-
-  /// `ProxyServer` 是否只包含应用不支持的协议（例如 `socks=`）。
-  static bool _onlyUnsupportedScheme(String? proxyServer) {
-    if (proxyServer == null) return false;
-    var hasScheme = false;
-    for (var part in proxyServer.split(';')) {
-      var separator = part.indexOf('=');
-      if (separator <= 0) return false;
-      var scheme = part.substring(0, separator).trim().toLowerCase();
-      hasScheme = true;
-      if (scheme != 'http' && scheme != 'https') return true;
-    }
-    return hasScheme;
-  }
-
-  static Future<Map<String, String>> _readRegistryValues() async {
-    var result = await Process.run('reg.exe', [
-      'query',
-      _internetSettingsKey,
-    ], runInShell: false);
-    if (result.exitCode != 0) {
-      throw StateError('reg.exe exited with code ${result.exitCode}');
-    }
-
-    var values = <String, String>{};
-    var valuePattern = RegExp(r'^\s+(\S+)\s+REG_\S+\s+(.+?)\s*$');
-    for (var line in result.stdout.toString().split(RegExp(r'\r?\n'))) {
-      var match = valuePattern.firstMatch(line);
-      if (match == null) continue;
-      values[match.group(1)!] = match.group(2)!.trim();
-    }
-    return values;
-  }
-
-  static int? _parseDword(String? value) {
-    if (value == null) return null;
-    value = value.trim().toLowerCase();
-    if (value.startsWith('0x')) {
-      return int.tryParse(value.substring(2), radix: 16);
-    }
-    return int.tryParse(value);
   }
 }
