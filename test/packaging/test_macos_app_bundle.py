@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import plistlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,7 +51,7 @@ class MacAppBundleTest(unittest.TestCase):
         for name in ("THIRD_PARTY_NOTICES.txt", "licenses/curl.txt", "sbom.spdx.json"):
             content = b'{"spdxVersion":"SPDX-2.3"}' if name.endswith("json") else b"license"
             self.file("Contents/Resources/bt_download/" + name, content)
-        manifest = {"schemaVersion": 1, "architecture": "arm64", "minimumSystemVersion": "13.0", "files": []}
+        manifest = {"schemaVersion": 1, "architecture": "arm64", "minimumSystemVersion": "15.0", "files": []}
         for source in ("bt_download", "THIRD_PARTY_NOTICES.txt", "licenses/curl.txt", "sbom.spdx.json"):
             destination = "Helpers/bt_download" if source == "bt_download" else "Resources/bt_download/" + source
             manifest["files"].append({"source": source, "bundlePath": destination,
@@ -60,9 +61,9 @@ class MacAppBundleTest(unittest.TestCase):
         return path, manifest
 
     def test_version_comparison_pads_components(self):
-        self.assertEqual(bundle.version("13"), bundle.version("13.0.0"))
-        self.assertLess(bundle.version("12.9"), bundle.version("13.0"))
-        for value in ("13.0-beta", "13.0.0.1", None):
+        self.assertEqual(bundle.version("15"), bundle.version("15.0.0"))
+        self.assertLess(bundle.version("14.9"), bundle.version("15.0"))
+        for value in ("15.0-beta", "15.0.0.1", None):
             with self.assertRaises(ValueError):
                 bundle.version(value)
 
@@ -97,6 +98,37 @@ class MacAppBundleTest(unittest.TestCase):
         self.helper.write_bytes(b"changed after signing")
         with self.assertRaisesRegex(ValueError, "checksum"):
             bundle.validate_engine(self.app)
+
+    def test_engine_accepts_real_lower_target_metadata_without_relabeling(self):
+        path, manifest = self.engine()
+        manifest["minimumSystemVersion"] = "13.0"
+        path.write_text(json.dumps(manifest))
+        before = path.read_bytes()
+        bundle.validate_engine(self.app)
+        self.assertEqual(path.read_bytes(), before)
+        manifest["minimumSystemVersion"] = "16.0"
+        path.write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, "runtime manifest"):
+            bundle.validate_engine(self.app)
+
+    def test_app_requires_exact_current_minimum_system_version(self):
+        self.engine()
+        for resource in ("FlutterMacOS.framework", "App.framework/Resources/flutter_assets"):
+            (self.app / "Contents/Frameworks" / resource).mkdir(parents=True)
+        plist = {"CFBundleExecutable": "app", "CFBundlePackageType": "APPL",
+                 "CFBundleIdentifier": "test.bangumi.today", "CFBundleShortVersionString": "1.0",
+                 "CFBundleVersion": "1", "LSMinimumSystemVersion": "15.0"}
+        target = self.app / "Contents/Info.plist"
+        with patch.object(bundle, "validate_dependencies", return_value=2), \
+                patch.object(bundle, "validate_signature"), patch.object(bundle, "tool"):
+            for minimum in ("13.0", "14.0", "16.0"):
+                plist["LSMinimumSystemVersion"] = minimum
+                target.write_bytes(plistlib.dumps(plist))
+                with self.assertRaisesRegex(ValueError, "must be macOS 15.0"):
+                    bundle.validate(self.app)
+            plist["LSMinimumSystemVersion"] = "15.0"
+            target.write_bytes(plistlib.dumps(plist))
+            self.assertEqual(bundle.validate(self.app)[2], 2)
 
     def test_engine_manifest_rejects_traversal_and_missing_license(self):
         path, manifest = self.engine()
@@ -152,9 +184,15 @@ Load command 3
         tool.return_value = "x86_64"
         with self.assertRaisesRegex(ValueError, "arm64"):
             bundle.native_info(self.main)
-        tool.side_effect = ["arm64", "header\nLoad command 0\n cmd LC_BUILD_VERSION\n platform 1\n minos 14.0\n"]
+        tool.side_effect = ["arm64", "header\nLoad command 0\n cmd LC_BUILD_VERSION\n platform 1\n minos 16.0\n"]
         with self.assertRaisesRegex(ValueError, "minimum"):
             bundle.native_info(self.main)
+
+    @patch.object(bundle, "tool")
+    def test_native_parser_accepts_current_and_lower_binary_targets(self, tool):
+        for minimum in ("13.0", "15.0"):
+            tool.side_effect = ["arm64", "header\nLoad command 0\n cmd LC_BUILD_VERSION\n platform 1\n minos " + minimum + "\n"]
+            self.assertIn("arm64", bundle.native_info(self.main)["archs"])
 
     def test_transitive_dependencies_use_inherited_rpaths(self):
         first = self.file("Contents/Frameworks/libFirst.dylib")

@@ -66,6 +66,24 @@ class EngineBundleTest(unittest.TestCase):
         self.assertIn("boost-asio", [p["name"] for p in sbom["packages"]])
         self.assertTrue((self.runtime / "licenses/boost-asio.txt").is_file())
         self.assertEqual(self.manifest()["architecture"], "arm64")
+        self.assertEqual(self.manifest()["minimumSystemVersion"], "15.0")
+
+    @patch.object(embedding, "validate_native")
+    def test_previous_lower_target_runtime_is_verified_without_relabeling(self, native):
+        manifest = self.manifest()
+        manifest["minimumSystemVersion"] = "13.0"
+        self.write_manifest(manifest)
+        previous = (self.runtime / "runtime-manifest.json").read_bytes()
+        self.assertEqual(embedding.validate_runtime(self.runtime)["minimumSystemVersion"], "13.0")
+        embedding.embed(self.runtime, self.contents)
+        self.assertEqual((self.runtime / "runtime-manifest.json").read_bytes(), previous)
+        shipped = json.loads((self.contents / "Resources/bt_download/runtime-manifest.json").read_text())
+        self.assertEqual(shipped["minimumSystemVersion"], "13.0")
+        native.assert_called()
+        manifest["minimumSystemVersion"] = "16.0"
+        self.write_manifest(manifest)
+        with self.assertRaisesRegex(ValueError, "runtime manifest"):
+            embedding.validate_runtime(self.runtime)
 
     def test_build_only_management_port_remains_in_sbom_without_fake_license(self):
         status = self.installed / "vcpkg/status"
@@ -144,8 +162,14 @@ class EngineBundleTest(unittest.TestCase):
         native.side_effect = ["arm64", "helper:\n\t/opt/homebrew/lib/libcurl.dylib (compatibility 1.0)\n"]
         with self.assertRaisesRegex(ValueError, "Non-system"):
             embedding.validate_native(self.helper)
-        native.side_effect = ["arm64", "helper:\n\t/usr/lib/libc++.1.dylib (compatibility 1.0)", "", "platform MACOS\n minos 14.0"]
-        with self.assertRaisesRegex(ValueError, "14.0"):
+        native.side_effect = ["arm64", "helper:\n\t/usr/lib/libc++.1.dylib (compatibility 1.0)", "", "platform MACOS\n minos 16.0"]
+        with self.assertRaisesRegex(ValueError, "16.0"):
+            embedding.validate_native(self.helper)
+
+    @patch.object(embedding, "tool")
+    def test_native_probe_accepts_existing_and_current_deployment_targets(self, native):
+        for minimum in ("13.0", "15.0"):
+            native.side_effect = ["arm64", "helper:\n\t/usr/lib/libc++.1.dylib (compatibility 1.0)", "", "platform MACOS\n minos " + minimum]
             embedding.validate_native(self.helper)
 
 

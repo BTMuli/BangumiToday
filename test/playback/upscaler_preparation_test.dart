@@ -13,6 +13,37 @@ import 'package:bangumi_today/models/playback/playback_upscale.dart';
 const _budgetFailure = 'AnimeJaNai exceeded the frame budget for three windows';
 
 void main() {
+  test('Core ML 准备状态只读快照，不发送 TensorRT poll 命令', () async {
+    var backend = _Backend()..coreMl = true;
+    var upscaler = _createUpscaler(backend);
+    await _enableQuality(upscaler, backend);
+    backend.reportedStatus = const PlaybackJanaiStatus(
+      phase: 'preparing',
+      backend: 'coreml',
+      reason: '',
+      backendReason: '',
+      frames: 0,
+      gpuMilliseconds: 0,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 2100));
+    expect(upscaler.janaiStatus?.preparing, isTrue);
+    expect(backend.commands.where((args) => args.contains('poll')), isEmpty);
+  });
+
+  test('Core ML 在原生滤镜内更新倍速选帧，不插入 lavfi', () async {
+    var backend = _Backend()..coreMl = true;
+    var upscaler = _createUpscaler(backend);
+    upscaler.log('libmpv_render', 'v', "GL_RENDERER='Apple M2'");
+    await _enableQuality(upscaler, backend);
+    upscaler.playbackRate(2);
+    await _until(() => backend._frameRate?.playbackRate == 2);
+    expect(upscaler.configuredMode, PlaybackUpscaleMode.janaiQuality);
+    expect(upscaler.warning, isNull);
+    expect((await backend.filterList()).map((entry) => entry['name']), [
+      'bt_animejanai',
+    ]);
+  });
+
   test('本次准备写入引擎后，同尺寸切集复用已准备记录', () async {
     var backend = _Backend()..publishEngineOnPrepare = true;
     var upscaler = _createUpscaler(backend);
@@ -228,6 +259,17 @@ Future<void> _settle() async {
 }
 
 class _Backend extends PlaybackUpscaleBackend {
+  bool coreMl = false;
+  @override
+  String get janaiFilterName => coreMl ? 'bt_animejanai' : 'animejanai';
+  @override
+  String get janaiBackendName => coreMl ? 'coreml' : 'tensorrt';
+  @override
+  bool get nativeFrameSelection => coreMl;
+  @override
+  bool get pollsJanaiPreparation => !coreMl;
+  PlaybackJanaiStatus? reportedStatus;
+  final commands = <List<String>>[];
   late final PlaybackUpscaler upscaler;
   final preparations = <Completer<void>>[];
   final installs = <int?>[];
@@ -256,7 +298,9 @@ class _Backend extends PlaybackUpscaleBackend {
   }
 
   @override
-  Future<void> command(List<String> arguments) async {}
+  Future<void> command(List<String> arguments) async {
+    commands.add(arguments);
+  }
 
   @override
   Future<Object?> read(String property) async => switch (property) {
@@ -289,11 +333,11 @@ class _Backend extends PlaybackUpscaleBackend {
   }
 
   @override
-  Future<PlaybackJanaiStatus?> janaiStatus() async => null;
+  Future<PlaybackJanaiStatus?> janaiStatus() async => reportedStatus;
 
   @override
   Future<List<Map<Object?, Object?>>> filterList() async => [
-    if (_frameRate != null)
+    if (_frameRate != null && !coreMl)
       {
         'name': 'lavfi',
         'label': PlaybackUpscaleBackend.janaiFrameRateLabel,
@@ -302,7 +346,7 @@ class _Backend extends PlaybackUpscaleBackend {
       },
     if (installedSlot != null)
       {
-        'name': 'animejanai',
+        'name': janaiFilterName,
         'label': PlaybackUpscaleBackend.janaiFilterLabel,
         'enabled': true,
         'params': {'slot': '$installedSlot', 'conf': 'test.conf'},
