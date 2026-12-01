@@ -59,6 +59,7 @@ final _applicationExit = ApplicationExitCoordinator(
   onCancelled: PlaybackTensorRtPrecompile.resumeAfterCancelledExit,
 );
 Timer? _rssStartupTimer;
+Future<void>? _mainStartup;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -67,13 +68,20 @@ Future<void> main() async {
       FocusHighlightStrategy.alwaysTraditional;
   // 每个独立窗口都有自己的 Dart isolate，必须在分派入口前安装处理器。
   _configureErrorHandling();
-  if (Platform.isWindows) {
+  if (supportsPlaybackWindow) {
     var window = await WindowController.fromCurrentEngine();
     if (window.arguments.isNotEmpty) {
       await startPlaybackWindow(window);
       return;
     }
   }
+  MacDesktopService.instance.attachApplicationExit(_exitApplication);
+  // 主服务初始化与退出清理不能同时操作存储或下载引擎。
+  _mainStartup = _startMainApplication();
+  await _mainStartup;
+}
+
+Future<void> _startMainApplication() async {
   AppLifecycleListener(
     onExitRequested: () async {
       return await _exitApplication()
@@ -117,7 +125,9 @@ Future<void> main() async {
 
   try {
     await _initBackgroundServices();
-    if (Platform.isWindows) globalContainer.read(playbackWindowServiceProvider);
+    if (supportsPlaybackWindow) {
+      globalContainer.read(playbackWindowServiceProvider);
+    }
     await _runOptionalService('macOS 桌面菜单', () async {
       await MacDesktopService.instance.initialize(
         readKeepRunning: BtsAppConfig().readMinimizeToTray,
@@ -155,22 +165,26 @@ Future<void> _initDesktopTray() async {
   });
 }
 
-/// macOS 的显式退出先交给 Flutter，再由 onExitRequested 统一执行清理。
+/// macOS 的显式退出由 AppDelegate 向主引擎请求清理，再批准原生终止。
 Future<bool> _requestApplicationExit() async {
   if (!Platform.isMacOS) return _exitApplication();
-  return await ServicesBinding.instance.exitApplication(
-        AppExitType.cancelable,
-      ) ==
-      AppExitResponse.exit;
+  return MacDesktopService.instance.requestApplicationExit();
 }
 
 Future<bool> _exitApplication() => _applicationExit.request();
 
 Future<bool> _performApplicationExit() async {
-  var playbackWindow = Platform.isWindows
+  try {
+    await _mainStartup;
+  } catch (error) {
+    BTLogTool.warn('主窗口启动未完成，清理已创建的资源：$error');
+  }
+  var playbackWindow =
+      supportsPlaybackWindow &&
+          globalContainer.read(playbackWindowServiceProvider.exists)
       ? globalContainer.read(playbackWindowServiceProvider)
       : null;
-  if (playbackWindow != null) {
+  if (Platform.isWindows && playbackWindow != null) {
     var childPrecompiling = await playbackWindow.isTensorRtPrecompiling();
     if ((childPrecompiling || PlaybackTensorRtPrecompile.isRunning) &&
         !await _confirmExitDuringTensorRtPrecompile()) {
@@ -183,7 +197,11 @@ Future<bool> _performApplicationExit() async {
   var playbackReleased = await _runExitStep(
     '播放器',
     playbackWindow?.shutdown ??
-        globalContainer.read(playbackStoreProvider).shutdown,
+        () async {
+          if (globalContainer.read(playbackStoreProvider.exists)) {
+            await globalContainer.read(playbackStoreProvider).shutdown();
+          }
+        },
     // 播放器为队列、存储、界面与原生释放分别控制退出预算。
     timeout: null,
   );
@@ -246,11 +264,11 @@ Future<bool> _performApplicationExit() async {
   await _runExitStep('网络客户端', () async {
     BtrClient.disposeAll();
   });
-  await _runExitStep(
-    '账号存储',
-    globalContainer.read(bgmUserStoreProvider.notifier).settleWrites,
-    timeout: null,
-  );
+  await _runExitStep('账号存储', () async {
+    if (globalContainer.read(bgmUserStoreProvider.exists)) {
+      await globalContainer.read(bgmUserStoreProvider.notifier).settleWrites();
+    }
+  }, timeout: null);
   await _runExitStep('应用状态', () async {
     globalContainer.dispose();
   });
@@ -273,7 +291,7 @@ Future<bool> _performApplicationExit() async {
   await _runExitStep('系统托盘', BTDesktopTrayService.instance.dispose);
   if (Platform.isMacOS) {
     await _runExitStep('macOS 桌面菜单', MacDesktopService.instance.dispose);
-    // AppExitResponse.exit 交给 Flutter 的原生终止处理器；此处不再次请求退出。
+    // AppDelegate 等待本次清理结果后批准终止；此处不再次请求退出。
   } else {
     await _runExitStep('主窗口', windowManager.destroy);
   }

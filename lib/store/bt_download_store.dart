@@ -13,6 +13,7 @@ import 'package:window_manager/window_manager.dart';
 import '../core/errors/playback_unavailable.dart';
 import '../core/logging/log_tool.dart';
 import '../core/network/system_proxy.dart';
+import '../core/platform_capabilities.dart';
 import '../core/services/bt_engine_client.dart';
 import '../core/services/download_playback.dart';
 import '../core/services/file_service.dart';
@@ -250,7 +251,7 @@ class BtDownloadStore extends Notifier<BtDownloadState> {
     if (!_injected) {
       var bindings = _BtDownloadStoreBindings(
         openPlayback: ({required filePath, subject}) async {
-          if (Platform.isWindows) {
+          if (supportsPlaybackWindow) {
             await ref
                 .read(playbackWindowServiceProvider)
                 .open(filePath: filePath, subject: subject);

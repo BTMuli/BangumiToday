@@ -1,6 +1,3 @@
-// Dart imports:
-import 'dart:io';
-
 // Package imports:
 import 'package:file_selector/file_selector.dart';
 import 'package:fluent_ui/fluent_ui.dart';
@@ -8,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as path;
 
 // Project imports:
+import '../../core/platform_capabilities.dart';
 import '../../core/services/playback_subtitle_files.dart';
 import '../../core/services/playback_window_service.dart';
 import '../../models/playback/playback_item.dart';
@@ -38,7 +36,7 @@ Future<void> openLocalPlaybackFile(
   int? subject,
 }) async {
   var child = ref.read(isPlaybackWindowProvider);
-  if (Platform.isWindows && !child) {
+  if (supportsPlaybackWindow && !child) {
     await ref
         .read(playbackWindowServiceProvider)
         .open(filePath: filePath, subject: subject);
@@ -64,7 +62,7 @@ String consumePlaybackError(WidgetRef ref, Object error) {
   var message = error.toString();
   var store = ref.read(playbackStoreProvider);
   if (store.error == message) store.clearError();
-  if (Platform.isWindows && !ref.read(isPlaybackWindowProvider)) {
+  if (supportsPlaybackWindow && !ref.read(isPlaybackWindowProvider)) {
     var windows = ref.read(playbackWindowServiceProvider);
     if (windows.error == message) windows.clearError();
   }

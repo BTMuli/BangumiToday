@@ -14,7 +14,8 @@ extension _PlaybackControlBar on _PlaybackVideoControlsState {
     // Reserve audio output and upscale buttons before adding optional controls.
     var bottomWidth = width - 52 - (Platform.isWindows ? 34 : 0);
     // 独立播放器窗口只有视频，顶栏顺带承担拖动、置顶与窗口按钮。
-    var frameless = widget.windowMode != null && !isFullscreen(context);
+    var windowed = widget.windowMode != null && !_isVideoFullscreen;
+    var frameless = windowed && !widget.windowMode!.usesNativeWindowControls;
     return MaterialDesktopVideoControlsThemeData(
       buttonBarHeight: 48,
       buttonBarButtonSize: 20,
@@ -97,7 +98,7 @@ extension _PlaybackControlBar on _PlaybackVideoControlsState {
             key: const ValueKey('playback-settings'),
           ),
         ),
-        if (frameless) ...[
+        if (windowed)
           Builder(
             builder: (buttonContext) => _videoIconButton(
               _PlaybackOnTopIcon(
@@ -120,6 +121,7 @@ extension _PlaybackControlBar on _PlaybackVideoControlsState {
               ),
             ),
           ),
+        if (frameless) ...[
           _videoButton(
             material.Icons.remove_rounded,
             '最小化',
@@ -233,7 +235,7 @@ extension _PlaybackControlBar on _PlaybackVideoControlsState {
           ),
         ],
         _videoButton(
-          isFullscreen(context)
+          _isVideoFullscreen
               ? material.Icons.fullscreen_exit_rounded
               : material.Icons.fullscreen_rounded,
           '切换全屏（F / Enter）',

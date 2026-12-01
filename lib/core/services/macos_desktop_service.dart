@@ -24,6 +24,22 @@ class MacDesktopService with WindowListener {
   late Future<bool> Function() _readKeepRunning;
   late Future<void> Function() _openSettings;
   late Future<bool> Function() _requestExit;
+  Future<bool> Function()? _performExit;
+
+  /// 在主引擎启动服务前绑定退出清理，不依赖窗口或菜单已准备完成。
+  /// 子引擎不调用此入口；AppDelegate 始终向主引擎请求清理。
+  void attachApplicationExit(Future<bool> Function() performExit) {
+    if (!Platform.isMacOS) return;
+    _performExit = performExit;
+    channel.setMethodCallHandler(_handleCommand);
+  }
+
+  /// 由 AppDelegate 合并原生退出请求并等待主引擎的清理结果。
+  /// 不走 Flutter 默认的终止处理器，它会被最后创建的子引擎替换。
+  Future<bool> requestApplicationExit() async {
+    if (!Platform.isMacOS) return false;
+    return await channel.invokeMethod<bool>('requestApplicationExit') ?? false;
+  }
 
   Future<void> initialize({
     required Future<bool> Function() readKeepRunning,
@@ -43,7 +59,8 @@ class MacDesktopService with WindowListener {
       await channel.invokeMethod<void>('setReady', true);
     } catch (_) {
       _initialized = false;
-      channel.setMethodCallHandler(null);
+      // 菜单初始化失败仍保留启动时绑定的应用退出入口。
+      if (_performExit == null) channel.setMethodCallHandler(null);
       windowManager.removeListener(this);
       await windowManager.setPreventClose(false);
       rethrow;
@@ -51,6 +68,9 @@ class MacDesktopService with WindowListener {
   }
 
   Future<Object?> _handleCommand(MethodCall call) async {
+    if (call.method == 'requestApplicationExit') {
+      return await _performExit?.call() ?? false;
+    }
     if (call.method != 'openSettings') throw MissingPluginException();
     if (!_initialized || _exiting) return false;
     await _openSettings();

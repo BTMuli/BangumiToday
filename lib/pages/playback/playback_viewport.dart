@@ -3,9 +3,14 @@ part of 'playback_page.dart';
 /// Lives inside Video.controls, including its separate fullscreen route. The
 /// chrome can disappear without losing layout or device-pixel-ratio reporting.
 class _PlaybackViewportReporter extends StatefulWidget {
-  const _PlaybackViewportReporter({required this.store, required this.child});
+  const _PlaybackViewportReporter({
+    required this.store,
+    required this.child,
+    this.fullscreen,
+  });
   final PlaybackStore store;
   final Widget child;
+  final bool? fullscreen;
 
   @override
   State<_PlaybackViewportReporter> createState() =>
@@ -50,7 +55,7 @@ class _PlaybackViewportReporterState extends State<_PlaybackViewportReporter>
       // offstage also excludes a route's temporary layout during transitions.
       var offstage = ModalRoute.of(context)?.offstage ?? false;
       var enabled = TickerMode.valuesOf(context).enabled;
-      var fullscreen = isFullscreen(context);
+      var fullscreen = widget.fullscreen ?? isFullscreen(context);
       var viewport = (
         width: constraints.maxWidth,
         height: constraints.maxHeight,

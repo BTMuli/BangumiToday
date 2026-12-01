@@ -33,23 +33,29 @@ void main() {
     await workspace.delete(recursive: true);
   });
 
-  test('下载、内嵌播放、持久条目与设置页的索引不重叠', () {
+  test('下载、播放入口、持久条目与设置页的索引不重叠', () {
     var notifier = container.read(navStoreProvider.notifier);
     var initial = container.read(navStoreProvider);
     var count =
-        3 + (supportsDownloadEngine ? 1 : 0) + (Platform.isWindows ? 0 : 1);
+        3 + (supportsDownloadEngine ? 1 : 0) + (supportsPlaybackWindow ? 0 : 1);
     expect(initial.topNavCount, count);
+    if (supportsPlaybackWindow) expect(initial.topNavCount, 4);
     expect(initial.navItems.single.subjectId, 42);
     expect(initial.pageKeyForIndex(count), 'subjectDetail_42');
     expect(notifier.goToDownload(), supportsDownloadEngine);
     if (supportsDownloadEngine) expect(notifier.curIndex, 2);
-    if (!Platform.isWindows) {
+    if (!supportsPlaybackWindow) {
       notifier.goToPlayback();
       expect(notifier.curIndex, count - 1);
       expect(
         container.read(navStoreProvider).pageKeyForIndex(count - 1),
         'const_${count - 1}',
       );
+    } else {
+      var beforePlayback = notifier.curIndex;
+      notifier.goToPlayback();
+      expect(notifier.curIndex, beforePlayback);
+      expect(container.read(navStoreProvider).playbackIndex, -1);
     }
     notifier.goToSettings();
     expect(notifier.curIndex, count + 1);
@@ -59,7 +65,7 @@ void main() {
     );
   });
 
-  test('新增和关闭动态条目不改变播放页和原有页面键', () {
+  test('新增和关闭动态条目不改变播放入口和原有页面键', () {
     var notifier = container.read(navStoreProvider.notifier);
     var count = container.read(navStoreProvider).topNavCount;
     notifier.addNavItemB(subject: 99, paneTitle: '新增条目');
@@ -73,6 +79,6 @@ void main() {
     expect(state.topNavCount, count);
     expect(state.navItems.length, 1);
     expect(state.pageKeyForIndex(count), 'subjectDetail_42');
-    expect(state.playbackIndex, Platform.isWindows ? -1 : count - 1);
+    expect(state.playbackIndex, supportsPlaybackWindow ? -1 : count - 1);
   });
 }

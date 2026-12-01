@@ -22,6 +22,7 @@ import '../../store/app_store.dart';
 import '../../store/nav_store.dart';
 import '../../store/playback_store.dart';
 import 'episode_mark_service.dart';
+import 'macos_desktop_service.dart';
 import 'playback_episode_protocol.dart';
 import 'playback_window_data_host.dart';
 import 'playback_window_protocol.dart';
@@ -51,6 +52,7 @@ class _PlaybackWindowSession {
   final PlaybackWindowIdentity identity;
   final PlaybackWindowDataHost data;
   final WindowMethodChannel channel;
+  final attached = Completer<void>();
   final ready = Completer<void>();
   final gone = Completer<void>();
   WindowController? window;
@@ -204,7 +206,7 @@ class PlaybackWindowService extends ChangeNotifier {
     } catch (_) {
       // A timed-out engine may still be starting; retain ownership until its
       // actual close is observed, so another Player is never created alongside.
-      session.closing = true;
+      session.closing = _exiting || session.visible;
       if (session.window == null) await _retire(session);
       _notify();
       rethrow;
@@ -282,6 +284,22 @@ class PlaybackWindowService extends ChangeNotifier {
     if (!identical(_session, session)) throw StateError('播放器窗口会话已经失效');
     var body = session.identity.read(call.arguments).body;
     switch (call.method) {
+      case 'attached':
+        if (!session.attached.isCompleted) session.attached.complete();
+        return null;
+      case 'application.exit':
+        if (!_exiting) {
+          // Reply before cleanup asks this same child to prepareClose.
+          unawaited(
+            MacDesktopService.instance.requestApplicationExit().catchError((
+              Object error,
+            ) {
+              BTLogTool.error('播放器请求退出应用失败：$error');
+              return false;
+            }),
+          );
+        }
+        return null;
       case 'bootstrap':
         BTLogTool.info('播放器窗口 bootstrap：${session.identity.generation}');
         return _presentation();
@@ -305,6 +323,9 @@ class PlaybackWindowService extends ChangeNotifier {
       case 'hidden':
         session.visible = false;
         session.closing = _exiting;
+        if (!session.ready.isCompleted) {
+          session.ready.completeError(StateError('播放器在就绪前已关闭'));
+        }
         _finishClose(session);
         _notify();
         return null;
@@ -427,6 +448,9 @@ class PlaybackWindowService extends ChangeNotifier {
       session.retirement ??= _finishRetirement(session);
 
   Future<void> _finishRetirement(_PlaybackWindowSession session) async {
+    if (!session.ready.isCompleted) {
+      session.ready.completeError(StateError('播放器窗口在就绪前已关闭'));
+    }
     _finishClose(session, failure: StateError('播放器窗口已经关闭'));
     await session.data.close();
     await session.channel.setMethodCallHandler(null);
@@ -457,6 +481,16 @@ class PlaybackWindowService extends ChangeNotifier {
     var session = _session;
     if (session == null) return;
     session.closing = true;
+    // The native window exists before Dart installs its command handler.
+    // A separate handshake lets startup be cancelled without waiting for ready.
+    await Future.any([
+      session.attached.future,
+      session.gone.future,
+    ]).timeout(const Duration(seconds: 20));
+    if (session.gone.isCompleted) {
+      if (!session.cleanupConfirmed) throw StateError('播放器未确认原生清理');
+      return;
+    }
     await _invoke(
       session,
       'prepareClose',

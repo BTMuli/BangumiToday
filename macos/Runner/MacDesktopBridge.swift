@@ -2,20 +2,26 @@ import Cocoa
 import FlutterMacOS
 
 final class MacDesktopBridge {
+  enum Role { case main, playback }
+
   private let channel: FlutterMethodChannel
   private weak var window: NSWindow?
   private let material: WindowMaterialController
+  private let role: Role
   private(set) var isReady = false
   private(set) var isExiting = false
 
-  init(window: NSWindow, material: WindowMaterialController, messenger: FlutterBinaryMessenger) {
+  init(window: NSWindow, material: WindowMaterialController, messenger: FlutterBinaryMessenger,
+       role: Role = .main) {
     self.window = window
     self.material = material
+    self.role = role
     channel = FlutterMethodChannel(name: "ink.btmuli/desktop", binaryMessenger: messenger)
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self = self else { return }
       switch call.method {
       case "menuBarIcon":
+        guard self.role == .main else { result(FlutterMethodNotImplemented); return }
         result(self.menuBarIcon())
       case "initializeMaterial":
         _ = self.material.view
@@ -57,7 +63,30 @@ final class MacDesktopBridge {
         self.material.view.appearance = appearance
         self.material.view.needsDisplay = true
         result(nil)
+      case "getWindowFrameInsets":
+        guard let window = self.window else {
+          result(FlutterError(code: "window_closed", message: "Window is closed", details: nil))
+          return
+        }
+        result([
+          "width": Double(max(0, window.frame.width - window.contentLayoutRect.width)),
+          "height": Double(max(0, window.frame.height - window.contentLayoutRect.height))
+        ])
+      case "closeUnstartedWindow":
+        guard self.role == .playback else { result(FlutterMethodNotImplemented); return }
+        // Only the no-Player startup failure path uses this after reporting its
+        // generation closed. window_manager may not have initialized, so bypass
+        // its should-close interception and let the host's willClose cleanup run.
+        result(nil)
+        DispatchQueue.main.async { [weak window = self.window] in window?.close() }
+      case "requestApplicationExit":
+        guard self.role == .main, let app = NSApp.delegate as? AppDelegate else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        app.requestApplicationExit { allowed in result(allowed) }
       case "setReady":
+        guard self.role == .main else { result(FlutterMethodNotImplemented); return }
         guard let ready = call.arguments as? Bool else {
           result(FlutterError(code: "invalid_arguments", message: "ready must be a boolean", details: nil))
           return
@@ -65,6 +94,7 @@ final class MacDesktopBridge {
         self.isReady = ready
         result(nil)
       case "prepareForExit":
+        guard self.role == .main else { result(FlutterMethodNotImplemented); return }
         self.isExiting = true
         self.isReady = false
         result(nil)
@@ -75,8 +105,26 @@ final class MacDesktopBridge {
   }
 
   func openSettings() {
-    guard isReady && !isExiting else { return }
+    guard role == .main && isReady && !isExiting else { return }
     channel.invokeMethod("openSettings", arguments: nil)
+  }
+
+  func requestApplicationExit(completion: @escaping (Bool) -> Void) {
+    guard role == .main else { completion(false); return }
+    // This handler is installed on the root before background services initialize.
+    // Readiness controls menu actions, never whether resource cleanup may be skipped.
+    channel.invokeMethod("requestApplicationExit", arguments: nil) { response in
+      guard let allowed = response as? Bool else {
+        NSLog("Root engine did not confirm application exit; preserving the application")
+        completion(false)
+        return
+      }
+      completion(allowed)
+    }
+  }
+
+  deinit {
+    channel.setMethodCallHandler(nil)
   }
 
   private func menuBarIcon() -> String? {

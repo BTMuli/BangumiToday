@@ -15,6 +15,7 @@ import 'package:path/path.dart' as path;
 // Project imports:
 import '../core/errors/playback_unavailable.dart';
 import '../core/logging/log_tool.dart';
+import '../core/platform_capabilities.dart';
 import '../core/services/playback_audio_controller.dart';
 import '../core/services/playback_close_progress.dart';
 import '../core/services/playback_janai_benchmarks.dart';
@@ -57,7 +58,7 @@ final playbackStoreProvider = ChangeNotifierProvider<PlaybackStore>((ref) {
   // 资源校验需要任务列表，文件详情通过命令接口按需拉取。
   var downloads = ref.read(btDownloadStoreProvider.notifier);
   return PlaybackStore(
-    playerAllowed: !Platform.isWindows,
+    playerAllowed: !supportsPlaybackWindow,
     library: PlaybackLibraryImpl(
       tasks: () => downloads.tasks,
       taskFiles: (id, offset) => downloads.taskFiles(id, offset: offset),

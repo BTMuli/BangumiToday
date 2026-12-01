@@ -15,13 +15,13 @@ import 'package:window_manager/window_manager.dart';
 
 // Project imports:
 import '../../core/logging/log_tool.dart';
+import '../../core/services/macos_desktop_service.dart';
 import '../../models/playback/playback_on_top.dart';
 import '../../models/playback/playback_window_size.dart';
 
-/// Owns native presentation of the independent player window. That window is
-/// always a frameless video surface: [PlaybackPage] renders only the video and
-/// its floating controls, so there is no windowed layout and no switch between
-/// the two. The main window keeps its own embedded page.
+/// Owns native presentation of the independent player window.
+/// Windows uses a frameless video surface; macOS keeps the native titlebar,
+/// traffic lights and content area. Both share the playback controls.
 class PlaybackWindowMode extends ChangeNotifier {
   PlaybackWindowMode({this.persistOnTop});
 
@@ -78,6 +78,10 @@ class PlaybackWindowMode extends ChangeNotifier {
   bool _playing = false;
   double _aspectRatio = 16 / 9;
   Size? _videoSize;
+  Completer<void>? _nativeFullscreenCompletion;
+  bool? _nativeFullscreenTarget;
+
+  bool get usesNativeWindowControls => Platform.isMacOS;
 
   /// 用户手动移动/缩放（含系统吸附与最大化）后，窗口尺寸由用户决定，
   /// 不再随视频分辨率自动调整；数字键仍然生效并重新接管。
@@ -135,14 +139,13 @@ class PlaybackWindowMode extends ChangeNotifier {
     return next;
   }
 
-  /// 把原生窗口变成无边框视频窗口。在窗口显示前调用，避免先出现标题栏。
-  /// 保留可缩放与可最大化样式，Windows 才会提供贴边吸附、拖到顶端最大化与
-  /// 吸附布局；无边框客户区由插件的 NCCALCSIZE 处理，视口仍等于窗口尺寸。
-  Future<void> applyFramelessWindow() async {
+  /// 显示前设置窗口；macOS 保留原生标题栏与内容安全区。
+  Future<void> initializeWindowPresentation() async {
     await windowManager.setAspectRatio(0);
     await windowManager.setMinimumSize(minimumSize);
     await windowManager.setResizable(true);
     await windowManager.setMaximizable(true);
+    if (usesNativeWindowControls) return;
     await windowManager.setTitleBarStyle(
       TitleBarStyle.hidden,
       windowButtonVisibility: false,
@@ -188,6 +191,7 @@ class PlaybackWindowMode extends ChangeNotifier {
   /// 按当前倍率调整窗口；[center] 为 true 时居中，否则只在溢出时移动。
   Future<Size> _fitToVideo(Rect current, {bool center = false}) async {
     var area = await _workArea(current);
+    var insets = await _frameInsets();
     var pixel = _videoSize ?? defaultVideoSize;
     // 停止播放时基准是 16:9，不沿用上一个视频的比例。
     var ratio = _videoSize == null ? pixel.width / pixel.height : null;
@@ -196,12 +200,13 @@ class PlaybackWindowMode extends ChangeNotifier {
       Rect.fromLTWH(
         current.left,
         current.top,
-        pixel.width * _videoScale / dpr,
-        pixel.height * _videoScale / dpr,
+        pixel.width * _videoScale / dpr + insets.width,
+        pixel.height * _videoScale / dpr + insets.height,
       ),
       area: area,
       aspectRatio: ratio,
       center: center,
+      frameInsets: insets,
     );
   }
 
@@ -297,34 +302,38 @@ class PlaybackWindowMode extends ChangeNotifier {
     Rect? area,
     double? aspectRatio,
     bool center = false,
+    Size? frameInsets,
   }) async {
     var work = area ?? await _workArea(bounds);
+    var insets = frameInsets ?? await _frameInsets();
     var ratio = aspectRatio ?? _aspectRatio;
     // 已被系统最大化或吸附时先还原，否则新尺寸只会写进还原矩形。
     if (await windowManager.isMaximized()) await windowManager.unmaximize();
     var size = fitPlaybackWindowSize(
-      width: bounds.width,
-      height: bounds.height,
+      width: bounds.width - insets.width,
+      height: bounds.height - insets.height,
       aspectRatio: ratio,
-      maxWidth: work.width,
-      maxHeight: work.height,
+      maxWidth: work.width - insets.width,
+      maxHeight: work.height - insets.height,
     );
     var minimum = fitPlaybackWindowSize(
       width: minimumSize.width,
       height: minimumSize.height,
       aspectRatio: ratio,
-      maxWidth: work.width,
-      maxHeight: work.height,
+      maxWidth: work.width - insets.width,
+      maxHeight: work.height - insets.height,
     );
-    await windowManager.setMinimumSize(Size(minimum.width, minimum.height));
+    await windowManager.setMinimumSize(
+      Size(minimum.width + insets.width, minimum.height + insets.height),
+    );
     // 应用算好的尺寸本身已符合视频比例；顺带清掉可能残留的比例锁，避免它
     // 影响系统贴边吸附与用户自由调整（只有拖边调整大小时才短暂加锁）。
     await releaseRatioLock();
     var position = positionPlaybackWindow(
       left: bounds.left,
       top: bounds.top,
-      width: size.width,
-      height: size.height,
+      width: size.width + insets.width,
+      height: size.height + insets.height,
       workLeft: work.left,
       workTop: work.top,
       workWidth: work.width,
@@ -332,9 +341,23 @@ class PlaybackWindowMode extends ChangeNotifier {
       center: center,
     );
     await windowManager.setBounds(
-      Rect.fromLTWH(position.left, position.top, size.width, size.height),
+      Rect.fromLTWH(
+        position.left,
+        position.top,
+        size.width + insets.width,
+        size.height + insets.height,
+      ),
     );
     return Size(size.width, size.height);
+  }
+
+  Future<Size> _frameInsets() async {
+    if (!usesNativeWindowControls) return Size.zero;
+    var value = await MacDesktopService.channel.invokeMapMethod<String, num>(
+      'getWindowFrameInsets',
+    );
+    if (value == null) throw StateError('无法读取播放器窗口内容区域');
+    return Size(value['width']!.toDouble(), value['height']!.toDouble());
   }
 
   /// 首次显示或主窗口唤起时居中；尺寸超过工作区时等比缩小。
@@ -342,16 +365,40 @@ class PlaybackWindowMode extends ChangeNotifier {
     if (screenFullscreen || await windowManager.isFullScreen()) return;
     if (await windowManager.isMaximized()) await windowManager.unmaximize();
     var bounds = await windowManager.getBounds();
+    var insets = await _frameInsets();
     await _fitVideoBounds(
       bounds,
       area: area,
-      aspectRatio: bounds.width / bounds.height,
+      aspectRatio:
+          (bounds.width - insets.width) / (bounds.height - insets.height),
       center: true,
+      frameInsets: insets,
     );
   });
 
   Future<void> _applyScreenFullscreen(bool fullscreen) async {
     await windowManager.setAspectRatio(0);
+    if (usesNativeWindowControls) {
+      if (await windowManager.isFullScreen() == fullscreen) {
+        screenFullscreen = fullscreen;
+        return;
+      }
+      var completion = Completer<void>();
+      _nativeFullscreenTarget = fullscreen;
+      _nativeFullscreenCompletion = completion;
+      try {
+        // AppKit replies before its Space animation completes. Only the native
+        // enter/leave event confirms the transition, including the green button.
+        await windowManager.setFullScreen(fullscreen);
+        await completion.future.timeout(const Duration(seconds: 10));
+      } finally {
+        if (identical(_nativeFullscreenCompletion, completion)) {
+          _nativeFullscreenCompletion = null;
+          _nativeFullscreenTarget = null;
+        }
+      }
+      return;
+    }
     // The Windows override preserves frameless state through fullscreen.
     // Other platforms still use the plugin's original presentation path.
     if (fullscreen && !Platform.isWindows) {
@@ -387,7 +434,10 @@ class PlaybackWindowMode extends ChangeNotifier {
     // Windows keeps the surface visible for the whole presentation change: the
     // shell hides the taskbar for the marked fullscreen window, and hiding the
     // window instead would break that detection. Other platforms still hide it.
-    var visible = !Platform.isWindows && await windowManager.isVisible();
+    var visible =
+        !Platform.isWindows &&
+        !usesNativeWindowControls &&
+        await windowManager.isVisible();
     if (visible) await windowManager.hide();
     try {
       await _applyScreenFullscreen(fullscreen);
@@ -407,6 +457,19 @@ class PlaybackWindowMode extends ChangeNotifier {
   Future<void> enterScreenFullscreen() => _switchScreenFullscreen(true);
 
   Future<void> exitScreenFullscreen() => _switchScreenFullscreen(false);
+
+  /// Native menus and the green button share this presentation state.
+  void updateNativeFullscreen(bool fullscreen) {
+    if (_disposed || !usesNativeWindowControls) return;
+    screenFullscreen = fullscreen;
+    var completion = _nativeFullscreenCompletion;
+    if (_nativeFullscreenTarget == fullscreen &&
+        completion != null &&
+        !completion.isCompleted) {
+      completion.complete();
+    }
+    notifyListeners();
+  }
 
   /// 拖动窗口。系统移动循环（`SC_MOVE`）在拖动过程中无法限制位置，因此播放器
   /// 窗口自己按光标位移移动窗口，并在移动过程中就把它限制在所在屏幕内。
@@ -540,6 +603,7 @@ class PlaybackWindowMode extends ChangeNotifier {
   /// `PostMessage`，调用立即返回，因此锁由缩放结束的窗口事件释放
   /// （`onWindowResized` → [releaseRatioLock]）。
   Future<void> beginResize(ResizeEdge edge) async {
+    if (usesNativeWindowControls) return;
     if (_disposed || transitioning || screenFullscreen) return;
     await windowManager.setAspectRatio(_aspectRatio);
     if (_disposed || transitioning || screenFullscreen) return;

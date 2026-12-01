@@ -89,9 +89,9 @@ extension _PlaybackControlCommands on _PlaybackVideoControlsState {
         overlay.toggleHelp();
         _focusVideo();
         _scheduleHide();
-      } else if (isFullscreen(context)) {
+      } else if (_isVideoFullscreen) {
         overlay.closeMenus();
-        await exitFullscreen(context);
+        await _leaveVideoFullscreen();
         overlay.show('退出全屏', material.Icons.fullscreen_exit_rounded);
       }
       return;
@@ -103,9 +103,9 @@ extension _PlaybackControlCommands on _PlaybackVideoControlsState {
       return;
     }
     if (command == _PlaybackCommand.fullscreen) {
-      var fullscreen = isFullscreen(context);
+      var fullscreen = _isVideoFullscreen;
       overlay.closeMenus();
-      await toggleFullscreen(context);
+      await _toggleVideoFullscreen();
       overlay.show(
         fullscreen ? '退出全屏' : '进入全屏',
         fullscreen
@@ -320,11 +320,11 @@ extension _PlaybackControlCommands on _PlaybackVideoControlsState {
       _PlaybackCommand.scaleOneHalf => (1.5, '1.5 倍'),
       _ => (1.0, '原始像素'),
     };
-    var fullscreen = isFullscreen(context);
+    var fullscreen = _isVideoFullscreen;
     if (fullscreen) {
       overlay.closeMenus();
       // 原生退出回调与尺寸调整使用同一窗口操作队列，先恢复窗口再缩放。
-      await exitFullscreen(context);
+      await _leaveVideoFullscreen();
     }
     var base = mode.scaleBaseSize;
     var applied = await mode.setVideoScale(scale, center: fullscreen);

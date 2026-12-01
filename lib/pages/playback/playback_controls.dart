@@ -59,6 +59,23 @@ class _PlaybackVideoControlsState
   bool _seeking = false;
   bool _takingScreenshot = false;
 
+  bool get _usesNativeFullscreen =>
+      Platform.isMacOS && widget.windowMode != null;
+  bool get _isVideoFullscreen => _usesNativeFullscreen
+      ? widget.windowMode!.screenFullscreen
+      : isFullscreen(context);
+
+  Future<void> _leaveVideoFullscreen() => _usesNativeFullscreen
+      ? widget.windowMode!.exitScreenFullscreen()
+      : exitFullscreen(context);
+
+  Future<void> _toggleVideoFullscreen() {
+    if (!_usesNativeFullscreen) return toggleFullscreen(context);
+    return _isVideoFullscreen
+        ? widget.windowMode!.exitScreenFullscreen()
+        : widget.windowMode!.enterScreenFullscreen();
+  }
+
   @override
   void initState() {
     super.initState();

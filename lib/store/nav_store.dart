@@ -1,6 +1,3 @@
-// Dart imports:
-import 'dart:io';
-
 // Package imports:
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -43,8 +40,8 @@ class BTNavState {
   /// LRU 淘汰保活页时递增；由 shell 侧监听并提示，勿在 build 里直接弹 Toast。
   final int pageReleaseHint;
 
-  /// 内嵌播放页索引；Windows 没有播放页，返回 -1。
-  int get playbackIndex => Platform.isWindows ? -1 : topNavCount - 1;
+  /// 内嵌播放页索引；使用独立播放窗口的平台返回 -1。
+  int get playbackIndex => supportsPlaybackWindow ? -1 : topNavCount - 1;
 
   /// 动态条目只读视图
   List<NavRouteDescriptor> get dynamicNavItems => List.unmodifiable(navItems);
@@ -166,7 +163,9 @@ class BTNavNotifier extends Notifier<BTNavState> {
       navItems: <NavRouteDescriptor>[],
       aliveKeys: <String>[],
       topNavCount:
-          3 + (supportsDownloadEngine ? 1 : 0) + (Platform.isWindows ? 0 : 1),
+          3 +
+          (supportsDownloadEngine ? 1 : 0) +
+          (supportsPlaybackWindow ? 0 : 1),
     );
     for (var item in hiveItems) {
       draft = _addNavItemB(
@@ -240,9 +239,9 @@ class BTNavNotifier extends Notifier<BTNavState> {
     goIndex(state.topNavCount + state.navItems.length);
   }
 
-  /// 切换到内嵌播放页面；Windows 播放由独立窗口承载。
+  /// 切换到内嵌播放页面；独立播放窗口不改变主窗口的选中页。
   void goToPlayback() {
-    if (Platform.isWindows) return;
+    if (state.playbackIndex < 0) return;
     goIndex(state.playbackIndex);
   }
 

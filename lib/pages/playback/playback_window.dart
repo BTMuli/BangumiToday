@@ -1,6 +1,8 @@
 // Dart imports:
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 // Flutter imports:
 import 'package:flutter/services.dart';
@@ -15,6 +17,7 @@ import 'package:window_manager/window_manager.dart';
 
 // Project imports:
 import '../../core/logging/log_tool.dart';
+import '../../core/services/macos_desktop_service.dart';
 import '../../core/services/playback_close_progress.dart';
 import '../../core/services/playback_tensorrt_precompile.dart';
 import '../../core/services/playback_window_protocol.dart';
@@ -37,16 +40,50 @@ import 'playback_window_mode.dart';
 
 /// This entry never opens the application database, Hive, tray or downloads.
 Future<void> startPlaybackWindow(WindowController window) async {
+  PlaybackWindowIdentity? identity;
+  _PlaybackWindow? child;
   try {
+    identity = PlaybackWindowIdentity.decode(window.arguments);
     await BTLogTool.init(scope: 'playback-${window.windowId}');
     await windowManager.ensureInitialized();
-    // 播放器窗口与主窗口一样使用 Mica/Acrylic 材质；这个引擎单独注册了插件。
+    // 每个窗口有独立引擎和材质桥，按各自平台初始化。
     await initializeWindowMaterial();
-    var identity = PlaybackWindowIdentity.decode(window.arguments);
-    var child = _PlaybackWindow(window, identity);
+    child = _PlaybackWindow(window, identity);
     await child.start();
   } catch (error, stackTrace) {
     BTLogTool.error(['播放器启动失败：$error', stackTrace.toString()]);
+    if (child == null && identity != null) {
+      // No Player has been constructed. Retire this generation even when the
+      // logging/window plugin failed before the child handler was registered.
+      var host = WindowMethodChannel(
+        identity.hostChannel,
+        mode: ChannelMode.unidirectional,
+      );
+      for (var entry in [
+        ('failed', <String, Object?>{'message': error.toString()}),
+        ('closed', <String, Object?>{}),
+      ].indexed) {
+        try {
+          await host
+              .invokeMethod<Object?>(
+                entry.$2.$1,
+                identity.request(entry.$1 + 1, entry.$2.$2),
+              )
+              .timeout(const Duration(seconds: 2));
+        } catch (failure) {
+          BTLogTool.warn('报告播放器启动失败状态失败：$failure');
+        }
+      }
+      if (Platform.isMacOS) {
+        await MacDesktopService.channel.invokeMethod<void>(
+          'closeUnstartedWindow',
+        );
+      } else {
+        await windowManager.setPreventClose(false);
+        await windowManager.close();
+      }
+      return;
+    }
     // A malformed role must never fall through into the main startup sequence.
     _runPlaybackApp(FluentApp(home: Center(child: Text('播放器启动失败：$error'))));
     await windowManager.setTitle('BangumiToday · 播放器启动失败');
@@ -56,9 +93,9 @@ Future<void> startPlaybackWindow(WindowController window) async {
 }
 
 void _runPlaybackApp(Widget child) {
-  // 播放器仅在 Windows 独立启动，和主窗口一起排除语义树以规避引擎崩溃。
+  // 仅 Windows 排除语义树以规避引擎崩溃，macOS 保留可访问性。
   // 上游 workaround：https://github.com/flutter/flutter/issues/175041
-  runApp(ExcludeSemantics(child: child));
+  runApp(ExcludeSemantics(excluding: Platform.isWindows, child: child));
 }
 
 class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
@@ -90,6 +127,9 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
   Player? _observedPlayer;
   bool? _appliedMaterialDark;
   Future<void>? _materialFuture;
+  AppLifecycleListener? _applicationLifecycle;
+  Future<void>? _applicationExitRequest;
+  final _startupSettled = Completer<void>();
 
   Future<Object?> call(String method, Map<String, Object?> body) {
     return host.invokeMethod<Object?>(
@@ -99,6 +139,23 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
   }
 
   Future<void> start() async {
+    if (Platform.isMacOS) {
+      _applicationLifecycle = AppLifecycleListener(
+        onExitRequested: () async {
+          // Only the host may terminate this process. Do not await its cleanup:
+          // the host must call prepareClose back into this engine first.
+          if (!_exiting) {
+            _applicationExitRequest ??= call('application.exit', {})
+                .then<void>((_) {})
+                .catchError((Object error) {
+                  BTLogTool.error('请求主窗口退出失败：$error');
+                })
+                .whenComplete(() => _applicationExitRequest = null);
+          }
+          return AppExitResponse.cancel;
+        },
+      );
+    }
     store = PlaybackStore(
       library: RemotePlaybackLibrary(call),
       historyStore: RemotePlaybackHistory(call),
@@ -163,12 +220,17 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
       ],
     );
     container.read(episodeMarkProvider);
+    (Object, StackTrace)? startupFailure;
     try {
       await window.setWindowMethodHandler(_handle);
+      _checkStartup();
+      await call('attached', {'windowId': window.windowId});
+      _checkStartup();
       windowManager.addListener(this);
       await windowManager.setPreventClose(true);
-      // 播放器窗口只有视频画面：显示前去掉标题栏与边框，避免先闪出一帧普通窗口。
-      await mode.applyFramelessWindow();
+      _checkStartup();
+      await mode.initializeWindowPresentation();
+      _checkStartup();
       await windowManager.waitUntilReadyToShow(
         const WindowOptions(
           title: 'BangumiToday · 播放器',
@@ -177,16 +239,25 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
           center: true,
         ),
       );
+      _checkStartup();
       BTLogTool.info('播放器窗口握手：generation=${identity.generation}');
       _receive(await call('bootstrap', {'windowId': window.windowId}));
+      _checkStartup();
       // 主题随 bootstrap 下发；材质要在窗口显示前落地，否则首帧会闪出未定义底色。
       WidgetsBinding.instance.addObserver(this);
       presentation.addListener(_syncWindowMaterial);
       await _applyWindowMaterial();
+      _checkStartup();
       await _restoreSize();
-      await mode.centerWindow(area: await _displayUnderCursor());
+      _checkStartup();
+      var area = await _displayUnderCursor();
+      _checkStartup();
+      await mode.centerWindow(area: area);
+      _checkStartup();
       await _rememberBounds();
+      _checkStartup();
       await _restoreOnTop();
+      _checkStartup();
       _runPlaybackApp(
         UncontrolledProviderScope(
           container: container,
@@ -202,21 +273,50 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
       // A hidden/minimized native window may stop producing frames. Make it
       // visible before waiting for the mounted page's first-frame handshake.
       await windowManager.show();
+      _checkStartup();
       await WidgetsBinding.instance.endOfFrame;
+      _checkStartup();
       _receive(await call('ready', {'windowId': window.windowId}));
+      _checkStartup();
       await mode.activateWindow();
     } catch (error, stackTrace) {
-      BTLogTool.error(['播放器窗口初始化失败：$error', stackTrace.toString()]);
-      _closing = _exiting = true;
-      marking.invalidate();
-      // Settle any native resources before reporting the generation closed,
-      // including a late initialization failure after the ready handshake.
-      await _reportStartup('failed', {'message': error.toString()});
-      await store.waitForShutdownSettlement();
-      await _reportStartup('closed', {});
-      await _nativeClose();
-      return;
+      if (!_closing && !_exiting) startupFailure = (error, stackTrace);
+    } finally {
+      _startupSettled.complete();
     }
+    if (_closing || _exiting || startupFailure == null) return;
+    _closing = _exiting = true;
+    var failure = startupFailure;
+    // A concurrent prepareClose shares this owner instead of racing cleanup.
+    _shutdownFuture ??= _cleanupStartupFailure(failure.$1, failure.$2);
+    await _shutdownFuture;
+  }
+
+  void _checkStartup() {
+    if (_closing || _exiting) throw StateError('播放器启动已取消');
+  }
+
+  Future<void> _cleanupStartupFailure(
+    Object error,
+    StackTrace stackTrace,
+  ) async {
+    BTLogTool.error(['播放器窗口初始化失败：$error', stackTrace.toString()]);
+    marking.invalidate();
+    await _reportStartup('failed', {'message': error.toString()});
+    await store.waitForShutdownSettlement();
+    await _reportStartup('closed', {});
+    _scheduleNativeClose();
+  }
+
+  void _scheduleNativeClose() {
+    // Reply to prepareClose before shutting down its engine and method channel.
+    Timer(const Duration(milliseconds: 100), () {
+      unawaited(
+        _nativeClose().catchError((Object error) async {
+          await _showCloseFailure('关闭窗口失败：$error');
+        }),
+      );
+    });
   }
 
   Future<void> _reportStartup(String method, Map<String, Object?> body) async {
@@ -316,6 +416,7 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
       return PlaybackTensorRtPrecompile.isRunning;
     }
     if (call.method == 'activate') {
+      await _startupSettled.future;
       await _closeFuture;
       if (_exiting) throw StateError('应用正在退出');
       _closing = false;
@@ -331,6 +432,8 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
       if (_exiting || _closing) throw StateError('播放器正在关闭');
       _hidden = false;
       await windowManager.show();
+      if (_exiting || _closing) throw StateError('播放器正在关闭');
+      _receive(await this.call('ready', {'windowId': window.windowId}));
       if (_exiting || _closing) throw StateError('播放器正在关闭');
       await mode.activateWindow();
       return null;
@@ -365,7 +468,12 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
 
   Future<void> _beginClose() {
     if (_exiting) return _shutdownFuture ?? Future.value();
-    return _closeFuture ??= _close().whenComplete(() => _closeFuture = null);
+    _closing = true;
+    return _closeFuture ??= _startupSettled.future
+        .then((_) async {
+          if (!_exiting) await _close();
+        })
+        .whenComplete(() => _closeFuture = null);
   }
 
   Future<void> _close() async {
@@ -431,6 +539,7 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
   Future<void> _shutdown() async {
     _exiting = true;
     _closing = true;
+    await _startupSettled.future;
     var precompileStopped = PlaybackTensorRtPrecompile.stopForExit();
     // A user close may already be saving and unloading media. Let it finish
     // before the app exit takes ownership of native destruction.
@@ -462,14 +571,7 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
       _hidden = true;
       await progress.run('等待原生播放器销毁', store.waitForShutdownSettlement);
       await progress.run('确认播放器已关闭', () => call('closed', {}));
-      // Return the prepareClose reply before taking down its channel/HWND.
-      Timer(const Duration(milliseconds: 100), () {
-        unawaited(
-          _nativeClose().catchError((Object error) async {
-            await _showCloseFailure('关闭窗口失败：$error');
-          }),
-        );
-      });
+      _scheduleNativeClose();
     } catch (error) {
       await _showCloseFailure('保存或清理失败：$error。请保留此窗口并从主窗口退出应用。');
       rethrow;
@@ -496,9 +598,11 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
     await _playing?.cancel();
     _playing = null;
     mode.dispose();
+    _applicationLifecycle?.dispose();
+    _applicationLifecycle = null;
     windowManager.removeListener(this);
     await windowManager.setPreventClose(false);
-    // destroy() posts a process-wide quit on Windows; only the root may use it.
+    // destroy() terminates the entire application; only the root may use it.
     await windowManager.close();
   }
 
@@ -507,7 +611,12 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
   @override
   void onWindowResized() => _scheduleBounds(movedByUser: true);
   @override
-  void onWindowLeaveFullScreen() => _scheduleBounds();
+  void onWindowEnterFullScreen() => mode.updateNativeFullscreen(true);
+  @override
+  void onWindowLeaveFullScreen() {
+    mode.updateNativeFullscreen(false);
+    _scheduleBounds();
+  }
 
   /// 拖动、缩放或吸附后的尺寸由用户决定，不再按视频分辨率自动开窗。
   void _scheduleBounds({bool movedByUser = false}) {

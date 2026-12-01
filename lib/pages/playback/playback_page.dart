@@ -232,6 +232,11 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage> {
 
   Future<void> _exitVideoFullscreen() async {
     if (_overlay.closeMenus()) await WidgetsBinding.instance.endOfFrame;
+    var mode = widget.windowMode;
+    if (Platform.isMacOS && mode != null && mode.screenFullscreen) {
+      await mode.exitScreenFullscreen();
+      return;
+    }
     var video = _videoKey.currentState;
     if (video != null && video.isFullscreen()) await video.exitFullscreen();
   }
@@ -408,11 +413,13 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage> {
       var mode = widget.windowMode!;
       return FlyoutTarget(
         controller: _libraryFlyout,
-        child: PlaybackWindowResizeFrame(
-          onResizeStart: (edge) =>
-              unawaited(_run(() => mode.beginResize(edge))),
-          child: _buildStage(store),
-        ),
+        child: mode.usesNativeWindowControls
+            ? _buildStage(store)
+            : PlaybackWindowResizeFrame(
+                onResizeStart: (edge) =>
+                    unawaited(_run(() => mode.beginResize(edge))),
+                child: _buildStage(store),
+              ),
       );
     }
     return ScaffoldPage(
@@ -605,6 +612,10 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage> {
                             onExitFullscreen: _leaveVideoFullscreen,
                             controls: (video) => _PlaybackViewportReporter(
                               store: store,
+                              fullscreen:
+                                  Platform.isMacOS && widget.windowMode != null
+                                  ? widget.windowMode!.screenFullscreen
+                                  : null,
                               child: RepaintBoundary(
                                 child: _PlaybackVideoControls(
                                   video: video,
@@ -668,14 +679,17 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onPanStart: (_) => unawaited(_run(mode.beginDrag)),
-          onPanUpdate: (_) => unawaited(mode.updateDrag()),
-          onPanEnd: (_) => unawaited(_run(mode.endDrag)),
-          onPanCancel: () => unawaited(_run(mode.endDrag)),
-          child: content,
-        ),
+        if (mode.usesNativeWindowControls)
+          content
+        else
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onPanStart: (_) => unawaited(_run(mode.beginDrag)),
+            onPanUpdate: (_) => unawaited(mode.updateDrag()),
+            onPanEnd: (_) => unawaited(_run(mode.endDrag)),
+            onPanCancel: () => unawaited(_run(mode.endDrag)),
+            child: content,
+          ),
         Positioned(
           top: 8,
           right: 8,
@@ -700,22 +714,24 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage> {
                   ),
                 ),
               ),
-              Tooltip(
-                message: '最小化',
-                child: material.IconButton(
-                  color: _stageForeground(context),
-                  icon: const Icon(material.Icons.remove_rounded, size: 20),
-                  onPressed: () => unawaited(_run(mode.minimize)),
+              if (!mode.usesNativeWindowControls)
+                Tooltip(
+                  message: '最小化',
+                  child: material.IconButton(
+                    color: _stageForeground(context),
+                    icon: const Icon(material.Icons.remove_rounded, size: 20),
+                    onPressed: () => unawaited(_run(mode.minimize)),
+                  ),
                 ),
-              ),
-              Tooltip(
-                message: '关闭播放器',
-                child: material.IconButton(
-                  color: _stageForeground(context),
-                  icon: const Icon(material.Icons.close_rounded, size: 20),
-                  onPressed: () => unawaited(_run(mode.closeWindow)),
+              if (!mode.usesNativeWindowControls)
+                Tooltip(
+                  message: '关闭播放器',
+                  child: material.IconButton(
+                    color: _stageForeground(context),
+                    icon: const Icon(material.Icons.close_rounded, size: 20),
+                    onPressed: () => unawaited(_run(mode.closeWindow)),
+                  ),
                 ),
-              ),
             ],
           ),
         ),

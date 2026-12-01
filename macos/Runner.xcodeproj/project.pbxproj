@@ -21,6 +21,7 @@
 /* End PBXAggregateTarget section */
 
 /* Begin PBXBuildFile section */
+		AF8C06B03F82D1F100000010 /* PlaybackWindowHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF8C06B03F82D1F100000011 /* PlaybackWindowHost.swift */; };
 		AF8C06B03F82D1F100000006 /* MacDesktopBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF8C06B03F82D1F100000007 /* MacDesktopBridge.swift */; };
 		AF8C06B03F82D1F100000008 /* WindowMaterialController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF8C06B03F82D1F100000009 /* WindowMaterialController.swift */; };
 		AF8C06B03F82D1F100000004 /* SystemProxyBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF8C06B03F82D1F100000005 /* SystemProxyBridge.swift */; };
@@ -57,6 +58,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		AF8C06B03F82D1F100000011 /* PlaybackWindowHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackWindowHost.swift; sourceTree = "<group>"; };
 		AF8C06B03F82D1F100000007 /* MacDesktopBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacDesktopBridge.swift; sourceTree = "<group>"; };
 		AF8C06B03F82D1F100000009 /* WindowMaterialController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowMaterialController.swift; sourceTree = "<group>"; };
 		AF8C06B03F82D1F100000005 /* SystemProxyBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemProxyBridge.swift; sourceTree = "<group>"; };
@@ -156,6 +158,7 @@
 			children = (
 				33CC10F02044A3C60003C045 /* AppDelegate.swift */,
 				33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
+				AF8C06B03F82D1F100000011 /* PlaybackWindowHost.swift */,
 				AF8C06B03F82D1F100000007 /* MacDesktopBridge.swift */,
 				AF8C06B03F82D1F100000009 /* WindowMaterialController.swift */,
 				AF8C06B03F82D1F100000005 /* SystemProxyBridge.swift */,
@@ -376,6 +379,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
+				AF8C06B03F82D1F100000010 /* PlaybackWindowHost.swift in Sources */,
 				AF8C06B03F82D1F100000006 /* MacDesktopBridge.swift in Sources */,
 				AF8C06B03F82D1F100000008 /* WindowMaterialController.swift in Sources */,
 				AF8C06B03F82D1F100000004 /* SystemProxyBridge.swift in Sources */,

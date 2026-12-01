@@ -1,6 +1,5 @@
 // Dart imports:
 import 'dart:async';
-import 'dart:io';
 
 // Package imports:
 import 'package:cached_network_image/cached_network_image.dart';
@@ -100,7 +99,7 @@ class _NavWidgetState extends ConsumerState<NavWidget>
   }
 
   void _schedulePlaybackWindowError() {
-    if (!Platform.isWindows) return;
+    if (!supportsPlaybackWindow) return;
     var error = ref.watch(
       playbackWindowServiceProvider.select((service) => service.error),
     );
@@ -138,7 +137,7 @@ class _NavWidgetState extends ConsumerState<NavWidget>
       dismissWithEsc: true,
       builder: (context) => MenuFlyout(
         items: [
-          if (Platform.isWindows) buildPlaybackWinItem(),
+          if (supportsPlaybackWindow) buildPlaybackWindowItem(),
           buildResetWinItem(),
           buildPinWinItem(),
         ],
@@ -238,18 +237,20 @@ class _NavWidgetState extends ConsumerState<NavWidget>
   }
 
   /// 构建打开播放窗口项
-  MenuFlyoutItem buildPlaybackWinItem() {
+  MenuFlyoutItem buildPlaybackWindowItem() {
     return MenuFlyoutItem(
       leading: const Icon(FluentIcons.play),
       text: const Text('打开播放窗口'),
-      onPressed: () async {
-        try {
-          await ref.read(playbackWindowServiceProvider).open();
-        } catch (error) {
-          if (mounted) await reportPlaybackError(context, ref, error);
-        }
-      },
+      onPressed: _openPlaybackWindow,
     );
+  }
+
+  Future<void> _openPlaybackWindow() async {
+    try {
+      await ref.read(playbackWindowServiceProvider).open();
+    } catch (error) {
+      if (mounted) await reportPlaybackError(context, ref, error);
+    }
   }
 
   /// 构建重置窗口大小项
@@ -332,7 +333,7 @@ class _NavWidgetState extends ConsumerState<NavWidget>
               title: Text(_user.user!.nickname),
               body: const UserCollectionPage(),
             ),
-      if (!Platform.isWindows)
+      if (!supportsPlaybackWindow)
         PaneItem(
           icon: const Icon(FluentIcons.play),
           title: const Text('播放'),

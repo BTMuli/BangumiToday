@@ -1,9 +1,11 @@
 import Cocoa
 import FlutterMacOS
+import desktop_multi_window
 
 class MainFlutterWindow: NSWindow {
   private var systemProxyBridge: SystemProxyBridge?
   private(set) var desktopBridge: MacDesktopBridge?
+  private let playbackWindows = PlaybackWindowHost()
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -23,6 +25,9 @@ class MainFlutterWindow: NSWindow {
     systemProxyBridge = SystemProxyBridge(messenger: flutterViewController.engine.binaryMessenger)
     desktopBridge = MacDesktopBridge(
       window: self, material: material, messenger: flutterViewController.engine.binaryMessenger)
+    FlutterMultiWindowPlugin.setOnWindowCreatedCallback { [weak self] controller in
+      self?.playbackWindows.attach(controller)
+    }
 
     super.awakeFromNib()
   }
