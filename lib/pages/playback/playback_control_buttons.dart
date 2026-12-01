@@ -165,41 +165,35 @@ class _PlaybackRateButton extends StatelessWidget {
   );
 }
 
-class _PlaybackHiResButton extends StatelessWidget {
-  const _PlaybackHiResButton({required this.store, required this.onPressed});
+class _PlaybackHiResBadge extends StatelessWidget {
+  const _PlaybackHiResBadge({required this.store});
 
   final PlaybackStore store;
-  final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
-    var hiRes = store.hiRes;
-    var clickable = hiRes.available || hiRes.requested;
-    var color = hiRes.active
-        ? FluentTheme.of(context).accentColor
-        : hiRes.requested && hiRes.available
-        ? const Color(0xFFFFE27A)
-        : Colors.white.withValues(alpha: clickable ? 1 : 0.4);
+    var audio = store.audio;
+    if (!audio.isHiResSource) return const SizedBox.shrink();
     return Tooltip(
-      message: hiRes.tooltip,
+      message: audio.sourceTooltip,
       child: Semantics(
-        label: hiRes.status,
-        toggled: hiRes.requested,
-        child: material.TextButton(
-          key: const ValueKey('playback-hires'),
-          style: material.TextButton.styleFrom(
-            foregroundColor: color,
-            disabledForegroundColor: color,
-            backgroundColor: hiRes.active
-                ? color.withValues(alpha: 0.15)
-                : Colors.transparent,
-            minimumSize: const Size(52, 36),
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-          ),
-          onPressed: clickable ? onPressed : null,
-          child: const Text(
-            'HiRes',
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        label: audio.sourceStatus,
+        value: audio.source?.description,
+        child: const ExcludeSemantics(
+          child: SizedBox(
+            key: ValueKey('playback-hires-source'),
+            width: 52,
+            height: 36,
+            child: Center(
+              child: Text(
+                'Hi-Res',
+                style: TextStyle(
+                  color: Color(0xFFFFE27A),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
           ),
         ),
       ),

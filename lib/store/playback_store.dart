@@ -170,7 +170,7 @@ class PlaybackStore extends ChangeNotifier {
     writeCompleted: (value) => completed = value,
     writeError: (value) => error = value,
     readLoudnessActive: () => loudnessActive,
-    readHiRes: () => hiRes,
+    readAudio: () => audio,
     readAspectRatio: () => _aspectRatio,
     readVideoSize: () => _videoSize,
     writeGeometry: (ratio, size) {
@@ -259,12 +259,11 @@ class PlaybackStore extends ChangeNotifier {
 
   bool get loudnessEnabled => _audio.loudnessEnabled;
   bool get automaticAudioTracks => _audio.automaticTracks;
-  bool get hiResEnabled => _audio.hiResEnabled;
-  bool get audioExclusiveEnabled => _audio.audioExclusiveEnabled;
-  bool get canEnableAudioExclusive => _audio.canEnableAudioExclusive;
-  PlaybackHiResState get hiRes => _audio.hiRes;
+  PlaybackAudioOutputMode get audioOutputMode => _audio.audioOutputMode;
+  bool get canSetAudioOutputMode => _audio.canSetAudioOutputMode;
+  PlaybackAudioState get audio => _audio.audio;
   bool get loudnessActive => _audio.loudnessActive;
-  bool get loudnessPausedForHiRes => _audio.loudnessPausedForHiRes;
+  bool get loudnessPausedForExclusive => _audio.loudnessPausedForExclusive;
   PlaybackEpisodeLayout get episodeLayout => _episodeLayout;
   double? get aspectRatio => _aspectRatio;
 
@@ -850,11 +849,6 @@ class PlaybackStore extends ChangeNotifier {
     await player.setRate(rate);
   });
 
-  Future<void> setHiResEnabled(bool enabled) => _serial(() async {
-    await _loadPreferences();
-    await _audio.setHiResEnabled(enabled);
-  });
-
   Future<void> setAudioTrack(AudioTrack track) {
     var sessionId = _session.id;
     return _serial(() async {
@@ -866,10 +860,11 @@ class PlaybackStore extends ChangeNotifier {
     });
   }
 
-  Future<void> setAudioExclusiveEnabled(bool enabled) => _serial(() async {
-    await _loadPreferences();
-    await _audio.setAudioExclusiveEnabled(enabled);
-  });
+  Future<void> setAudioOutputMode(PlaybackAudioOutputMode mode) =>
+      _serial(() async {
+        await _loadPreferences();
+        await _audio.setAudioOutputMode(mode);
+      });
 
   Future<void> setEpisodeLayout(PlaybackEpisodeLayout layout) =>
       _serial(() async {

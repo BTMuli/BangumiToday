@@ -11,8 +11,8 @@ extension _PlaybackControlBar on _PlaybackVideoControlsState {
         .watch(playbackPlaylistProvider)
         .positionOf(store.index);
     var accent = FluentTheme.of(context).accentColor;
-    // Reserve audio output and upscale buttons before adding optional controls.
-    var bottomWidth = width - 52 - (supportsPlaybackUpscale ? 34 : 0);
+    // The source badge lives beside the title, preserving the action bar space.
+    var bottomWidth = width - 34 - (supportsPlaybackUpscale ? 34 : 0);
     // 独立播放器窗口只有视频，顶栏顺带承担拖动、置顶与窗口按钮。
     var windowed = widget.windowMode != null && !_isVideoFullscreen;
     var frameless = windowed && !widget.windowMode!.usesNativeWindowControls;
@@ -73,6 +73,7 @@ extension _PlaybackControlBar on _PlaybackVideoControlsState {
             ),
           ),
         ),
+        _PlaybackHiResBadge(store: store),
         if (width > 360) ...[
           const SizedBox(width: 12),
           _videoButton(
@@ -209,10 +210,25 @@ extension _PlaybackControlBar on _PlaybackVideoControlsState {
           ),
         if (bottomWidth > 340)
           _PlaybackRateButton(player: player, onPressed: _showRateMenu),
-        _PlaybackHiResButton(
-          store: store,
-          onPressed: () => unawaited(
-            widget.run(() => store.setHiResEnabled(!store.hiResEnabled)),
+        Builder(
+          builder: (buttonContext) => Semantics(
+            label: '音频输出模式',
+            value: store.audio.status,
+            child: _videoButton(
+              material.Icons.speaker_outlined,
+              '音频输出 · ${store.audio.status}',
+              store.canSetAudioOutputMode
+                  ? () => _showButtonMenu(
+                      buttonContext,
+                      () => _playbackAudioOutputItems(store, widget.run),
+                    )
+                  : null,
+              key: const ValueKey('playback-audio-output'),
+              selected:
+                  store.audio.exclusiveRequested &&
+                  store.audio.configured &&
+                  store.audio.failure == null,
+            ),
           ),
         ),
         // 内嵌播放页已有侧栏时不重复提供选集/记录入口。

@@ -40,6 +40,7 @@ class PlaybackWindowDataHost {
     'playbackAutoMarkWatched',
     'playbackHiResEnabled',
     'playbackAudioExclusiveEnabled',
+    'playbackAudioOutputMode',
     'playbackUpscaleMode',
     'playbackTensorRTEnabled',
     'playbackRememberedRate',

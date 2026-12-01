@@ -16,7 +16,7 @@ class PlaybackAudioRecovery {
 
   ({bool retry, String? failure}) check(
     Duration now,
-    PlaybackHiResState state,
+    PlaybackAudioState state,
   ) {
     if (!state.configured) {
       reset();
