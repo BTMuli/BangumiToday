@@ -3,6 +3,7 @@ import 'dart:io';
 
 // Project imports:
 import '../../core/network/system_proxy.dart';
+import '../../core/platform_capabilities.dart';
 
 /// 应用和下载引擎共用的代理来源；是否启用由各自的开关决定。
 class ProxySettings {
@@ -82,7 +83,11 @@ class ProxySettings {
 
   /// 读取系统代理，或为 HTTP/HTTPS 请求使用同一个手动 HTTP 代理。
   Future<SystemProxyConfig> resolve() async {
-    if (useSystemProxy) return WindowsSystemProxy.read();
+    if (useSystemProxy) {
+      return supportsSystemProxy
+          ? WindowsSystemProxy.read()
+          : const SystemProxyConfig.direct();
+    }
     var manual = ProxySettings.manual(host: host, port: port.toString());
     var address = manual.host.contains(':') ? '[${manual.host}]' : manual.host;
     // Uri 会省略 HTTP 的 80 端口，而 dart:io 对无端口的代理默认使用 1080。

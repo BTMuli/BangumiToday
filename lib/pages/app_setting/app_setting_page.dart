@@ -299,7 +299,7 @@ class _SettingPageState extends ConsumerState<SettingPage>
   List<Widget> buildConfigList() {
     return [
       AppConfigInfoWidget(),
-      if (Platform.isWindows) AppConfigNetworkWidget(),
+      AppConfigNetworkWidget(),
       if (Platform.isWindows) AppConfigPlaybackWidget(),
       AppConfigDeviceWidget(),
       AppConfigBgmWidget(),

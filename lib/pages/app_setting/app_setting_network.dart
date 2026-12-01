@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 // Project imports:
 import '../../core/network/system_proxy.dart';
+import '../../core/platform_capabilities.dart';
 import '../../core/theme/bt_theme.dart';
 import '../../models/app/proxy_settings.dart';
 import '../../providers/app_providers.dart';
@@ -40,7 +41,7 @@ class _AppConfigNetworkWidgetState
   }
 
   void _loadDraft(ProxySettings settings) {
-    _useSystemProxy = settings.useSystemProxy;
+    _useSystemProxy = settings.useSystemProxy && supportsSystemProxy;
     _hostController.text = settings.host;
     _portController.text = settings.port.toString();
   }
@@ -79,14 +80,17 @@ class _AppConfigNetworkWidgetState
           );
     await _update(
       () => ref.read(appStoreProvider.notifier).setProxySettings(next),
-      success: '代理设置已保存并生效',
+      success: '代理配置已保存',
     );
   }
 
   /// 描述应用当前实际下发的代理，供用户确认设置是否生效。
   String _proxyStatus(ProxySettings saved) {
     if (!SystemProxyController.enabled) {
-      return '应用代理已关闭，网络请求直连';
+      return '应用代理已关闭';
+    }
+    if (saved.useSystemProxy && !supportsSystemProxy) {
+      return '当前平台尚不支持读取系统代理；当前直连，可保存手动 HTTP 代理';
     }
     var config = SystemProxyController.config;
     if (!config.isAvailable) {
@@ -107,11 +111,13 @@ class _AppConfigNetworkWidgetState
     });
     var enabled = settings.loaded && !_busy;
     var savedSource = settings.proxySettings.useSystemProxy
-        ? '系统代理'
+        ? (supportsSystemProxy ? '系统代理' : '系统代理（当前平台暂不支持）')
         : '手动 HTTP 代理';
-    var useDownloadProxy = ref.watch(
-      btDownloadStoreProvider.select((store) => store.useSystemProxy),
-    );
+    var useDownloadProxy =
+        supportsDownloadEngine &&
+        ref.watch(
+          btDownloadStoreProvider.select((store) => store.useSystemProxy),
+        );
     var proxyUnavailable =
         SystemProxyController.enabled &&
         !SystemProxyController.config.isAvailable;
@@ -119,7 +125,7 @@ class _AppConfigNetworkWidgetState
     return BTSettingSection(
       icon: FluentIcons.network_tower,
       title: '网络设置',
-      subtitle: '配置应用与下载引擎网络请求',
+      subtitle: supportsDownloadEngine ? '配置应用与下载引擎网络请求' : '配置应用网络请求',
       initiallyExpanded: true,
       children: [
         ListTile(
@@ -138,22 +144,23 @@ class _AppConfigNetworkWidgetState
                 : null,
           ),
         ),
-        ListTile(
-          leading: const BtIcon(FluentIcons.cloud_download),
-          title: const Text('下载引擎使用代理'),
-          subtitle: const Text('转发下载引擎的 HTTP 与 BT 流量，独立于应用代理开关，默认关闭'),
-          trailing: ToggleSwitch(
-            checked: useDownloadProxy,
-            onChanged: enabled
-                ? (value) => _update(
-                    () => ref
-                        .read(btDownloadStoreProvider.notifier)
-                        .setUseSystemProxy(value),
-                    success: value ? '已启用下载引擎代理' : '已关闭下载引擎代理',
-                  )
-                : null,
+        if (supportsDownloadEngine)
+          ListTile(
+            leading: const BtIcon(FluentIcons.cloud_download),
+            title: const Text('下载引擎使用代理'),
+            subtitle: const Text('转发下载引擎的 HTTP 与 BT 流量，独立于应用代理开关，默认关闭'),
+            trailing: ToggleSwitch(
+              checked: useDownloadProxy,
+              onChanged: enabled
+                  ? (value) => _update(
+                      () => ref
+                          .read(btDownloadStoreProvider.notifier)
+                          .setUseSystemProxy(value),
+                      success: value ? '已启用下载引擎代理' : '已关闭下载引擎代理',
+                    )
+                  : null,
+            ),
           ),
-        ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
           child: Row(
@@ -184,10 +191,14 @@ class _AppConfigNetworkWidgetState
         ListTile(
           leading: const BtIcon(FluentIcons.settings),
           title: const Text('自动采用系统代理配置'),
-          subtitle: const Text('开启时使用系统代理，关闭后使用下方手动配置；应用与下载引擎共用'),
+          subtitle: Text(
+            supportsSystemProxy
+                ? '开启时使用系统代理，关闭后使用下方手动配置；应用与下载引擎共用'
+                : '当前平台尚不支持读取系统代理，请配置手动 HTTP 代理',
+          ),
           trailing: ToggleSwitch(
             checked: _useSystemProxy,
-            onChanged: enabled
+            onChanged: enabled && supportsSystemProxy
                 ? (value) => setState(() => _useSystemProxy = value)
                 : null,
           ),
