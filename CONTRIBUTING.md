@@ -117,6 +117,13 @@ display settings. Closing the window keeps background tasks running by default;
 Dock or window/menu-bar actions reopen it. Cmd+, opens Settings, Cmd+W closes
 the window and Cmd+Q performs full cleanup before quitting. Disabling background
 operation makes closing the window request a full exit instead.
+macOS playback now uses a single independent player window, as on Windows.
+On both platforms, **More settings → Open player window** (更多设置→打开播放窗口)
+opens or reactivates it. The player retains
+the native titlebar and traffic lights; the green button and F / Enter / Escape
+share native fullscreen. Closing the player saves progress, stops playback and
+hides it. Native changes require a rebuild and restart for manual acceptance;
+the agent has not launched or driven the app to verify this behavior.
 
 ## macOS local builds and verification
 
