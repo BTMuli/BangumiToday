@@ -8,13 +8,19 @@ class MainFlutterWindow: NSWindow {
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
-    self.contentViewController = flutterViewController
+    let material = WindowMaterialController(flutterViewController: flutterViewController)
+    self.contentViewController = material
     self.setFrame(windowFrame, display: true)
+    isOpaque = true
+    backgroundColor = .windowBackgroundColor
+    titlebarAppearsTransparent = false
+    titleVisibility = .visible
+    styleMask.remove(.fullSizeContentView)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     systemProxyBridge = SystemProxyBridge(messenger: flutterViewController.engine.binaryMessenger)
     desktopBridge = MacDesktopBridge(
-      messenger: flutterViewController.engine.binaryMessenger)
+      window: self, material: material, messenger: flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()
   }

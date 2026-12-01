@@ -32,6 +32,7 @@ import '../../request/bangumi/bangumi_oauth.dart';
 import '../../ui/bt_dialog.dart';
 import '../../ui/bt_infobar.dart';
 import '../../ui/bt_oauth_notice.dart';
+import 'macos_glass_surface.dart';
 import 'nav_page_factory.dart';
 import 'nav_page_stack.dart';
 
@@ -382,10 +383,13 @@ class _NavWidgetState extends ConsumerState<NavWidget>
       ),
       child: NavigationView(
         paneBodyBuilder: (_, _) {
-          return NavPageStack(
-            key: const ValueKey('nav-page-stack'),
-            selectedKey: selectedKey,
-            pages: _stackPages(store, notifier, constItems, selectedKey),
+          return MacGlassSurface(
+            role: MacGlassRole.sidebar,
+            child: NavPageStack(
+              key: const ValueKey('nav-page-stack'),
+              selectedKey: selectedKey,
+              pages: _stackPages(store, notifier, constItems, selectedKey),
+            ),
           );
         },
         pane: NavigationPane(

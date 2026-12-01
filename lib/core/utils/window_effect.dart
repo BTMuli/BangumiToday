@@ -7,6 +7,9 @@ import 'package:flutter/foundation.dart';
 // Package imports:
 import 'package:flutter_acrylic/flutter_acrylic.dart';
 
+// Project imports:
+import '../services/macos_desktop_service.dart';
+
 /// 判断 Windows 版本是否支持系统 Mica 材质（Windows 11 build 22000+）。
 ///
 /// [operatingSystemVersion] 用于测试注入；默认读取当前系统版本。
@@ -41,7 +44,15 @@ bool get windowMaterialReady => _materialReady;
 /// 必须在每个窗口各自的入口调用一次；失败只影响窗口底色，不抛出异常。
 Future<bool> initializeWindowMaterial() async {
   try {
-    await Window.initialize();
+    if (Platform.isMacOS) {
+      var backend = await MacDesktopService.channel
+          .invokeMethod<String>('initializeMaterial')
+          .timeout(const Duration(seconds: 3));
+      if (backend == null) throw StateError('原生窗口材质未初始化');
+      debugPrint('macOS 窗口材质：$backend');
+    } else {
+      await Window.initialize();
+    }
     _materialReady = true;
   } catch (error) {
     debugPrint('窗口材质初始化失败: $error');
@@ -49,11 +60,17 @@ Future<bool> initializeWindowMaterial() async {
   return _materialReady;
 }
 
-/// 应用窗口背景材质：优先 Mica，不支持的旧系统回退 Acrylic。
+/// macOS 使用原生 Liquid Glass / 系统材质；Windows 使用 Mica / Acrylic。
 ///
 /// [dark] 控制深浅色模式，Mica 与新版 Acrylic 会同步窗口标题栏。
 Future<void> applyWindowMaterial({required bool dark}) {
   if (!_materialReady) return Future<void>.value();
+  if (Platform.isMacOS) {
+    return MacDesktopService.channel.invokeMethod<void>(
+      'setMaterialAppearance',
+      {'dark': dark},
+    );
+  }
   return Window.setEffect(
     effect: isMicaSupported() ? WindowEffect.mica : WindowEffect.acrylic,
     dark: dark,

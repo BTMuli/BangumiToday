@@ -3,16 +3,60 @@ import FlutterMacOS
 
 final class MacDesktopBridge {
   private let channel: FlutterMethodChannel
+  private weak var window: NSWindow?
+  private let material: WindowMaterialController
   private(set) var isReady = false
   private(set) var isExiting = false
 
-  init(messenger: FlutterBinaryMessenger) {
+  init(window: NSWindow, material: WindowMaterialController, messenger: FlutterBinaryMessenger) {
+    self.window = window
+    self.material = material
     channel = FlutterMethodChannel(name: "ink.btmuli/desktop", binaryMessenger: messenger)
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self = self else { return }
       switch call.method {
       case "menuBarIcon":
         result(self.menuBarIcon())
+      case "initializeMaterial":
+        _ = self.material.view
+        self.material.resetRegions()
+        result(self.material.backend)
+      case "setGlassRegion":
+        guard let arguments = call.arguments as? [String: Any],
+              let id = arguments["id"] as? String,
+              let kindName = arguments["kind"] as? String,
+              let kind = WindowMaterialController.RegionKind(rawValue: kindName),
+              let x = arguments["x"] as? Double,
+              let y = arguments["y"] as? Double,
+              let width = arguments["width"] as? Double,
+              let height = arguments["height"] as? Double,
+              let radius = arguments["radius"] as? Double,
+              [x, y, width, height, radius].allSatisfy({ $0.isFinite }),
+              width >= 0, height >= 0, radius >= 0 else {
+          result(FlutterError(code: "invalid_arguments", message: "Invalid glass region", details: nil))
+          return
+        }
+        self.material.setRegion(
+          id: id, kind: kind, bounds: NSRect(x: x, y: y, width: width, height: height), radius: radius)
+        result(nil)
+      case "removeGlassRegion":
+        guard let id = call.arguments as? String else {
+          result(FlutterError(code: "invalid_arguments", message: "id must be a string", details: nil))
+          return
+        }
+        self.material.removeRegion(id: id)
+        result(nil)
+      case "setMaterialAppearance":
+        guard let arguments = call.arguments as? [String: Any],
+              let dark = arguments["dark"] as? Bool else {
+          result(FlutterError(code: "invalid_arguments", message: "dark must be a boolean", details: nil))
+          return
+        }
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        self.window?.appearance = appearance
+        self.material.view.appearance = appearance
+        self.material.view.needsDisplay = true
+        result(nil)
       case "setReady":
         guard let ready = call.arguments as? Bool else {
           result(FlutterError(code: "invalid_arguments", message: "ready must be a boolean", details: nil))

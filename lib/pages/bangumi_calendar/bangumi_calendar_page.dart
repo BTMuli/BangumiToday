@@ -25,6 +25,7 @@ import '../../providers/app_providers.dart';
 import '../../request/bangumi/bangumi_data.dart';
 import '../../ui/bt_dialog.dart';
 import '../../ui/bt_infobar.dart';
+import '../../widgets/shell/macos_glass_surface.dart';
 import '../subject_search/subject_search_page.dart';
 import 'bangumi_calendar_data.dart';
 import 'bangumi_calendar_day.dart';
@@ -921,40 +922,52 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
 
   /// 构建顶部吸附栏：左侧星期切换，右侧工具按钮
   Widget buildHeader(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: BTColors.divider(context))),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Row(
-        children: [
-          Expanded(
-            child: Row(
-              children: [
-                for (var slot = 0; slot < 7; slot++)
-                  Expanded(child: buildDayTab(context, slot)),
-              ],
+    return MacGlassSurface(
+      role: MacGlassRole.toolbar,
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      radius: 16,
+      child: Container(
+        decoration: macGlassAvailable
+            ? null
+            : BoxDecoration(
+                border: Border(
+                  bottom: BorderSide(color: BTColors.divider(context)),
+                ),
+              ),
+        padding: EdgeInsets.symmetric(horizontal: macGlassAvailable ? 8 : 16),
+        child: Row(
+          children: [
+            Expanded(
+              child: Row(
+                children: [
+                  for (var slot = 0; slot < 7; slot++)
+                    Expanded(child: buildDayTab(context, slot)),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          ...buildHeaderActions(context),
-        ],
+            const SizedBox(width: 8),
+            ...buildHeaderActions(context),
+          ],
+        ),
       ),
     );
   }
 
   /// 构建吸附栏右侧的工具按钮
   List<Widget> buildHeaderActions(BuildContext context) {
-    return [
+    var actions = [
       buildSearch(context),
-      const SizedBox(width: 8),
       buildRefresh(context),
-      const SizedBox(width: 8),
       buildCollectSwitch(context),
-      const SizedBox(width: 8),
       buildNightModeSwitch(context),
-      const SizedBox(width: 8),
       buildDataUpdate(context),
+    ];
+    return [
+      for (var index = 0; index < actions.length; index++) ...[
+        if (index > 0) const SizedBox(width: 8),
+        SizedBox.square(dimension: 36, child: actions[index]),
+      ],
     ];
   }
 
@@ -1056,9 +1069,9 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
   Widget buildDataUpdate(BuildContext context) {
     return Tooltip(
       message: '更新 BangumiData：$version',
-      child: FilledButton(
+      child: IconButton(
         onPressed: refreshBgmData,
-        child: const Icon(
+        icon: const Icon(
           FluentIcons.database_source,
           semanticLabel: '更新 BangumiData',
         ),
@@ -1070,8 +1083,8 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
   Widget buildSearch(BuildContext context) {
     return Tooltip(
       message: '搜索',
-      child: FilledButton(
-        child: const Icon(FluentIcons.search),
+      child: IconButton(
+        icon: const Icon(FluentIcons.search, semanticLabel: '搜索'),
         onPressed: () {
           SubjectSearchPage.open(ref);
         },
@@ -1083,9 +1096,9 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
   Widget buildRefresh(BuildContext context) {
     return Tooltip(
       message: '刷新数据',
-      child: FilledButton(
+      child: IconButton(
         onPressed: () => getData(retryFailedSubjects: true),
-        child: const Icon(FluentIcons.refresh),
+        icon: const Icon(FluentIcons.refresh, semanticLabel: '刷新数据'),
       ),
     );
   }
