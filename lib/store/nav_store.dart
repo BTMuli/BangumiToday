@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_ce/hive_ce.dart';
 
 // Project imports:
+import '../core/platform_capabilities.dart';
 import '../models/hive/nav_model.dart';
 
 final navStoreProvider = NotifierProvider<BTNavNotifier, BTNavState>(
@@ -43,7 +44,7 @@ class BTNavState {
   final int pageReleaseHint;
 
   /// 内嵌播放页索引；Windows 没有播放页，返回 -1。
-  int get playbackIndex => Platform.isWindows ? -1 : 3;
+  int get playbackIndex => Platform.isWindows ? -1 : topNavCount - 1;
 
   /// 动态条目只读视图
   List<NavRouteDescriptor> get dynamicNavItems => List.unmodifiable(navItems);
@@ -164,7 +165,8 @@ class BTNavNotifier extends Notifier<BTNavState> {
       curIndex: 0,
       navItems: <NavRouteDescriptor>[],
       aliveKeys: <String>[],
-      topNavCount: 4,
+      topNavCount:
+          3 + (supportsDownloadEngine ? 1 : 0) + (Platform.isWindows ? 0 : 1),
     );
     for (var item in hiveItems) {
       draft = _addNavItemB(
@@ -226,9 +228,9 @@ class BTNavNotifier extends Notifier<BTNavState> {
 
   /// 切换到下载管理页面。
   ///
-  /// 下载管理只在 Windows 注册到主导航，其他平台返回 false。
+  /// 下载管理在支持内置引擎的平台注册到主导航。
   bool goToDownload() {
-    if (!Platform.isWindows) return false;
+    if (!supportsDownloadEngine) return false;
     goIndex(2);
     return true;
   }

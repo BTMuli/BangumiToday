@@ -13,6 +13,7 @@ import '../../../request/core/client.dart';
 import '../file_service.dart';
 import 'gateway.dart';
 import 'protocol.dart';
+import 'runtime.dart';
 import 'transport.dart';
 
 class BtEngineClient implements BtEngineGateway {
@@ -72,8 +73,10 @@ class BtEngineClient implements BtEngineGateway {
   Stream<BtEngineClientState> get states => _stateController.stream;
 
   static String bundledExecutablePath({String? hostExecutablePath}) {
-    var hostPath = hostExecutablePath ?? Platform.resolvedExecutable;
-    return path.join(path.dirname(hostPath), 'bt_download', 'bt_download.exe');
+    return bundledEngineExecutable(
+      hostExecutablePath: hostExecutablePath ?? Platform.resolvedExecutable,
+      operatingSystem: Platform.operatingSystem,
+    );
   }
 
   @override
@@ -90,26 +93,26 @@ class BtEngineClient implements BtEngineGateway {
     }
 
     _setState(BtEngineClientState.starting);
-    var enginePath = path.absolute(executablePath ?? bundledExecutablePath());
-    if (!await File(enginePath).exists()) {
-      _setState(BtEngineClientState.failed);
-      throw BtEngineClientException(
-        'download engine executable was not found: $enginePath',
-      );
-    }
-
-    var engineStatePath = statePath;
-    if (engineStatePath == null) {
-      if (Platform.isMacOS) {
-        engineStatePath = await BTFileTool().getAppDataPath('bt_download');
-      } else {
-        var supportDirectory = await getApplicationSupportDirectory();
-        engineStatePath = path.join(supportDirectory.path, 'bt_download');
-      }
-    }
-    engineStatePath = path.absolute(engineStatePath);
-
     try {
+      var enginePath = path.absolute(executablePath ?? bundledExecutablePath());
+      if (Platform.isMacOS) {
+        await validateMacEngineExecutable(enginePath);
+      } else if (!await File(enginePath).exists()) {
+        throw BtEngineClientException(
+          'download engine executable was not found: $enginePath',
+        );
+      }
+      var engineStatePath = statePath;
+      if (engineStatePath == null) {
+        if (Platform.isMacOS) {
+          engineStatePath = await BTFileTool().getAppDataPath('bt_download');
+        } else {
+          var supportDirectory = await getApplicationSupportDirectory();
+          engineStatePath = path.join(supportDirectory.path, 'bt_download');
+        }
+      }
+      engineStatePath = path.absolute(engineStatePath);
+
       var process = await _processStarter(enginePath, arguments);
       _process = process;
       _readyCompleter = Completer<Map<String, dynamic>>();
@@ -410,12 +413,15 @@ class BtEngineClient implements BtEngineGateway {
       await _shutdownGracefully(process).timeout(_shutdownTimeout);
     } catch (error) {
       _diagnosticSink('BT 下载引擎无法优雅退出：$error');
-      process.kill();
-      await process.exitCode.timeout(_terminationTimeout);
-    } finally {
-      await _resetProcess();
-      _setState(BtEngineClientState.stopped);
+      try {
+        await _terminateProcess(process);
+      } catch (_) {
+        _setState(BtEngineClientState.failed);
+        rethrow;
+      }
     }
+    await _resetProcess();
+    _setState(BtEngineClientState.stopped);
   }
 
   Future<void> _shutdownGracefully(BtEngineProcess process) async {
@@ -652,7 +658,14 @@ class BtEngineClient implements BtEngineGateway {
     var ready = _readyCompleter;
     if (ready != null && !ready.isCompleted) ready.completeError(exception);
     _failPendingRequests(exception);
-    _process?.kill();
+    var process = _process;
+    if (process != null) {
+      unawaited(
+        _terminateProcess(process).catchError((Object error) {
+          _diagnosticSink('协议失败后终止 BT 下载引擎失败：$error');
+        }),
+      );
+    }
   }
 
   void _handleProcessExit(int exitCode) {
@@ -681,14 +694,20 @@ class BtEngineClient implements BtEngineGateway {
   Future<void> _terminateFailedStart() async {
     var process = _process;
     if (process != null) {
-      process.kill();
-      try {
-        await process.exitCode.timeout(const Duration(seconds: 2));
-      } on TimeoutException {
-        _diagnosticSink('终止 BT 下载引擎超时');
-      }
+      await _terminateProcess(process);
     }
     await _resetProcess();
+  }
+
+  Future<void> _terminateProcess(BtEngineProcess process) async {
+    process.kill();
+    try {
+      await process.exitCode.timeout(_terminationTimeout);
+    } on TimeoutException {
+      if (Platform.isWindows) rethrow;
+      process.kill(signal: ProcessSignal.sigkill);
+      await process.exitCode.timeout(_terminationTimeout);
+    }
   }
 
   Future<void> _resetProcess() async {

@@ -12,6 +12,7 @@ import 'package:window_manager/window_manager.dart';
 import '../../controller/progress_controller.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/logging/log_tool.dart';
+import '../../core/platform_capabilities.dart';
 import '../../core/services/app_link_service.dart';
 import '../../core/services/bangumi_oauth_coordinator.dart';
 import '../../core/services/playback_window_service.dart';
@@ -307,7 +308,7 @@ class _NavWidgetState extends ConsumerState<NavWidget>
         title: const Text('RSS & BMF'),
         body: const RssBmfPage(),
       ),
-      if (Platform.isWindows)
+      if (supportsDownloadEngine)
         PaneItem(
           icon: const Icon(FluentIcons.cloud_download),
           title: const Text('下载管理'),

@@ -19,6 +19,7 @@ import 'app.dart';
 import 'core/cache/cache_manager.dart';
 import 'core/container.dart';
 import 'core/logging/log_tool.dart';
+import 'core/platform_capabilities.dart';
 import 'core/services/app_data_retention_service.dart';
 import 'core/services/app_link_service.dart';
 import 'core/services/bangumi_oauth_coordinator.dart';
@@ -130,7 +131,7 @@ Future<void> _initDesktopTray() async {
       onOpenBmf: () async {
         globalContainer.read(navStoreProvider.notifier).goToBmf();
       },
-      onOpenDownload: Platform.isWindows
+      onOpenDownload: supportsDownloadEngine
           ? () async {
               globalContainer.read(navStoreProvider.notifier).goToDownload();
             }
@@ -371,7 +372,7 @@ Future<void> _initBackgroundServices() async {
     Future.wait([
       _runOptionalService('下载服务', BTDownloadTool.init),
       _runOptionalService('通知服务', BTNotifierTool.init),
-      if (Platform.isWindows && btDownloadConfig.engineEnabled)
+      if (supportsDownloadEngine && btDownloadConfig.engineEnabled)
         _runOptionalService('BT 下载引擎', () async {
           await prepareSatelliteStores();
           await BtEngineClient.instance.start(
@@ -393,7 +394,7 @@ Future<void> _initBackgroundServices() async {
     ]),
   );
 
-  if (Platform.isWindows) {
+  if (supportsDownloadEngine) {
     unawaited(
       _runOptionalService('Tracker 自动更新', () async {
         await prepareSatelliteStores();

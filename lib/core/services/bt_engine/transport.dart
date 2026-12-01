@@ -14,7 +14,7 @@ abstract interface class BtEngineProcess {
   Stream<List<int>> get stderr;
   IOSink get stdin;
   Future<int> get exitCode;
-  bool kill();
+  bool kill({ProcessSignal signal = ProcessSignal.sigterm});
 }
 
 class IoBtEngineProcess implements BtEngineProcess {
@@ -44,7 +44,8 @@ class IoBtEngineProcess implements BtEngineProcess {
   Future<int> get exitCode => _process.exitCode;
 
   @override
-  bool kill() => _process.kill();
+  bool kill({ProcessSignal signal = ProcessSignal.sigterm}) =>
+      _process.kill(signal);
 
   void _releaseJobObject() {
     _jobObject?.close();
