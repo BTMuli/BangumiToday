@@ -12,7 +12,7 @@ extension _PlaybackControlBar on _PlaybackVideoControlsState {
         .positionOf(store.index);
     var accent = FluentTheme.of(context).accentColor;
     // Reserve audio output and upscale buttons before adding optional controls.
-    var bottomWidth = width - 52 - (Platform.isWindows ? 34 : 0);
+    var bottomWidth = width - 52 - (supportsPlaybackUpscale ? 34 : 0);
     // 独立播放器窗口只有视频，顶栏顺带承担拖动、置顶与窗口按钮。
     var windowed = widget.windowMode != null && !_isVideoFullscreen;
     var frameless = windowed && !widget.windowMode!.usesNativeWindowControls;
@@ -186,7 +186,7 @@ extension _PlaybackControlBar on _PlaybackVideoControlsState {
         ],
         if (bottomWidth > 620) const MaterialDesktopVolumeButton(),
         const Spacer(),
-        if (Platform.isWindows)
+        if (supportsPlaybackUpscale)
           Builder(
             builder: (buttonContext) => _videoButton(
               material.Icons.auto_awesome_outlined,

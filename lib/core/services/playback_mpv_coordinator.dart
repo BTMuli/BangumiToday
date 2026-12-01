@@ -14,6 +14,7 @@ import '../../models/playback/playback_hires.dart';
 import '../../models/playback/playback_item.dart';
 import '../../models/playback/playback_upscale.dart';
 import '../logging/log_tool.dart';
+import '../platform_capabilities.dart';
 import 'native_playback_upscale_backend.dart';
 import 'playback_audio.dart';
 import 'playback_audio_controller.dart';
@@ -204,7 +205,7 @@ class PlaybackMpvCoordinator {
     var created = Player(
       configuration: PlayerConfiguration(
         libass: true,
-        logLevel: Platform.isWindows ? MPVLogLevel.v : MPVLogLevel.info,
+        logLevel: supportsPlaybackUpscale ? MPVLogLevel.v : MPVLogLevel.info,
       ),
     );
     var createdDiagnostics = diagnostics = PlaybackDiagnostics(
@@ -255,13 +256,16 @@ class PlaybackMpvCoordinator {
       await PlaybackAudio.apply(created, false);
       await createdChapters.initialize();
       var native = created.platform as NativePlayer;
-      if (Platform.isWindows) {
+      if (supportsPlaybackUpscale) {
         // Use the shader-capable pipeline from the first frame. mpv's simple
         // path samples the padded D3D11 decoder texture differently (e.g.
         // 1088 vs 1080 lines), shifting the picture when shaders are toggled.
         // Set this before VideoController creates the rendering context so
         // ordinary playback and upscale recovery share the same cropping.
+        // macOS also keeps the shader-capable path from the first frame.
         await native.setProperty('gpu-dumb-mode', 'no');
+      }
+      if (Platform.isWindows) {
         for (var property in ['current-tracks/video', 'video-dec-params']) {
           await native.observeProperty(property, (_) async {
             unawaited(janaiSource.refresh());
@@ -306,7 +310,7 @@ class PlaybackMpvCoordinator {
             : null,
       ),
     );
-    if (Platform.isWindows) {
+    if (supportsPlaybackUpscale) {
       var videoController = video!;
       upscaler = upscale.createUpscaler(
         created,

@@ -360,7 +360,11 @@ extension _PlaybackControlMenus on _PlaybackVideoControlsState {
           items: (_) => _settingsItems(includeUpscale: false),
         ),
         MenuFlyoutItem(
-          text: const Text('截屏并复制到剪贴板'),
+          text: Text(
+            Platform.isMacOS && _upscalingActive
+                ? '截取原始画面并复制到剪贴板'
+                : '截屏并复制到剪贴板',
+          ),
           leading: const Icon(material.Icons.photo_camera_outlined, size: 16),
           trailing: const _PlaybackMenuShortcut('S'),
           onPressed: () => _execute(_PlaybackCommand.screenshot),

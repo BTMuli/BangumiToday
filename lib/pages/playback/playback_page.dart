@@ -20,6 +20,7 @@ import 'package:url_launcher/url_launcher.dart';
 // Project imports:
 import '../../core/errors/playback_unavailable.dart';
 import '../../core/logging/log_tool.dart';
+import '../../core/platform_capabilities.dart';
 import '../../core/services/playback_subtitle_files.dart';
 import '../../core/theme/bt_theme.dart';
 import '../../core/utils/tool_func.dart';

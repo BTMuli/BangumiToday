@@ -15,6 +15,7 @@ import '../../core/logging/log_tool.dart';
 import '../../domain/repositories/playback_settings.dart';
 import '../../models/playback/playback_janai_benchmark.dart';
 import '../../models/playback/playback_upscale.dart';
+import '../platform_capabilities.dart';
 import 'native_playback_upscale_backend.dart';
 import 'playback_assets.dart';
 import 'playback_diagnostics.dart';
@@ -43,7 +44,10 @@ class PlaybackUpscaleController {
 
   PlaybackUpscaleMode get selectedMode => readUpscaler()?.selectedMode ?? _mode;
   PlaybackUpscaleMode get preferredMode => _mode;
-  bool get tensorRtEnabled => _tensorRtEnabled && tensorRtResources.canEnable;
+  bool get tensorRtEnabled =>
+      supportsPlaybackAiUpscale &&
+      _tensorRtEnabled &&
+      tensorRtResources.canEnable;
 
   PlaybackTensorRtResources? _tensorRtResources;
   PlaybackTensorRtResources get tensorRtResources =>
@@ -150,7 +154,7 @@ class PlaybackUpscaleController {
   Future<void> setUpscaleMode(PlaybackUpscaleMode mode) async {
     if (isClosed() ||
         (_mode == mode && selectedMode == mode) ||
-        !Platform.isWindows) {
+        !supportsPlaybackUpscale) {
       return;
     }
     if (mode.isJanai && !tensorRtEnabled) return;
@@ -187,9 +191,10 @@ class PlaybackUpscaleController {
       await settingsStore.read('playbackUpscaleMode'),
     );
     _tensorRtEnabled =
+        supportsPlaybackAiUpscale &&
         await settingsStore.read('playbackTensorRTEnabled') == 'true' &&
         tensorRtResources.canEnable;
-    if (_mode.isJanai && !_tensorRtEnabled) {
+    if (!supportsPlaybackUpscale || (_mode.isJanai && !_tensorRtEnabled)) {
       _mode = PlaybackUpscaleMode.off;
     }
   }

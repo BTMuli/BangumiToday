@@ -44,7 +44,10 @@ List<MenuFlyoutItemBase> _playbackUpscaleItems(
   VoidCallback export,
 ) => [
   _playbackUpscaleItem(PlaybackUpscaleMode.off, store, run),
-  for (var (title, isJanai) in [('Anime4K', false), ('JaNai', true)]) ...[
+  for (var (title, isJanai) in [
+    ('Anime4K', false),
+    if (supportsPlaybackAiUpscale) ('JaNai', true),
+  ]) ...[
     MenuFlyoutItemBuilder(
       builder: (context) => Padding(
         // FlyoutListTile starts its content at 10 and reserves a 12px leading
@@ -63,12 +66,14 @@ List<MenuFlyoutItemBase> _playbackUpscaleItems(
       if (mode != PlaybackUpscaleMode.off && mode.isJanai == isJanai)
         _playbackUpscaleItem(mode, store, run),
   ],
-  const MenuFlyoutSeparator(),
-  MenuFlyoutItem(
-    text: const Text('导出…'),
-    leading: const Icon(material.Icons.file_upload_outlined, size: 16),
-    onPressed: store.current == null || store.loading ? null : export,
-  ),
+  if (supportsPlaybackUpscaleExport) ...[
+    const MenuFlyoutSeparator(),
+    MenuFlyoutItem(
+      text: const Text('导出…'),
+      leading: const Icon(material.Icons.file_upload_outlined, size: 16),
+      onPressed: store.current == null || store.loading ? null : export,
+    ),
+  ],
 ];
 
 MenuFlyoutItemBase _playbackUpscaleItem(
@@ -122,7 +127,7 @@ List<MenuFlyoutItemBase> _playbackSettingsItems(
     showBehavior: SubItemShowAction.press,
     items: (_) => _playbackRateItems(player, store, run, execute),
   ),
-  if (includeUpscale && Platform.isWindows)
+  if (includeUpscale && supportsPlaybackUpscale)
     MenuFlyoutSubItem(
       // fluent_ui 4.16.1 does not cancel its hover timer on disposal.
       showBehavior: SubItemShowAction.press,

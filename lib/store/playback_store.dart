@@ -630,7 +630,9 @@ class PlaybackStore extends ChangeNotifier {
       }
       var image = await PlaybackScreenshot.capture(
         player,
-        rendered: _mpv.upscaler?.configuredMode != null,
+        // Only the Windows mpv fork exposes the rendered RGBA screenshot.
+        // macOS keeps source-frame capture, including libass subtitles.
+        rendered: Platform.isWindows && _mpv.upscaler?.configuredMode != null,
       );
       if (image == null || image.isEmpty) {
         throw const PlaybackUnavailable('当前没有可截取的视频画面');
@@ -798,6 +800,8 @@ class PlaybackStore extends ChangeNotifier {
           // Resolves the component root before the benchmark cache reads it.
           await timing.measure('初始化 TensorRT 资源', _upscale.initializeResources);
           await timing.measure('读取响度设置', _audio.loadLoudnessPreference);
+        }
+        if (supportsPlaybackUpscale) {
           await timing.measure('读取超分设置', _upscale.loadPreferences);
         }
         _notify();

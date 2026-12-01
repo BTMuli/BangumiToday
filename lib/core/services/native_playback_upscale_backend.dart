@@ -327,8 +327,15 @@ class NativePlaybackUpscaleBackend implements PlaybackUpscaleBackend {
   }
 
   @override
-  Future<void> resize(PlaybackPixels? size) =>
-      video.setSize(width: size?.width, height: size?.height);
+  Future<void> resize(PlaybackPixels? size) async {
+    await video.setSize(width: size?.width, height: size?.height);
+    if (Platform.isMacOS) {
+      // The macOS plugin applies SetSize on its next render callback. An empty
+      // ASS overlay requests that callback even while paused and on repeated
+      // resizes; it renders no text and belongs only to this weak client.
+      await adapter.command(['osd-overlay', '0', 'ass-events', '']);
+    }
+  }
 
   @override
   Future<void> close() async {
