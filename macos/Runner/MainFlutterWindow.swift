@@ -3,6 +3,7 @@ import FlutterMacOS
 
 class MainFlutterWindow: NSWindow {
   private var systemProxyBridge: SystemProxyBridge?
+  private(set) var desktopBridge: MacDesktopBridge?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -12,6 +13,8 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     systemProxyBridge = SystemProxyBridge(messenger: flutterViewController.engine.binaryMessenger)
+    desktopBridge = MacDesktopBridge(
+      messenger: flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()
   }

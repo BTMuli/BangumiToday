@@ -22,12 +22,14 @@ import 'core/logging/log_tool.dart';
 import 'core/platform_capabilities.dart';
 import 'core/services/app_data_retention_service.dart';
 import 'core/services/app_link_service.dart';
+import 'core/services/application_exit_coordinator.dart';
 import 'core/services/bangumi_oauth_coordinator.dart';
 import 'core/services/bangumi_token_service.dart';
 import 'core/services/bmf_rss_service.dart';
 import 'core/services/bt_engine_client.dart';
 import 'core/services/desktop_tray_service.dart';
 import 'core/services/download_service.dart';
+import 'core/services/macos_desktop_service.dart';
 import 'core/services/notification_service.dart';
 import 'core/services/playback_shader_cache_service.dart';
 import 'core/services/playback_tensorrt_precompile.dart';
@@ -52,7 +54,10 @@ import 'store/tracker_hive.dart';
 import 'ui/bt_dialog.dart';
 import 'widgets/shell/splash.dart';
 
-Future<bool>? _applicationExitFuture;
+final _applicationExit = ApplicationExitCoordinator(
+  cleanup: _performApplicationExit,
+  onCancelled: PlaybackTensorRtPrecompile.resumeAfterCancelledExit,
+);
 Timer? _rssStartupTimer;
 
 Future<void> main() async {
@@ -113,6 +118,15 @@ Future<void> main() async {
   try {
     await _initBackgroundServices();
     if (Platform.isWindows) globalContainer.read(playbackWindowServiceProvider);
+    await _runOptionalService('macOS 桌面菜单', () async {
+      await MacDesktopService.instance.initialize(
+        readKeepRunning: BtsAppConfig().readMinimizeToTray,
+        openSettings: () async {
+          globalContainer.read(navStoreProvider.notifier).goToSettings();
+        },
+        requestExit: _requestApplicationExit,
+      );
+    });
     await _initDesktopTray();
     _runApp(const BTApp());
   } catch (error, stackTrace) {
@@ -136,26 +150,21 @@ Future<void> _initDesktopTray() async {
               globalContainer.read(navStoreProvider.notifier).goToDownload();
             }
           : null,
-      onExit: _exitApplication,
+      onExit: _requestApplicationExit,
     );
   });
 }
 
-Future<bool> _exitApplication() =>
-    _applicationExitFuture ??= _performApplicationExit().then(
-      (exited) {
-        if (!exited) {
-          PlaybackTensorRtPrecompile.resumeAfterCancelledExit();
-          _applicationExitFuture = null;
-        }
-        return exited;
-      },
-      onError: (Object error, StackTrace stackTrace) {
-        PlaybackTensorRtPrecompile.resumeAfterCancelledExit();
-        _applicationExitFuture = null;
-        Error.throwWithStackTrace(error, stackTrace);
-      },
-    );
+/// macOS 的显式退出先交给 Flutter，再由 onExitRequested 统一执行清理。
+Future<bool> _requestApplicationExit() async {
+  if (!Platform.isMacOS) return _exitApplication();
+  return await ServicesBinding.instance.exitApplication(
+        AppExitType.cancelable,
+      ) ==
+      AppExitResponse.exit;
+}
+
+Future<bool> _exitApplication() => _applicationExit.request();
 
 Future<bool> _performApplicationExit() async {
   var playbackWindow = Platform.isWindows
@@ -206,6 +215,10 @@ Future<bool> _performApplicationExit() async {
   }
   // 托盘导航会读取容器。退出期间停止交互，但保留消息泵和关闭拦截。
   await _runExitStep('停止托盘交互', BTDesktopTrayService.instance.prepareForExit);
+  await _runExitStep(
+    '停止 macOS 桌面交互',
+    MacDesktopService.instance.prepareForExit,
+  );
   // 主界面已卸载，随后停止仍可能访问 provider 或持久化数据的服务。
   await _runExitStep('隐藏主窗口', windowManager.hide);
   await _runExitStep('系统代理监听', SystemProxyWatchService.instance.stop);
@@ -258,7 +271,12 @@ Future<bool> _performApplicationExit() async {
     });
   }
   await _runExitStep('系统托盘', BTDesktopTrayService.instance.dispose);
-  await _runExitStep('主窗口', windowManager.destroy);
+  if (Platform.isMacOS) {
+    await _runExitStep('macOS 桌面菜单', MacDesktopService.instance.dispose);
+    // AppExitResponse.exit 交给 Flutter 的原生终止处理器；此处不再次请求退出。
+  } else {
+    await _runExitStep('主窗口', windowManager.destroy);
+  }
   return true;
 }
 

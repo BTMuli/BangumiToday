@@ -1,3 +1,6 @@
+// Dart imports:
+import 'dart:io';
+
 // Package imports:
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_material_design_icons/flutter_material_design_icons.dart';
@@ -196,8 +199,12 @@ class _AppConfigInfoWidgetState extends ConsumerState<AppConfigInfoWidget> {
   Widget buildMinimizeToTrayInfo() {
     return ListTile(
       leading: const BtIcon(FluentIcons.system),
-      title: const Text('关闭后最小化到托盘'),
-      subtitle: const Text('关闭主窗口时继续在后台运行，可从托盘菜单退出应用'),
+      title: Text(Platform.isMacOS ? '关闭窗口后在后台运行' : '关闭后最小化到托盘'),
+      subtitle: Text(
+        Platform.isMacOS
+            ? '关闭主窗口后继续订阅和下载，可从 Dock 或菜单栏重新打开；使用 ⌘Q 退出'
+            : '关闭主窗口时继续在后台运行，可从托盘菜单退出应用',
+      ),
       trailing: ToggleSwitch(
         checked: minimizeToTray,
         onChanged: (value) async {

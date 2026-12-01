@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:ui' as ui show Size;
 
 // Flutter imports:
 import 'package:flutter/foundation.dart';
@@ -14,6 +15,7 @@ import 'package:window_manager/window_manager.dart';
 
 // Project imports:
 import '../../core/logging/log_tool.dart';
+import 'macos_desktop_service.dart';
 import 'windows_tray_resources.dart';
 
 /// 在 Dart 所在线程上派发 Win32 消息。
@@ -58,6 +60,7 @@ abstract interface class BTTrayAdapter {
   /// 只有图标、菜单和监听器全部就绪后才返回，失败时抛出异常。
   void initialize({
     required String iconPath,
+    String? iconBase64,
     required String toolTip,
     required Menu menu,
     required void Function(TrayIconEvent event) onEvent,
@@ -84,6 +87,7 @@ class _TrayManagerAdapter implements BTTrayAdapter {
   @override
   void initialize({
     required String iconPath,
+    String? iconBase64,
     required String toolTip,
     required Menu menu,
     required void Function(TrayIconEvent event) onEvent,
@@ -95,7 +99,9 @@ class _TrayManagerAdapter implements BTTrayAdapter {
     try {
       _trayIcon = trayIcon;
       _windowsResources?.rememberTrayIcon(trayIcon);
-      var icon = ImageAsset.fromAsset(iconPath) ?? Image.fromFile(iconPath);
+      var icon = iconBase64 == null
+          ? ImageAsset.fromAsset(iconPath) ?? Image.fromFile(iconPath)
+          : Image.fromBase64(iconBase64);
       if (icon == null) {
         throw ArgumentError.value(iconPath, 'iconPath', '无法加载托盘图标');
       }
@@ -105,6 +111,11 @@ class _TrayManagerAdapter implements BTTrayAdapter {
         ..icon = icon
         ..setTooltip(toolTip)
         ..setContextMenu(menu);
+      if (Platform.isMacOS && iconBase64 != null) {
+        trayIcon
+          ..isIconTemplate = true
+          ..iconSize = const ui.Size(18, 18);
+      }
       _listenerId = trayIcon.addListener(onEvent);
       _windowsResources?.rememberTrayIcon(trayIcon, listener: _listenerId!);
       // 图标配置完成后再交给系统，避免托盘短暂显示默认图标。
@@ -273,18 +284,28 @@ class BTDesktopTrayService with WindowListener {
     try {
       await _windowsResources?.recover();
       _menu = _buildMenu();
+      String? iconBase64;
+      if (!_isWindows) {
+        iconBase64 = await MacDesktopService.channel.invokeMethod<String>(
+          'menuBarIcon',
+        );
+      }
       _tray.initialize(
         iconPath: _isWindows ? windowsIconPath : macIconPath,
+        iconBase64: iconBase64,
         toolTip: 'BangumiToday',
         menu: _menu!,
         onEvent: _onTrayIconEvent,
       );
       _trayCreated = true;
 
-      _window.addListener(this);
-      _listenersRegistered = true;
-      await _window.setPreventClose(true);
-      _closePrevented = true;
+      // macOS 的关闭语义由独立服务处理，即使菜单栏图标初始化失败也可从 Dock 恢复。
+      if (_isWindows) {
+        _window.addListener(this);
+        _listenersRegistered = true;
+        await _window.setPreventClose(true);
+        _closePrevented = true;
+      }
       _initialized = true;
       BTLogTool.info('系统托盘初始化完成');
       if (_isWindows) {
@@ -307,7 +328,7 @@ class BTDesktopTrayService with WindowListener {
     menu.addItem(_buildMenuItem(showMainKey, '打开主界面'));
     menu.addSeparator();
     menu.addItem(_buildMenuItem(openBmfKey, 'BMF'));
-    if (_isWindows) {
+    if (_onOpenDownload != null) {
       menu.addItem(_buildMenuItem(openDownloadKey, '下载'));
     }
     menu.addSeparator();
