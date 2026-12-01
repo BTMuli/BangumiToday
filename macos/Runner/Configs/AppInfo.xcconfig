@@ -1,4 +1,7 @@
 // Application-level settings for the Runner target.
+// CocoaPods settings are inherited from the project's Debug/Release/Profile
+// configs. CocoaPods only checks this target file, not the inherited configs.
+// @COCOAPODS_SILENCE_WARNINGS@ //
 //
 // This may be replaced with something auto-generated from metadata (e.g., pubspec.yaml) in the
 // future. If not, the values below would default to using the project name when this becomes a
