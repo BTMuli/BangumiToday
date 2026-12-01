@@ -22,11 +22,11 @@ the private contact in the [Security Policy](./SECURITY.md).
 
 ## Development environment
 
-The verified SDK baseline is **Flutter beta `3.49.0-0.2.pre`**, matching
+The development and release SDK baseline is **Flutter `3.50.1` stable**, matching
 [`pubspec.yaml`](./pubspec.yaml) and the
 [release workflow](./.github/workflows/release.yml). The Dart constraint is
-`>=3.9.0 <4.0.0`; use the Dart SDK bundled with Flutter. Older Flutter versions
-below the declared minimum are unsupported.
+`>=3.9.0 <4.0.0`; use Dart `3.14.0`, bundled with Flutter `3.50.1`.
+Older Flutter versions below the declared minimum are unsupported.
 
 Windows x64 is the current packaged release target. The repository also contains
 a macOS runner, but no macOS release workflow. Linux, mobile and web are not

@@ -31,8 +31,8 @@ jobs:
       - name: 初始化 Flutter 环境
         uses: subosito/flutter-action@v2
         with:
-          channel: beta
-          flutter-version: '3.49.0-0.2.pre'
+          channel: stable
+          flutter-version: '3.50.1'
           architecture: x64
 
       - name: 检查环境
