@@ -59,6 +59,7 @@ dependencies:
   local_notifier: ^0.1.6
   logger: ^2.8.0
   markdown: ^7.3.1
+  material_ui: ^1.11.0
   media_kit: ^1.2.6
   media_kit_libs_video: ^1.0.7
   media_kit_video: ^2.0.1

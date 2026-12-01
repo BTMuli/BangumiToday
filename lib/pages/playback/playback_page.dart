@@ -4,13 +4,13 @@ import 'dart:io';
 
 // Flutter imports:
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart' as material;
 import 'package:flutter/services.dart';
 
 // Package imports:
 import 'package:file_selector/file_selector.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart' as material;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path/path.dart' as path;
@@ -46,6 +46,7 @@ import 'playback_actions.dart';
 import 'playback_episode_mark.dart';
 import 'playback_export_dialog.dart';
 import 'playback_label.dart';
+import 'playback_material_scope.dart';
 import 'playback_window_mode.dart';
 
 part 'playback_control_commands.dart';
@@ -594,32 +595,35 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage> {
                         // 视频纹理本身不透明；这里保持透明，窗口材料才能在首帧
                         // 到来前透出来。
                         color: Colors.transparent,
-                        child: Video(
-                          key: _videoKey,
-                          controller: store.video!,
-                          fit: BoxFit.contain,
-                          onEnterFullscreen: _enterVideoFullscreen,
-                          onExitFullscreen: _leaveVideoFullscreen,
-                          controls: (video) => _PlaybackViewportReporter(
-                            store: store,
-                            child: RepaintBoundary(
-                              child: _PlaybackVideoControls(
-                                video: video,
-                                store: store,
-                                player: store.player!,
-                                overlay: _overlay,
-                                run: _run,
-                                pickFile: _pickFile,
-                                stopPlayback: _stopPlayback,
-                                pickSubtitle: _pickSubtitle,
-                                pickSubtitleDirectory: _pickSubtitleDirectory,
-                                windowMode: widget.windowMode,
-                                // 只有内嵌播放页会显示侧栏；独立窗口始终用浮出层。
-                                sidebarVisible:
-                                    widget.windowMode == null &&
-                                    _sidebarVisible,
-                                buildLibraryPanel: (section) =>
-                                    _buildLibraryPanel(section: section),
+                        child: PlaybackLegacyVideoMaterial(
+                          accentColor: FluentTheme.of(context).accentColor,
+                          child: Video(
+                            key: _videoKey,
+                            controller: store.video!,
+                            fit: BoxFit.contain,
+                            onEnterFullscreen: _enterVideoFullscreen,
+                            onExitFullscreen: _leaveVideoFullscreen,
+                            controls: (video) => _PlaybackViewportReporter(
+                              store: store,
+                              child: RepaintBoundary(
+                                child: _PlaybackVideoControls(
+                                  video: video,
+                                  store: store,
+                                  player: store.player!,
+                                  overlay: _overlay,
+                                  run: _run,
+                                  pickFile: _pickFile,
+                                  stopPlayback: _stopPlayback,
+                                  pickSubtitle: _pickSubtitle,
+                                  pickSubtitleDirectory: _pickSubtitleDirectory,
+                                  windowMode: widget.windowMode,
+                                  // 只有内嵌播放页会显示侧栏；独立窗口始终用浮出层。
+                                  sidebarVisible:
+                                      widget.windowMode == null &&
+                                      _sidebarVisible,
+                                  buildLibraryPanel: (section) =>
+                                      _buildLibraryPanel(section: section),
+                                ),
                               ),
                             ),
                           ),
