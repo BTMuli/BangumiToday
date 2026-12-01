@@ -337,6 +337,17 @@ class _BTSegmentedControlState extends State<BTSegmentedControl> {
   );
 
   @override
+  void didUpdateWidget(BTSegmentedControl oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    while (_nodes.length > widget.options.length) {
+      _nodes.removeLast().dispose();
+    }
+    while (_nodes.length < widget.options.length) {
+      _nodes.add(FocusNode());
+    }
+  }
+
+  @override
   void dispose() {
     for (var node in _nodes) {
       node.dispose();
@@ -345,6 +356,7 @@ class _BTSegmentedControlState extends State<BTSegmentedControl> {
   }
 
   void _select(int index) {
+    if (widget.onChanged == null) return;
     widget.onChanged?.call(index);
     _nodes[index].requestFocus();
   }
@@ -369,8 +381,8 @@ class _BTSegmentedControlState extends State<BTSegmentedControl> {
               : Colors.black.withValues(alpha: 0.04),
         ),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+      child: Wrap(
+        runSpacing: 2,
         children: [
           for (var i = 0; i < widget.options.length; i++)
             _SegmentedOption(
@@ -378,8 +390,10 @@ class _BTSegmentedControlState extends State<BTSegmentedControl> {
               selected: i == widget.selectedIndex,
               compact: widget.compact,
               focusNode: _nodes[i],
-              onTap: () => _select(i),
-              onMove: (delta) => _move(i, delta),
+              onTap: widget.onChanged == null ? null : () => _select(i),
+              onMove: widget.onChanged == null
+                  ? null
+                  : (delta) => _move(i, delta),
             ),
         ],
       ),
@@ -387,7 +401,7 @@ class _BTSegmentedControlState extends State<BTSegmentedControl> {
   }
 }
 
-class _SegmentedOption extends StatefulWidget {
+class _SegmentedOption extends StatelessWidget {
   const _SegmentedOption({
     required this.label,
     required this.selected,
@@ -401,32 +415,18 @@ class _SegmentedOption extends StatefulWidget {
   final bool selected;
   final bool compact;
   final FocusNode focusNode;
-  final VoidCallback onTap;
-  final ValueChanged<int> onMove;
-
-  @override
-  State<_SegmentedOption> createState() => _SegmentedOptionState();
-}
-
-class _SegmentedOptionState extends State<_SegmentedOption> {
-  var _hovered = false;
-  var _focused = false;
+  final VoidCallback? onTap;
+  final ValueChanged<int>? onMove;
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event is! KeyDownEvent || onMove == null) return KeyEventResult.ignored;
     var key = event.logicalKey;
     if (key == LogicalKeyboardKey.arrowLeft) {
-      widget.onMove(-1);
+      onMove!(-1);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowRight) {
-      widget.onMove(1);
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.enter ||
-        key == LogicalKeyboardKey.numpadEnter ||
-        key == LogicalKeyboardKey.space) {
-      widget.onTap();
+      onMove!(1);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -436,46 +436,48 @@ class _SegmentedOptionState extends State<_SegmentedOption> {
   Widget build(BuildContext context) {
     var theme = FluentTheme.of(context);
     var accentColor = theme.accentColor.defaultBrushFor(theme.brightness);
-    var isSelected = widget.selected;
     return Focus(
-      focusNode: widget.focusNode,
-      onFocusChange: (value) => setState(() => _focused = value),
+      canRequestFocus: false,
       onKeyEvent: _onKey,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: BTTheme.animationDurationFast,
-            padding: EdgeInsets.symmetric(
-              horizontal: widget.compact ? 12 : 16,
-              vertical: widget.compact ? 4 : 8,
-            ),
-            decoration: BoxDecoration(
-              color: isSelected
-                  ? accentColor
-                  : (_hovered || _focused
-                        ? accentColor.withValues(alpha: 0.08)
-                        : Colors.transparent),
-              borderRadius: BTRadius.smallBR,
-              border: Border.all(
-                color: _focused
-                    ? accentColor.withValues(alpha: 0.6)
-                    : Colors.transparent,
+      child: Semantics(
+        selected: selected,
+        inMutuallyExclusiveGroup: true,
+        child: Button(
+          focusNode: focusNode,
+          onPressed: onTap,
+          style: ButtonStyle(
+            padding: WidgetStatePropertyAll(
+              EdgeInsets.symmetric(
+                horizontal: compact ? 12 : 16,
+                vertical: compact ? 4 : 8,
               ),
             ),
-            child: Text(
-              widget.label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
-                color: isSelected
-                    ? theme.resources.textOnAccentFillColorPrimary
-                    : BTColors.textSecondary(context),
-              ),
+            backgroundColor: WidgetStateProperty.resolveWith((states) {
+              if (states.isDisabled) {
+                return selected
+                    ? theme.resources.accentFillColorDisabled
+                    : Colors.transparent;
+              }
+              if (selected) return FilledButton.backgroundColor(theme, states);
+              return states.isHovered || states.isPressed
+                  ? accentColor.withValues(alpha: 0.08)
+                  : Colors.transparent;
+            }),
+            foregroundColor: WidgetStateProperty.resolveWith((states) {
+              if (selected) return FilledButton.foregroundColor(theme, states);
+              return states.isDisabled
+                  ? theme.resources.textFillColorDisabled
+                  : BTColors.textSecondary(context);
+            }),
+            shape: WidgetStatePropertyAll(
+              RoundedRectangleBorder(borderRadius: BTRadius.smallBR),
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
             ),
           ),
         ),
@@ -578,10 +580,11 @@ class _BTToggleButtonState extends State<BTToggleButton> {
   }
 }
 
-class BTFloatingActionButton extends StatefulWidget {
+class BTFloatingActionButton extends StatelessWidget {
   final IconData icon;
   final VoidCallback? onPressed;
   final String? tooltip;
+  final String? semanticLabel;
   final bool isExtended;
   final String? label;
 
@@ -590,81 +593,51 @@ class BTFloatingActionButton extends StatefulWidget {
     required this.icon,
     this.onPressed,
     this.tooltip,
+    this.semanticLabel,
     this.isExtended = false,
     this.label,
   });
 
   @override
-  State<BTFloatingActionButton> createState() => _BTFloatingActionButtonState();
-}
-
-class _BTFloatingActionButtonState extends State<BTFloatingActionButton>
-    with
-        ButtonInteractionMixin<BTFloatingActionButton>,
-        SingleTickerProviderStateMixin {
-  @override
-  double get pressedScale => 0.95;
-
-  @override
   Widget build(BuildContext context) {
-    var accentColor = FluentTheme.of(context).accentColor;
-
-    Widget content = widget.isExtended && widget.label != null
+    Widget content = isExtended && label != null
         ? Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(widget.icon, size: 20, color: Colors.white),
-              SizedBox(width: 8),
+              Icon(icon, size: 20),
+              const SizedBox(width: 8),
               Text(
-                widget.label!,
-                style: TextStyle(
-                  color: Colors.white,
+                label!,
+                style: const TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
                 ),
               ),
             ],
           )
-        : Icon(widget.icon, size: 22, color: Colors.white);
+        : Icon(icon, size: 22);
 
-    Widget fab = AnimatedBuilder(
-      animation: scaleAnimation,
-      builder: (context, child) {
-        return Transform.scale(scale: scaleAnimation.value, child: child);
-      },
-      child: AnimatedContainer(
-        duration: BTTheme.animationDurationFast,
-        padding: EdgeInsets.all(widget.isExtended ? 16 : 14),
-        decoration: BoxDecoration(
-          color: accentColor,
-          borderRadius: widget.isExtended ? BTRadius.largeBR : BTRadius.roundBR,
-          boxShadow: [
-            BoxShadow(
-              color: accentColor.withValues(alpha: 0.4),
-              blurRadius: isHovered ? 16 : 12,
-              offset: Offset(0, isHovered ? 6 : 4),
+    Widget fab = Semantics(
+      label: semanticLabel ?? tooltip ?? label,
+      child: FilledButton(
+        onPressed: onPressed,
+        style: ButtonStyle(
+          padding: WidgetStatePropertyAll(EdgeInsets.all(isExtended ? 16 : 14)),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(
+              borderRadius: isExtended ? BTRadius.largeBR : BTRadius.roundBR,
             ),
-          ],
+          ),
+          elevation: const WidgetStatePropertyAll(4),
         ),
-        child: content,
+        child: ExcludeSemantics(child: content),
       ),
     );
 
-    if (widget.tooltip != null) {
-      fab = Tooltip(message: widget.tooltip!, child: fab);
+    if (tooltip != null) {
+      fab = Tooltip(message: tooltip!, excludeFromSemantics: true, child: fab);
     }
 
-    return MouseRegion(
-      onEnter: (_) => handleMouseEnter(true),
-      onExit: (_) => handleMouseExit(true),
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTapDown: widget.onPressed != null ? handleTapDown : null,
-        onTapUp: widget.onPressed != null ? handleTapUp : null,
-        onTapCancel: widget.onPressed != null ? handleTapCancel : null,
-        onTap: widget.onPressed,
-        child: fab,
-      ),
-    );
+    return fab;
   }
 }

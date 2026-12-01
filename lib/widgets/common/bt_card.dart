@@ -161,12 +161,14 @@ class _BTCardState extends State<BTCard> with SingleTickerProviderStateMixin {
           cardContent,
           if (_isHovered)
             Positioned.fill(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(borderRadius),
-                child: CustomPaint(
-                  painter: _RevealPainter(
-                    position: _hoverPosition,
-                    isDark: isDark,
+              child: IgnorePointer(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(borderRadius),
+                  child: CustomPaint(
+                    painter: _RevealPainter(
+                      position: _hoverPosition,
+                      isDark: isDark,
+                    ),
                   ),
                 ),
               ),

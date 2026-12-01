@@ -60,9 +60,11 @@ class BTIconToggleGroup<T> extends StatelessWidget {
             if (index > 0) const SizedBox(width: 2),
             Tooltip(
               message: options[index].label,
+              excludeFromSemantics: true,
               child: Semantics(
                 label: options[index].label,
                 selected: value == options[index].value,
+                inMutuallyExclusiveGroup: true,
                 child: ToggleButton(
                   checked: value == options[index].value,
                   style: style,

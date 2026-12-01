@@ -60,6 +60,13 @@ class _BTSettingSectionState extends State<BTSettingSection>
     super.build(context);
     var accent = FluentTheme.of(context).accentColor;
     var isDark = FluentTheme.of(context).brightness == Brightness.dark;
+    var reduceMotion = MediaQuery.disableAnimationsOf(context);
+    var fastDuration = reduceMotion
+        ? Duration.zero
+        : BTTheme.animationDurationFast;
+    var normalDuration = reduceMotion
+        ? Duration.zero
+        : BTTheme.animationDurationNormal;
 
     return BTCard(
       useAcrylic: true,
@@ -77,96 +84,129 @@ class _BTSettingSectionState extends State<BTSettingSection>
         mainAxisSize: MainAxisSize.min,
         children: [
           MouseRegion(
-            cursor: SystemMouseCursors.click,
             onEnter: (_) => setState(() => _hovered = true),
             onExit: (_) => setState(() => _hovered = false),
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: _toggle,
-              child: AnimatedContainer(
-                duration: BTTheme.animationDurationFast,
-                curve: BTTheme.animationCurve,
-                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                decoration: BoxDecoration(
-                  color: _hovered
-                      ? accent.withValues(alpha: 0.05)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.vertical(
-                    top: Radius.circular(BTRadius.large),
+            child: Stack(
+              children: [
+                // HoverButton 会合并其子树语义，因此右侧操作单独放在上层。
+                Positioned.fill(
+                  child: Semantics(
+                    button: true,
+                    expanded: _expanded,
+                    label: widget.title,
+                    value: widget.subtitle,
+                    child: HoverButton(
+                      cursor: SystemMouseCursors.click,
+                      onPressed: _toggle,
+                      builder: (context, states) => FocusBorder(
+                        focused: states.isFocused,
+                        child: AnimatedContainer(
+                          duration: fastDuration,
+                          curve: BTTheme.animationCurve,
+                          decoration: BoxDecoration(
+                            color: _hovered || states.isFocused
+                                ? accent.withValues(alpha: 0.05)
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.vertical(
+                              top: Radius.circular(BTRadius.large),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
-                child: Row(
-                  children: [
-                    AnimatedContainer(
-                      duration: BTTheme.animationDurationFast,
-                      curve: BTTheme.animationCurve,
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [
-                            _hovered ? accent.lighter : accent,
-                            accent.darker,
-                          ],
-                        ),
-                        borderRadius: BTRadius.mediumBR,
-                        boxShadow: [
-                          BoxShadow(
-                            color: accent.withValues(alpha: 0.25),
-                            blurRadius: 8,
-                            offset: const Offset(0, 2),
-                          ),
-                        ],
-                      ),
-                      child: Icon(widget.icon, size: 19, color: Colors.white),
-                    ),
-                    SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            widget.title,
-                            style: BTTypography.bodyStrong(
-                              context,
-                            ).copyWith(fontSize: 15),
-                          ),
-                          if (widget.subtitle != null) ...[
-                            SizedBox(height: 2),
-                            Text(
-                              widget.subtitle!,
-                              style: BTTypography.caption(context),
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  child: Row(
+                    children: [
+                      IgnorePointer(
+                        child: ExcludeSemantics(
+                          child: AnimatedContainer(
+                            duration: fastDuration,
+                            curve: BTTheme.animationCurve,
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                                colors: [
+                                  _hovered ? accent.lighter : accent,
+                                  accent.darker,
+                                ],
+                              ),
+                              borderRadius: BTRadius.mediumBR,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: accent.withValues(alpha: 0.25),
+                                  blurRadius: 8,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
                             ),
-                          ],
-                        ],
+                            child: Icon(
+                              widget.icon,
+                              size: 19,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
-                    if (widget.trailing != null) ...[
-                      widget.trailing!,
-                      SizedBox(width: 8),
+                      SizedBox(width: 12),
+                      Expanded(
+                        child: IgnorePointer(
+                          child: ExcludeSemantics(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  widget.title,
+                                  style: BTTypography.bodyStrong(
+                                    context,
+                                  ).copyWith(fontSize: 15),
+                                ),
+                                if (widget.subtitle != null) ...[
+                                  SizedBox(height: 2),
+                                  Text(
+                                    widget.subtitle!,
+                                    style: BTTypography.caption(context),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (widget.trailing != null) ...[
+                        widget.trailing!,
+                        SizedBox(width: 8),
+                      ],
+                      IgnorePointer(
+                        child: ExcludeSemantics(
+                          child: AnimatedRotation(
+                            turns: _expanded ? 0.5 : 0,
+                            duration: fastDuration,
+                            curve: BTTheme.animationCurve,
+                            child: Icon(
+                              FluentIcons.chevron_down,
+                              size: 16,
+                              color: _hovered
+                                  ? accent
+                                  : BTColors.textSecondary(context),
+                            ),
+                          ),
+                        ),
+                      ),
                     ],
-                    AnimatedRotation(
-                      turns: _expanded ? 0.5 : 0,
-                      duration: BTTheme.animationDurationFast,
-                      curve: BTTheme.animationCurve,
-                      child: Icon(
-                        FluentIcons.chevron_down,
-                        size: 16,
-                        color: _hovered
-                            ? accent
-                            : BTColors.textSecondary(context),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
           ClipRect(
             child: AnimatedSize(
-              duration: BTTheme.animationDurationNormal,
+              duration: normalDuration,
               curve: BTTheme.animationCurve,
               alignment: Alignment.topCenter,
               child: _expanded

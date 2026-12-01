@@ -56,14 +56,11 @@ class _BangumiHomePageState extends State<BangumiHomePage> {
         Positioned(
           right: 24,
           bottom: 24,
-          child: Semantics(
-            label: '切换到$destination',
-            button: true,
-            child: BTFloatingActionButton(
-              icon: _showRanking ? FluentIcons.calendar : _rankingSort.icon,
-              tooltip: destination,
-              onPressed: _toggleView,
-            ),
+          child: BTFloatingActionButton(
+            icon: _showRanking ? FluentIcons.calendar : _rankingSort.icon,
+            tooltip: destination,
+            semanticLabel: '切换到$destination',
+            onPressed: _toggleView,
           ),
         ),
       ],
