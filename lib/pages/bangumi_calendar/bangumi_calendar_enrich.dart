@@ -20,13 +20,17 @@ typedef _SubjectFetch = ({BangumiSubject? subject, bool rateLimited});
 /// 当季新番（实测 128 个在播条目里只命中 9 个），所以这里按 subject id 逐个
 /// 取条目详情来补展示字段。结果由请求层写进 [BgmSubjectCache]，之后直接读缓存。
 class BangumiCalendarEnricher {
-  BangumiCalendarEnricher._();
+  BangumiCalendarEnricher._([BTCacheManager? cache])
+    : _cache = cache ?? BTCacheManager.instance;
 
   /// 实例
   static final BangumiCalendarEnricher _instance = BangumiCalendarEnricher._();
 
   /// 获取实例
-  factory BangumiCalendarEnricher() => _instance;
+  factory BangumiCalendarEnricher({BTCacheManager? cache}) =>
+      cache == null ? _instance : BangumiCalendarEnricher._(cache);
+
+  final BTCacheManager _cache;
 
   /// 同时进行的条目详情请求数
   static const int maxConcurrent = 3;
@@ -34,7 +38,7 @@ class BangumiCalendarEnricher {
   /// 两次请求之间的最小间隔：条目详情是逐条拉的，错峰一下别把接口打太密
   static const Duration requestGap = Duration(milliseconds: 300);
 
-  /// 单条失败后的冷却时间，冷却期内不再重试，避免反复撞限流
+  /// 自动补全的失败冷却；手动刷新可重试普通失败，429 仍保留冷却。
   static const Duration failureCooldown = Duration(minutes: 10);
 
   /// 每补齐多少条回调一次，避免每个条目都重建一次日历
@@ -69,15 +73,17 @@ class BangumiCalendarEnricher {
   ///
   /// 单条失败会进冷却期，冷却期内不再重试；一旦被限流（429）就本轮收工，
   /// 免得越撞越限。同一个 id 的请求会被多个调用方复用，见 [_fetchSubject]。
+  /// [retryFailures] 用于用户主动刷新，不绕过已确认的 429 冷却。
   /// [isActive] 返回 false 时本轮不再收集结果（在途请求照常完成并写缓存）。
   Future<void> fetchMissing({
     required Iterable<int> ids,
     required BTBangumiRepository repository,
     required void Function(Map<int, BangumiCalendarSubject> filled) onFilled,
     bool Function()? isActive,
+    bool retryFailures = false,
   }) async {
     var batch = <int, BangumiCalendarSubject>{};
-    var cache = BTCacheManager.instance;
+    var cache = _cache;
     var stopped = false;
     await forEachConcurrent(
       ids,
@@ -85,7 +91,7 @@ class BangumiCalendarEnricher {
       action: (id) async {
         if (stopped) return;
         if (isActive != null && !isActive()) return;
-        if (await _inCooldown(cache, id)) return;
+        if (await _inCooldown(cache, id, retryFailures: retryFailures)) return;
         var result = await _fetchSubject(id, repository);
         if (result.rateLimited) {
           // 被限流：本轮不再继续，等冷却后再补
@@ -124,12 +130,12 @@ class BangumiCalendarEnricher {
     int id,
     BTBangumiRepository repository,
   ) async {
-    var cache = BTCacheManager.instance;
+    var cache = _cache;
     try {
       await Future<void>.delayed(requestGap);
       var response = await repository.getSubjectDetail('$id');
       if (response.code == 429) {
-        await _markFailed(cache, id);
+        await _markFailed(cache, id, rateLimited: true);
         return (subject: null, rateLimited: true);
       }
       var subject = response.data;
@@ -137,6 +143,7 @@ class BangumiCalendarEnricher {
         await _markFailed(cache, id);
         return (subject: null, rateLimited: false);
       }
+      await cache.delete(CacheKeys.subjectMiss(id));
       return (subject: subject, rateLimited: false);
     } catch (_) {
       await _markFailed(cache, id);
@@ -145,20 +152,30 @@ class BangumiCalendarEnricher {
   }
 
   /// 该条目是否处于失败冷却期。
-  Future<bool> _inCooldown(BTCacheManager cache, int id) async {
+  Future<bool> _inCooldown(
+    BTCacheManager cache,
+    int id, {
+    bool retryFailures = false,
+  }) async {
     var miss = await cache.getJson<Map<String, dynamic>>(
       CacheKeys.subjectMiss(id),
       fromJson: (json) => json,
       maxAge: failureCooldown,
     );
-    return miss != null;
+    if (miss == null) return false;
+    // 手动刷新可立即重试网络等普通失败；明确的 429 仍尊重冷却期。
+    return !retryFailures || miss['rateLimited'] == true;
   }
 
   /// 记录一次失败。
-  Future<void> _markFailed(BTCacheManager cache, int id) async {
+  Future<void> _markFailed(
+    BTCacheManager cache,
+    int id, {
+    bool rateLimited = false,
+  }) async {
     await cache.setJson<Map<String, dynamic>>(
       CacheKeys.subjectMiss(id),
-      {'at': DateTime.now().toIso8601String()},
+      {'at': DateTime.now().toIso8601String(), 'rateLimited': rateLimited},
       toJson: (value) => value,
       fromJson: (json) => json,
     );
@@ -196,7 +213,7 @@ class BangumiCalendarEnricher {
     int id,
     BTBangumiRepository repository,
   ) async {
-    var cache = BTCacheManager.instance;
+    var cache = _cache;
     if (await _inCooldown(cache, id)) return null;
     var key = CacheKeys.airing(id);
     var cached = await cache.getJson<Map<String, dynamic>>(
@@ -212,7 +229,7 @@ class BangumiCalendarEnricher {
       await Future<void>.delayed(requestGap);
       var detail = await repository.getSubjectDetail('$id');
       if (detail.code == 429) {
-        await _markFailed(cache, id);
+        await _markFailed(cache, id, rateLimited: true);
         return null;
       }
       subject = detail.data;
@@ -228,7 +245,7 @@ class BangumiCalendarEnricher {
       offset: total > 5 ? total - 5 : 0,
     );
     if (response.code == 429) {
-      await _markFailed(cache, id);
+      await _markFailed(cache, id, rateLimited: true);
       return null;
     }
     var episodes = response.data?.data ?? const <BangumiEpisode>[];

@@ -94,6 +94,9 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
   /// 补全请求代号，只有最后一次刷新的结果会写回页面
   int _enrichGeneration = 0;
 
+  /// 当前数据轮次是否由手动刷新要求重试普通失败；旧轮次不得清除此标志。
+  bool _retryFailedSubjects = false;
+
   /// 本地收藏快照，由数据库监听统一更新。
   Map<int, BangumiCollectionType> _collectionTypes = const {};
 
@@ -244,7 +247,11 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
   /// 补齐详情、确认完结状态后再整组填充。这样不会先把候选条目画出来，又因为
   /// 已经放完而剔除掉，页面上不会出现数量先多后少。整周合并成一轮请求，已有
   /// 缓存的分组先落地。
-  Future<void> getData({bool freshTab = false, bool? nightMode}) async {
+  Future<void> getData({
+    bool freshTab = false,
+    bool? nightMode,
+    bool retryFailedSubjects = false,
+  }) async {
     if (isRequesting) return;
     isRequesting = true;
     var calendarAt = DateTime.now();
@@ -267,7 +274,10 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
       _calendarAt = calendarAt;
       isNightMode = calendarNightMode;
       if (items.isEmpty) {
-        await loadRemoteFallback(repository);
+        await loadRemoteFallback(
+          repository,
+          retryFailures: retryFailedSubjects,
+        );
         return;
       }
       _items = items;
@@ -280,6 +290,7 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
       _readySlots.clear();
       _enrichDirty = false;
       _enrichGeneration++;
+      _retryFailedSubjects = retryFailedSubjects;
       await rebuildDays();
 
       // 整周一次性补齐（后台进行，不挡住提示）：缓存命中的直接落地，
@@ -399,6 +410,7 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
   /// 数据重来，不能在旧轮次上收工。
   Future<void> prepareRound({bool refreshKnown = false}) async {
     var generation = _enrichGeneration;
+    var retryFailures = _retryFailedSubjects;
     var enricher = BangumiCalendarEnricher();
     var repository = ref.read(bangumiRepositoryProvider);
     // 按展示顺序收集整周要展示的条目：今天在最前，先完成的分组先填充
@@ -428,6 +440,7 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
     if (missing.isEmpty) {
       // 全部命中缓存，直接落地
       await settleSlots(enricher, repository, generation, force: true);
+      if (generation == _enrichGeneration) _retryFailedSubjects = false;
       if (generation != _enrichGeneration) _preparePending = true;
       return;
     }
@@ -436,6 +449,7 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
     await enricher.fetchMissing(
       ids: missing,
       repository: repository,
+      retryFailures: retryFailures,
       // 换了一轮数据就收工：在途请求由 BangumiCalendarEnricher 合并后交给新一轮复用，
       // 不会再对同一个 bgmId 发第二次。
       isActive: () => mounted && generation == _enrichGeneration,
@@ -453,6 +467,7 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
     }
     // 收尾：没命中的条目不再等，剩下的分组按现有数据填充
     await settleSlots(enricher, repository, generation, force: true);
+    if (generation == _enrichGeneration) _retryFailedSubjects = false;
     if (generation != _enrichGeneration) _preparePending = true;
   }
 
@@ -612,7 +627,10 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
   /// 本地 bangumi-data 为空时用 bgm 日历兜底，避免首页空白。
   ///
   /// 远程日历不带成人向标记，按本地日历的流程补全后再填充。
-  Future<void> loadRemoteFallback(BTBangumiRepository repository) async {
+  Future<void> loadRemoteFallback(
+    BTBangumiRepository repository, {
+    bool retryFailures = false,
+  }) async {
     var remote = await repository.getToday();
     if (!mounted) return;
     if (remote.code != 0 || remote.data == null) {
@@ -626,6 +644,7 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
     _readySlots.clear();
     _enrichDirty = false;
     _enrichGeneration++;
+    _retryFailedSubjects = retryFailures;
     await rebuildDays();
     unawaited(prepareDays(refreshKnown: true));
     if (!mounted) return;
@@ -1065,7 +1084,7 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
     return Tooltip(
       message: '刷新数据',
       child: FilledButton(
-        onPressed: getData,
+        onPressed: () => getData(retryFailedSubjects: true),
         child: const Icon(FluentIcons.refresh),
       ),
     );
