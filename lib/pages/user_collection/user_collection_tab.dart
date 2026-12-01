@@ -234,23 +234,69 @@ class _UserCollectionTabState extends ConsumerState<UserCollectionTab>
         color: FluentTheme.of(context).micaBackgroundColor,
         borderRadius: BorderRadius.circular(8),
       ),
-      child: Row(
-        children: [
-          Icon(type.icon, size: 20, color: FluentTheme.of(context).accentColor),
-          SizedBox(width: 8),
-          Text('共 ${data.length} 部', style: titleStyle),
-          SizedBox(width: 12),
-          buildRefresh(context),
-          SizedBox(width: 12),
-          Expanded(
-            child: Container(
-              constraints: BoxConstraints(maxWidth: 450),
-              child: buildJump(context),
-            ),
-          ),
-          SizedBox(width: 12),
-          PageWidget(pageController),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          var summary = Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Icon(
+                type.icon,
+                size: 20,
+                color: FluentTheme.of(context).accentColor,
+              ),
+              Text('共 ${data.length} 部', style: titleStyle),
+              buildRefresh(context),
+            ],
+          );
+          var pagination = SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            primary: false,
+            child: PageWidget(pageController),
+          );
+          var textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+          if (constraints.maxWidth < 760 * textScale) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                summary,
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: SizedBox(
+                    width: min(450.0, constraints.maxWidth),
+                    child: buildJump(context),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Align(alignment: Alignment.centerRight, child: pagination),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              summary,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 450),
+                    child: buildJump(context),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Flexible(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: pagination,
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

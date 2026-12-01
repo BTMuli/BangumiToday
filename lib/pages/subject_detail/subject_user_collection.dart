@@ -467,33 +467,41 @@ class _SubjectUserCollectionState extends ConsumerState<SubjectUserCollection>
       children: [
         FlyoutTarget(
           controller: controller,
-          child: IconButton(
-            icon: Icon(
-              FluentIcons.warning,
-              size: 20,
-              color: FluentTheme.of(context).accentColor,
-            ),
-            onLongPress: () async => addToCollection(context),
-            onPressed: () {
-              controller.showFlyout(
-                barrierDismissible: true,
-                dismissOnPointerMoveAway: false,
-                dismissWithEsc: true,
-                builder: (context) => MenuFlyout(
-                  items: [
-                    buildFlyoutItemDetail(context),
-                    MenuFlyoutItem(
-                      leading: Icon(
-                        FluentIcons.add_bookmark,
-                        color: FluentTheme.of(context).accentColor,
+          child: Tooltip(
+            message: '查看收藏操作，长按加入收藏',
+            child: IconButton(
+              icon: Icon(
+                FluentIcons.warning,
+                size: 20,
+                color: FluentTheme.of(context).accentColor,
+              ),
+              onLongPress: () async => addToCollection(context),
+              onPressed: () {
+                controller.showFlyout(
+                  autoModeConfiguration: FlyoutAutoConfiguration(
+                    preferredMode: FlyoutPlacementMode.bottomLeft,
+                  ),
+                  additionalOffset: 8,
+                  forceAvailableSpace: true,
+                  barrierDismissible: true,
+                  dismissOnPointerMoveAway: false,
+                  dismissWithEsc: true,
+                  builder: (context) => MenuFlyout(
+                    items: [
+                      buildFlyoutItemDetail(context),
+                      MenuFlyoutItem(
+                        leading: Icon(
+                          FluentIcons.add_bookmark,
+                          color: FluentTheme.of(context).accentColor,
+                        ),
+                        text: const Text('添加到收藏列表'),
+                        onPressed: () async => await addToCollection(context),
                       ),
-                      text: const Text('添加到收藏列表'),
-                      onPressed: () async => await addToCollection(context),
-                    ),
-                  ],
-                ),
-              );
-            },
+                    ],
+                  ),
+                );
+              },
+            ),
           ),
         ),
         SizedBox(width: 8),

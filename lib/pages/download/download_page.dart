@@ -141,11 +141,11 @@ class _DownloadPageState extends ConsumerState<DownloadPage> {
       padding: EdgeInsets.zero,
       header: _DownloadHeader(
         title: Wrap(
+          spacing: 8,
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             const _DownloadPageTitle(),
-            SizedBox(width: 12),
             if (_selecting)
               _SelectionBar(
                 count: _selectedIds.length,
@@ -244,16 +244,17 @@ class _DownloadPageState extends ConsumerState<DownloadPage> {
               ),
             ],
           ),
-          controls: Row(
-            mainAxisSize: MainAxisSize.min,
+          controls: Wrap(
+            spacing: 4,
+            runSpacing: 8,
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               const _DownloadGraphToggle(),
-              const SizedBox(width: 4),
               _DownloadTabControl(
                 tabIndex: _tabIndex,
                 onChanged: (index) => setState(() => _tabIndex = index),
               ),
-              const SizedBox(width: 8),
               _DownloadRefreshButton(onRefresh: () => _refresh(context)),
             ],
           ),

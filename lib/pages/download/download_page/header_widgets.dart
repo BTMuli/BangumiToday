@@ -22,21 +22,17 @@ class _DownloadHeader extends StatelessWidget {
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 20, 16, 4),
-              child: Row(
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 24,
+                runSpacing: 12,
                 children: [
-                  Expanded(
-                    child: DefaultTextStyle.merge(
-                      style: FluentTheme.of(context).typography.title,
-                      child: title,
-                    ),
+                  DefaultTextStyle.merge(
+                    style: FluentTheme.of(context).typography.title,
+                    child: title,
                   ),
-                  const SizedBox(width: 24),
-                  Flexible(
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      child: commandBar,
-                    ),
-                  ),
+                  commandBar,
                 ],
               ),
             ),
@@ -74,17 +70,19 @@ class _PageTitle extends StatelessWidget {
           ),
         ),
         SizedBox(width: 12),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('下载管理', style: BTTypography.titleLarge(context)),
-            Text(
-              total == 0
-                  ? '管理 BT 下载任务'
-                  : '进行中 $activeCount · 已停止 $stoppedCount',
-              style: BTTypography.caption(context),
-            ),
-          ],
+        Flexible(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('下载管理', style: BTTypography.titleLarge(context)),
+              Text(
+                total == 0
+                    ? '管理 BT 下载任务'
+                    : '进行中 $activeCount · 已停止 $stoppedCount',
+                style: BTTypography.caption(context),
+              ),
+            ],
+          ),
         ),
       ],
     );
@@ -117,9 +115,12 @@ class _DownloadSearchBox extends StatelessWidget {
         ),
         suffix: query.trim().isEmpty
             ? null
-            : IconButton(
-                icon: const Icon(FluentIcons.clear, size: 12),
-                onPressed: onClear,
+            : Tooltip(
+                message: '清除搜索',
+                child: IconButton(
+                  icon: const Icon(FluentIcons.clear, size: 12),
+                  onPressed: onClear,
+                ),
               ),
         onChanged: onChanged,
       ),
@@ -136,7 +137,9 @@ class _DownloadGraphToggle extends ConsumerWidget {
     var label = visible ? '隐藏速度曲线' : '显示速度曲线';
     return Tooltip(
       message: label,
+      excludeFromSemantics: true,
       child: Semantics(
+        label: label,
         toggled: visible,
         child: IconButton(
           icon: Icon(
@@ -145,7 +148,6 @@ class _DownloadGraphToggle extends ConsumerWidget {
             color: visible
                 ? DownloadRateBackground.downloadColor(context)
                 : BTColors.textSecondary(context),
-            semanticLabel: label,
           ),
           onPressed: () =>
               ref.read(downloadRateGraphsVisibleProvider.notifier).toggle(),
@@ -168,20 +170,12 @@ class _DownloadToolbar extends StatelessWidget {
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: BTColors.divider(context))),
       ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          if (constraints.maxWidth < 720) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Align(alignment: Alignment.centerLeft, child: leading),
-                const SizedBox(height: 8),
-                Align(alignment: Alignment.centerRight, child: controls),
-              ],
-            );
-          }
-          return Row(children: [leading, const Spacer(), controls]);
-        },
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 16,
+        runSpacing: 8,
+        children: [leading, controls],
       ),
     );
   }
@@ -202,21 +196,40 @@ class _DownloadSortControl extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 4,
+      runSpacing: 4,
       children: [
-        Text('排序', style: BTTypography.caption(context)),
-        const SizedBox(width: 12),
-        _buildButton(DownloadTaskSortField.downloadRate, FluentIcons.download),
-        const SizedBox(width: 8),
-        _buildButton(DownloadTaskSortField.uploadRate, FluentIcons.upload),
-        const SizedBox(width: 8),
-        _buildButton(DownloadTaskSortField.remainingTime, FluentIcons.timer),
+        Padding(
+          padding: const EdgeInsets.only(right: 4),
+          child: Text('排序', style: BTTypography.caption(context)),
+        ),
+        _buildButton(
+          context,
+          DownloadTaskSortField.downloadRate,
+          FluentIcons.download,
+        ),
+        _buildButton(
+          context,
+          DownloadTaskSortField.uploadRate,
+          FluentIcons.upload,
+        ),
+        _buildButton(
+          context,
+          DownloadTaskSortField.remainingTime,
+          FluentIcons.timer,
+        ),
       ],
     );
   }
 
-  Widget _buildButton(DownloadTaskSortField value, IconData icon) {
+  Widget _buildButton(
+    BuildContext context,
+    DownloadTaskSortField value,
+    IconData icon,
+  ) {
+    var theme = FluentTheme.of(context);
     var selected = field == value;
     var direction = descending ? '降序' : '升序';
     var nextAction = selected
@@ -229,27 +242,64 @@ class _DownloadSortControl extends StatelessWidget {
               ? '${value.label} · 当前$direction，点击$nextAction'
               : '${value.label} · 点击$nextAction'
         : '${value.label} · 仅进行中任务支持排序';
-    return Tooltip(
-      message: tooltip,
-      child: ToggleButton(
-        checked: selected && enabled,
-        onChanged: enabled ? (_) => onSort(value) : null,
-        child: SizedBox(
-          width: 28,
-          height: 16,
-          child: Row(
-            children: [
-              Icon(icon, size: 16),
-              const SizedBox(width: 4),
-              Icon(
-                selected && enabled
-                    ? descending
-                          ? FluentIcons.chevron_down
-                          : FluentIcons.chevron_up
-                    : FluentIcons.remove,
-                size: 8,
+    return Semantics(
+      label: tooltip,
+      selected: selected && enabled,
+      child: Tooltip(
+        message: tooltip,
+        excludeFromSemantics: true,
+        child: SizedBox.square(
+          dimension: 36,
+          child: IconButton(
+            onPressed: enabled ? () => onSort(value) : null,
+            style: ButtonStyle(
+              padding: const WidgetStatePropertyAll(EdgeInsets.all(4)),
+              backgroundColor: WidgetStateProperty.resolveWith((states) {
+                if (selected && enabled) {
+                  return theme.accentColor.withValues(
+                    alpha: states.isPressed ? 0.22 : 0.12,
+                  );
+                }
+                if (states.isPressed) {
+                  return theme.resources.subtleFillColorTertiary;
+                }
+                if (states.isHovered) {
+                  return theme.resources.subtleFillColorSecondary;
+                }
+                return Colors.transparent;
+              }),
+              foregroundColor: WidgetStateProperty.resolveWith((states) {
+                if (states.isDisabled) {
+                  return theme.resources.textFillColorDisabled;
+                }
+                return selected
+                    ? theme.accentColor
+                    : theme.resources.textFillColorPrimary;
+              }),
+              shape: WidgetStatePropertyAll(
+                RoundedRectangleBorder(borderRadius: BTRadius.smallBR),
               ),
-            ],
+            ),
+            icon: ExcludeSemantics(
+              child: SizedBox(
+                width: 28,
+                height: 16,
+                child: Row(
+                  children: [
+                    Icon(icon, size: 16),
+                    const SizedBox(width: 4),
+                    Icon(
+                      selected && enabled
+                          ? descending
+                                ? FluentIcons.chevron_down
+                                : FluentIcons.chevron_up
+                          : FluentIcons.remove,
+                      size: 8,
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
       ),
@@ -275,48 +325,70 @@ class _EngineStatus extends StatelessWidget {
     var tappable =
         state == BtEngineClientState.stopped ||
         state == BtEngineClientState.failed;
-    var chip = Container(
-      padding: EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BTRadius.roundBR,
-        border: Border.all(color: color.withValues(alpha: 0.22)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (state == BtEngineClientState.starting ||
-              state == BtEngineClientState.stopping)
-            SizedBox.square(dimension: 7, child: ProgressRing(strokeWidth: 2))
-          else
-            Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(
-                color: color,
-                shape: BoxShape.circle,
-                boxShadow: [
-                  BoxShadow(
-                    color: color.withValues(alpha: 0.35),
-                    blurRadius: 5,
-                  ),
-                ],
-              ),
+    const padding = EdgeInsets.symmetric(horizontal: 11, vertical: 7);
+    var border = BorderSide(color: color.withValues(alpha: 0.22));
+    var content = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (state == BtEngineClientState.starting ||
+            state == BtEngineClientState.stopping)
+          SizedBox.square(dimension: 7, child: ProgressRing(strokeWidth: 2))
+        else
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(
+              color: color,
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(color: color.withValues(alpha: 0.35), blurRadius: 5),
+              ],
             ),
-          SizedBox(width: 7),
-          Text(
+          ),
+        const SizedBox(width: 7),
+        Flexible(
+          child: Text(
             tappable ? '$label · 点击开启' : label,
             style: BTTypography.caption(context).copyWith(color: color),
           ),
-        ],
-      ),
+        ),
+      ],
     );
-    if (!tappable) return chip;
+    if (!tappable) {
+      return Container(
+        padding: padding,
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.1),
+          borderRadius: BTRadius.roundBR,
+          border: Border.fromBorderSide(border),
+        ),
+        child: content,
+      );
+    }
     return Tooltip(
       message: state == BtEngineClientState.failed ? '点击重新开启下载引擎' : '点击开启下载引擎',
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(onTap: onEnable, child: chip),
+      excludeFromSemantics: true,
+      child: Button(
+        onPressed: onEnable,
+        style: ButtonStyle(
+          padding: const WidgetStatePropertyAll(padding),
+          backgroundColor: WidgetStateProperty.resolveWith((states) {
+            return color.withValues(
+              alpha: states.isPressed
+                  ? 0.2
+                  : states.isHovered
+                  ? 0.15
+                  : 0.1,
+            );
+          }),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(
+              borderRadius: BTRadius.roundBR,
+              side: border,
+            ),
+          ),
+        ),
+        child: content,
       ),
     );
   }
@@ -337,15 +409,15 @@ class _TotalRates extends StatelessWidget {
         borderRadius: BTRadius.mediumBR,
         border: Border.all(color: BTColors.divider(context)),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+      child: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        runSpacing: 4,
         children: [
           _RateItem(
             icon: FluentIcons.download,
             color: DownloadRateBackground.downloadColor(context),
             value: '${BTFileTool.formatSize(downloadRate)}/s',
           ),
-          Container(width: 1, height: 20, color: BTColors.divider(context)),
           _RateItem(
             icon: FluentIcons.upload,
             color: BTColors.successLight(context),
@@ -377,11 +449,13 @@ class _RateItem extends StatelessWidget {
         children: [
           Icon(icon, size: 13, color: color),
           SizedBox(width: 6),
-          Text(
-            value,
-            style: BTTypography.caption(
-              context,
-            ).copyWith(color: BTColors.textPrimary(context)),
+          Flexible(
+            child: Text(
+              value,
+              style: BTTypography.caption(
+                context,
+              ).copyWith(color: BTColors.textPrimary(context)),
+            ),
           ),
         ],
       ),
@@ -423,16 +497,22 @@ class _SelectionBar extends StatelessWidget {
       child: Semantics(
         container: true,
         label: '已选 $count 项',
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
+        child: Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 2,
+          runSpacing: 4,
           children: [
             Padding(
               padding: EdgeInsets.symmetric(horizontal: 8),
-              child: Text(
-                '$count',
-                style: BTTypography.caption(context).copyWith(
-                  color: count == 0 ? BTColors.textSecondary(context) : accent,
-                  fontWeight: FontWeight.w600,
+              child: ExcludeSemantics(
+                child: Text(
+                  '$count',
+                  style: BTTypography.caption(context).copyWith(
+                    color: count == 0
+                        ? BTColors.textSecondary(context)
+                        : accent,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ),
@@ -500,13 +580,17 @@ class _SelectionBar extends StatelessWidget {
   }) {
     return Tooltip(
       message: message,
+      excludeFromSemantics: true,
       child: Semantics(
         button: true,
         enabled: enabled,
         label: message,
-        child: IconButton(
-          icon: Icon(icon, size: 16, color: color, semanticLabel: message),
-          onPressed: onPressed,
+        child: SizedBox.square(
+          dimension: 32,
+          child: IconButton(
+            icon: Icon(icon, size: 16, color: color),
+            onPressed: onPressed,
+          ),
         ),
       ),
     );

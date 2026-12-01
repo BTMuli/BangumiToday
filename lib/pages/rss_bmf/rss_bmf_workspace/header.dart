@@ -190,13 +190,16 @@ mixin _RssBmfWorkspaceHeader on _RssBmfWorkspaceStateBase {
       ),
       suffix: _searchController.text.isEmpty
           ? null
-          : IconButton(
-              icon: const BtIcon(FluentIcons.clear, size: 12),
-              onPressed: () {
-                _debounceTimer?.cancel();
-                _searchController.clear();
-                _changeListOptions(() => _filterModel.searchQuery = '');
-              },
+          : Tooltip(
+              message: '清除搜索',
+              child: IconButton(
+                icon: const BtIcon(FluentIcons.clear, size: 12),
+                onPressed: () {
+                  _debounceTimer?.cancel();
+                  _searchController.clear();
+                  _changeListOptions(() => _filterModel.searchQuery = '');
+                },
+              ),
             ),
       onChanged: onSearch,
     );

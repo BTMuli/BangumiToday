@@ -82,6 +82,7 @@ class _SubjectDetailResourcesState
   StreamSubscription<BmfRssStatusEvent>? _statusSubscription;
   bool _initialized = false;
   bool _busy = false;
+  String? _busyAction;
   bool _refreshingRss = false;
   bool _refreshingFiles = false;
   bool _fileStateUnknown = false;
@@ -180,15 +181,23 @@ class _SubjectDetailResourcesState
     }
   }
 
-  Future<void> _run(Future<void> Function() action) async {
+  Future<void> _run(Future<void> Function() action, {String? label}) async {
     if (_busy) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _busyAction = label;
+    });
     try {
       await action();
     } catch (error) {
       if (mounted) await BtInfobar.error(context, error.toString());
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyAction = null;
+        });
+      }
     }
   }
 
@@ -231,36 +240,34 @@ class _SubjectDetailResourcesState
                   runSpacing: 4,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    if (_busy)
-                      const SizedBox.square(
-                        dimension: 16,
-                        child: ProgressRing(strokeWidth: 2),
-                      ),
                     _iconAction(
                       '搜索订阅',
                       FluentIcons.search,
-                      _busy ? null : () => _run(_searchRss),
+                      _busy ? null : () => _run(_searchRss, label: '搜索订阅'),
+                      showUnassignedBusy: true,
                     ),
                     _iconAction(
                       '粘贴 RSS',
                       FluentIcons.paste,
-                      _busy ? null : () => _run(_addRss),
+                      _busy ? null : () => _run(_addRss, label: '粘贴 RSS'),
                     ),
                     _iconAction(
                       '设置下载目录',
                       FluentIcons.folder,
-                      _busy ? null : () => _run(_chooseDirectory),
+                      _busy
+                          ? null
+                          : () => _run(_chooseDirectory, label: '设置下载目录'),
                     ),
                     _iconAction(
                       '修改标题',
                       FluentIcons.edit,
-                      _busy ? null : () => _run(_editTitle),
+                      _busy ? null : () => _run(_editTitle, label: '修改标题'),
                     ),
                     if (_bmf.id != -1)
                       _iconAction(
                         '清除配置',
                         FluentIcons.delete,
-                        _busy ? null : () => _run(_removeModel),
+                        _busy ? null : () => _run(_removeModel, label: '清除配置'),
                       ),
                     if (Platform.isWindows)
                       _iconAction(
@@ -281,24 +288,84 @@ class _SubjectDetailResourcesState
     );
   }
 
-  Widget _modeButton(String label, IconData icon, bool files) => Tooltip(
-    message: label,
-    child: Semantics(
+  Widget _modeButton(String label, IconData icon, bool files) {
+    var selected = _showFiles == files;
+    var theme = FluentTheme.of(context);
+    return Semantics(
       label: label,
-      selected: _showFiles == files,
-      child: ToggleButton(
-        checked: _showFiles == files,
-        onChanged: (_) => _selectFiles(files),
-        child: Icon(icon, size: 18),
-      ),
-    ),
-  );
-
-  Widget _iconAction(String label, IconData icon, VoidCallback? onPressed) =>
-      Tooltip(
+      selected: selected,
+      child: Tooltip(
         message: label,
-        child: IconButton(icon: Icon(icon, size: 16), onPressed: onPressed),
-      );
+        excludeFromSemantics: true,
+        child: SizedBox.square(
+          dimension: 32,
+          child: IconButton(
+            onPressed: () => _selectFiles(files),
+            style: ButtonStyle(
+              backgroundColor: WidgetStateProperty.resolveWith((states) {
+                if (selected) {
+                  return theme.accentColor.withValues(
+                    alpha: states.isPressed ? 0.24 : 0.14,
+                  );
+                }
+                if (states.isPressed) {
+                  return theme.resources.subtleFillColorTertiary;
+                }
+                if (states.isHovered) {
+                  return theme.resources.subtleFillColorSecondary;
+                }
+                return Colors.transparent;
+              }),
+              shape: WidgetStatePropertyAll(
+                RoundedRectangleBorder(borderRadius: BTRadius.mediumBR),
+              ),
+            ),
+            icon: ExcludeSemantics(child: Icon(icon, size: 16)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _iconAction(
+    String label,
+    IconData icon,
+    VoidCallback? onPressed, {
+    bool showUnassignedBusy = false,
+  }) {
+    // 列表中的操作共用忙碌状态，在顶栏固定占位显示通用进度。
+    var unassignedBusy = showUnassignedBusy && _busy && _busyAction == null;
+    var busy = unassignedBusy || _busy && _busyAction == label;
+    var tooltip = unassignedBusy
+        ? '正在处理操作'
+        : busy
+        ? '正在$label'
+        : _busy && onPressed == null
+        ? '正在处理其他操作，暂不可$label'
+        : label;
+    return Semantics(
+      label: label,
+      tooltip: tooltip,
+      child: Tooltip(
+        message: tooltip,
+        excludeFromSemantics: true,
+        child: SizedBox.square(
+          dimension: 32,
+          child: IconButton(
+            icon: ExcludeSemantics(
+              child: busy
+                  ? const SizedBox.square(
+                      dimension: 16,
+                      child: ProgressRing(strokeWidth: 2),
+                    )
+                  : Icon(icon, size: 16),
+            ),
+            onPressed: onPressed,
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _emptyState(
     String text, {

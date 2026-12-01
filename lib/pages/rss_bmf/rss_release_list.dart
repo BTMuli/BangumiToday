@@ -253,12 +253,15 @@ class _RssReleaseListState extends ConsumerState<RssReleaseList> {
                 ),
                 suffix: _searchController.text.isEmpty
                     ? null
-                    : IconButton(
-                        icon: const Icon(FluentIcons.clear, size: 12),
-                        onPressed: () {
-                          _searchController.clear();
-                          setState(() {});
-                        },
+                    : Tooltip(
+                        message: '清除搜索',
+                        child: IconButton(
+                          icon: const Icon(FluentIcons.clear, size: 12),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() {});
+                          },
+                        ),
                       ),
                 onChanged: (_) => setState(() {}),
               );
