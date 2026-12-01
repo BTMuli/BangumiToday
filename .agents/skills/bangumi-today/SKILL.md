@@ -80,6 +80,7 @@ Accessors (`lib/database/app/*.dart`, `lib/database/bangumi/*.dart`) hold no DDL
 ## Runtime requirements
 
 - Flutter **3.50.1 stable** is the development and CI baseline (`pubspec.yaml` requires >= 3.50.1). Use its bundled Dart **3.14.0**; the declared Dart constraint remains >= 3.9.0 < 4.0.0. Older stable 3.44.x misses the required OverlayPortal layout fix and is unsupported.
+- macOS targets Apple Silicon arm64 with a minimum system version of **15.0**. Runner, CocoaPods, new download-engine builds, and the vcpkg triplet use that baseline. Existing helpers built for 13.0 may be reused after their unchanged manifest, hashes, architecture, and actual Mach-O deployment target are validated; do not relabel old artifacts or build the app/engine without the user's explicit request.
 - Local run needs a gitignored `.dart-define.json` with `BANGUMI_APP_ID` / `BANGUMI_APP_SECRET` (create an app at https://bgm.tv/dev/app):
   `flutter run --dart-define-from-file=.dart-define.json`
 - `repos/bt_download` must exist: `git submodule update --init --recursive`.

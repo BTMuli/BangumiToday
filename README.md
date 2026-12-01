@@ -28,7 +28,7 @@ Update: 2026-11-01
 
 基于 [Bangumi.tv](https://bangumi.tv) 的桌面番剧应用，聚合 [蜜柑计划](https://mikanani.me)、Comicat 与 [AniBT](https://anibt.net) 的 RSS 资源，并接入 Anime Garden 资源搜索。
 
-从放送日历、热度与评分榜单发现作品，连接 Bangumi 收藏，汇集 RSS 更新，关联本地目录，再用内置播放器继续观看：从发现一部番剧，到整理和播放每一集，都在一个桌面应用里完成。提供条件搜索、RSS 订阅、内置下载、播放记录与系统托盘等功能；内置下载、网络代理与 Anime4K 已接入 Windows/macOS，macOS 仍处于适配验证阶段；AnimeJaNai AI 超分仅适用于 Windows。
+从放送日历、热度与评分榜单发现作品，连接 Bangumi 收藏，汇集 RSS 更新，关联本地目录，再用内置播放器继续观看：从发现一部番剧，到整理和播放每一集，都在一个桌面应用里完成。提供条件搜索、RSS 订阅、内置下载、播放记录与系统托盘等功能；内置下载、网络代理与 Anime4K 已接入 Windows/macOS。macOS AnimeJaNai 已接入 Core ML 原生链路，仍处于适配验证阶段。
 
 > 功能图文展示与在线说明：[MuApp · BangumiToday](https://app.btmuli.ink/docs/BangumiToday/index.html)
 
@@ -42,7 +42,7 @@ Update: 2026-11-01
 	<img src="https://get.microsoft.com/images/zh-cn%20dark.svg" width="200" alt="icon"/>
 </a>
 
-Windows x64 安装包与免安装 ZIP 也可从 [GitHub Releases](https://github.com/BTMuli/BangumiToday/releases/latest) 获取。macOS arm64 提供本地构建与 bundle 校验脚本，最低系统目标为 macOS 13.0；正式签名、公证、DMG 与发布工作流仍待完成，功能及验收范围见[贡献指南](./docs/贡献指南.md#macos-本地构建与校验)。
+Windows x64 安装包与免安装 ZIP 也可从 [GitHub Releases](https://github.com/BTMuli/BangumiToday/releases/latest) 获取。macOS arm64 提供本地构建与 bundle 校验脚本，最低系统目标为 macOS 15.0；正式签名、公证、DMG 与发布工作流仍待完成，功能及验收范围见[贡献指南](./docs/贡献指南.md#macos-本地构建与校验)。
 
 ## 开始使用
 
@@ -124,9 +124,11 @@ Windows 下载管理页按番剧分组展示任务，支持标题搜索、暂停
 
 ![视频播放：独立播放器与播放控制](./screenshots/playback.webp)
 
-Windows/macOS 内置播放器提供 Anime4K 轻量、标准和高质量超分，默认关闭，其中标准档为本项目自定义的中间组合，其余两档取自官方 Mode A。播放 1080p SDR 动画时，在 4K 播放区域选择“高质量”可请求 3840×2160 输出；信息窗显示请求/实际纹理尺寸。高质量使用较大的 CNN 模型，GPU 开销更高；小窗口按实际显示尺寸处理。macOS 三档已接入，画质、暂停切档和 Retina / 外接屏行为待实际运行验收；截屏保留含字幕的原始画面，超分画面截屏和视频导出暂仅支持 Windows。
+Windows/macOS 内置播放器提供 Anime4K 轻量、标准和高质量超分，默认关闭，其中标准档为本项目自定义的中间组合，其余两档取自官方 Mode A。播放 1080p SDR 动画时，在 4K 播放区域选择“高质量”可请求 3840×2160 输出；信息窗显示请求/实际纹理尺寸。高质量使用较大的 CNN 模型，GPU 开销更高；小窗口按实际显示尺寸处理。macOS 画质、暂停切档和 Retina / 外接屏行为待实际运行验收；Anime4K 截屏保留含字幕的原始画面，最终 Shader 画面截屏和视频导出暂仅支持 Windows。
 
 Windows AnimeJaNai AI 超分提供“AI 流畅”（V3.1 Performance）和“AI 高质量”（V3.1 Balanced）两档，需要受支持的 NVIDIA 显卡，并在设置中主动安装 TensorRT 组件。模型固定放大 2 倍：720p 输出 1440p，1080p 输出 2160p，再由播放器适配显示区域。安装后预编译两种片源的四个引擎，其他尺寸首次使用时构建；切换档位期间保留当前生效的超分，待新档位就绪后切换。设置页提供显卡检测、配置刷新与档位推荐。
+
+macOS 使用 Core ML 接入相同两档模型，首轮支持 1280×720 / 1920×1080 的 BT.709 SDR 片源，固定放大 2 倍。构建时准备并校验完整原生运行时和模型包后，播放器显示 AI 档位。原生像素帧与打包验证已通过，完整应用画质、连续播放和不同机型性能仍待运行验收；持续输出不足时沿用普通播放恢复机制。
 
 ![视频超分：显卡检测与超分档位推荐](./screenshots/upscale-recommendation.webp)
 
