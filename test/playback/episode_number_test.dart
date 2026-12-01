@@ -6,6 +6,58 @@ import 'package:bangumi_today/core/utils/episode_num_extractor.dart';
 import 'package:bangumi_today/core/utils/playback_episode_number.dart';
 
 void main() {
+  group('显式特别篇编号', () {
+    for (var (file, expected) in [
+      ('Show SP01.mkv', 1.0),
+      ('Show [SP 01v2] [1080p].mkv', 1.0),
+      ('Show.SP.01.1080p.mkv', 1.0),
+      ('Show SP13.5.mkv', 13.5),
+      ('Show.SP13.5v2.1080p.mkv', 13.5),
+      ('D:\\Anime\\Show SP02.mkv', 2.0),
+      ('[Group] takt op.Destiny SP03 [1080p].mkv', 3.0),
+    ]) {
+      test('仅提取明确的特别篇编号：$file', () {
+        var number = extractPlaybackSpecialNumber(file);
+
+        expect(number?.kind, EpisodeNumberKind.single);
+        expect(number?.number, expected);
+        expect(number?.evidence, contains(RegExp('SP', caseSensitive: false)));
+      });
+    }
+
+    for (var file in [
+      'Show - 01.mkv',
+      'Show SP.mkv',
+      'Show SP00.mkv',
+      'Show SP01-SP02.mkv',
+      'Show SP01-02.mkv',
+      'Show SP01 [BATCH].mkv',
+      'Show SP01 - 02.mkv',
+      'Show SP01 [02].mkv',
+      'Show SP01 SP02.mkv',
+      'Show SP01 [OP].mkv',
+      'Show SP01 [ED01].mkv',
+      'Show SP01 [PV].mkv',
+      'Show SP01 [特典].mkv',
+      'Extras/Show SP01.mkv',
+      '特典\\Show SP01.mkv',
+    ]) {
+      test('不从特典、合集或冲突证据推断特别篇：$file', () {
+        expect(extractPlaybackSpecialNumber(file), isNull);
+      });
+    }
+
+    test('原通用解析器继续保守处理整数SP与小数回顾篇', () {
+      expect(isPlaybackExtra('Show SP01.mkv'), isTrue);
+      expect(
+        extractEpisodeNumber('Show SP01.mkv').kind,
+        EpisodeNumberKind.special,
+      );
+      expect(isPlaybackExtra('Show SP13.5.mkv'), isFalse);
+      expect(extractEpisodeNumber('Show SP13.5.mkv').number, 13.5);
+    });
+  });
+
   group('标题缩写与片头片尾标记的上下文', () {
     for (var file in [
       '[Group] Prelude op.Afterlife - 03 [1080p].mkv',

@@ -82,7 +82,9 @@ class PlaybackLibraryImpl implements PlaybackLibrary {
         !rules.any(
           (rule) => rule.subject == subject && rule.appliesTo(current.filePath),
         )) {
-      var evidence = extractEpisodeNumber(current.filePath);
+      var evidence =
+          extractPlaybackSpecialNumber(current.filePath) ??
+          extractEpisodeNumber(current.filePath);
       if (evidence.kind != EpisodeNumberKind.single &&
           evidence.kind != EpisodeNumberKind.unknown) {
         return null;

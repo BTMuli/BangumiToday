@@ -9,7 +9,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 // Project imports:
+import 'package:bangumi_today/core/utils/playback_episode_number.dart';
 import 'package:bangumi_today/core/utils/playback_episode_rule_generator.dart';
+import 'package:bangumi_today/models/bangumi/bangumi_enum.dart';
 import 'package:bangumi_today/models/bangumi/bangumi_model_episode.dart';
 import 'package:bangumi_today/models/playback/playback_episode_link.dart';
 import 'package:bangumi_today/models/playback/playback_episode_rule.dart';
@@ -80,6 +82,80 @@ PlaybackEpisodeRule _rule({
 
 void main() {
   group('播放集数标签', () {
+    test('显式SP文件与同编号正篇各自显示集数和类型', () {
+      var main = PlaybackLabel.fromName('Anime - 01.mkv');
+      var special = PlaybackLabel.fromName('Anime SP01.mkv');
+
+      expect(main.episodeNumber, '1');
+      expect(main.type, BangumiEpType.main);
+      expect(special.episodeNumber, 'SP1');
+      expect(special.episode, '特别篇 1');
+      expect(special.type, BangumiEpType.sp);
+      for (var name in ['Anime NCOP01.mkv', 'Extras/Anime SP01.mkv']) {
+        var label = PlaybackLabel.fromName(name);
+        expect(label.episodeNumber, isNull, reason: name);
+        expect(label.type, isNull, reason: name);
+      }
+    });
+
+    test('普通播出编号自动匹配特别篇后保留其类型', () {
+      const item = PlaybackItem(
+        filePath: 'D:/Anime/Demi-chan wa Kataritai - 13.mkv',
+        title: 'Demi-chan wa Kataritai - 13.mkv',
+        subject: 1,
+      );
+      var label = PlaybackLabel.fromItem(item, chapters: [_chapter()]);
+
+      expect(label.episodeNumber, 'SP13');
+      expect(label.episode, '特别篇 13');
+      expect(label.type, BangumiEpType.sp);
+    });
+
+    test('自动匹配正篇保留文件名中的季号和条目内集数', () {
+      const file = 'Anime.S02E01.mkv';
+      var chapter = _chapter()
+        ..type = BangumiEpType.main
+        ..ep = 1;
+      var label = PlaybackLabel.fromItem(
+        const PlaybackItem(filePath: file, title: file, subject: 1),
+        chapters: [chapter],
+      );
+
+      expect(label.episodeNumber, '1');
+      expect(label.episode, '第 2 季 · 第 1 集');
+      expect(label.type, BangumiEpType.main);
+    });
+
+    test('无编号电影匹配单章正篇后归入正篇', () {
+      const file = 'Movie.mkv';
+      var label = PlaybackLabel.fromItem(
+        const PlaybackItem(filePath: file, title: file, subject: 1),
+        chapters: [_chapter(sort: 1)..type = BangumiEpType.main],
+      );
+
+      expect(label.episodeNumber, '1');
+      expect(label.type, BangumiEpType.main);
+    });
+
+    test('规则按类型显示相同编号的正篇、特别篇及OP', () {
+      const file = 'Anime - 01.mkv';
+      const item = PlaybackItem(filePath: file, title: file, subject: 1);
+      for (var (type, compact, episode) in [
+        (BangumiEpType.main, '1', '第 1 集'),
+        (BangumiEpType.sp, 'SP1', '特别篇 1'),
+        (BangumiEpType.op, 'OP1', 'OP 1'),
+      ]) {
+        var label = PlaybackLabel.fromItem(
+          item,
+          rules: [_rule(file: file, number: 1, type: type.value)],
+        );
+
+        expect(label.episodeNumber, compact);
+        expect(label.episode, episode);
+        expect(label.type, type);
+      }
+    });
+
     test('手动关联特别篇后使用播出编号13，覆盖文件名2和匹配规则', () {
       const file = 'Anime - 02.mkv';
       const item = PlaybackItem(filePath: file, title: file, subject: 1);
@@ -94,8 +170,9 @@ void main() {
         rules: [_rule(file: file, number: 2, offset: -1)],
       );
 
-      expect(label.episodeNumber, '13');
-      expect(label.episode, '第 13 集');
+      expect(label.episodeNumber, 'SP13');
+      expect(label.episode, '特别篇 13');
+      expect(label.type, BangumiEpType.sp);
       expect(label.title, 'Anime');
     });
 
@@ -111,7 +188,7 @@ void main() {
           manualLink: link,
           chapters: [_chapter(sort: 12.5)],
         ).episodeNumber,
-        '12.5',
+        'SP12.5',
       );
       for (var link in [
         link,
@@ -224,6 +301,33 @@ void main() {
     });
   });
 
+  test('正篇、特别篇及未编号视频分组且保留原始文件索引', () {
+    var items = [
+      'Anime SP02.mkv',
+      'Bonus.mkv',
+      'Anime - 02.mkv',
+      'Anime SP01.mkv',
+      'Anime - 01.mkv',
+    ].map((name) => PlaybackItem(filePath: name, title: name)).toList();
+    var playlist = PlaybackPlaylist.fromItems(
+      items,
+      items.map(PlaybackLabel.fromItem).toList(),
+    );
+
+    expect(playlist.indices, [4, 2, 3, 0, 1]);
+    expect(playlist.sections.map((section) => section.title), [
+      '正篇',
+      '特别篇',
+      '其他视频',
+    ]);
+    expect(playlist.sections.map((section) => section.indices), [
+      [4, 2],
+      [3, 0],
+      [1],
+    ]);
+    expect(playlist.positionOf(0), 3);
+  });
+
   test('单季文件混用季号和集号时按可见集数排序', () {
     var items = [
       'Anime - 05.mkv',
@@ -257,12 +361,32 @@ void main() {
     expect(PlaybackPlaylist.fromItems(items, labels).indices, [1, 0, 2]);
   });
 
+  test('特别篇的季号不影响正篇混用季号和集号的排序', () {
+    var items = [
+      'Anime - 05.mkv',
+      'Anime.S02E01.mkv',
+      'Special.S03E01.mkv',
+    ].map((name) => PlaybackItem(filePath: name, title: name)).toList();
+    var labels = [
+      ...items.take(2).map(PlaybackLabel.fromItem),
+      const PlaybackLabel(
+        title: 'Special',
+        details: '',
+        type: BangumiEpType.sp,
+        number: PlaybackEpisodeNumber(number: 1, season: 3, start: 0),
+      ),
+    ];
+
+    expect(PlaybackPlaylist.fromItems(items, labels).indices, [1, 0, 2]);
+  });
+
   test('规则新增、修改和删除时标签自动更新', () async {
     const file = 'Anime release12.mkv';
     const item = PlaybackItem(filePath: file, title: file, subject: 1);
     var changes = StreamController<List<PlaybackEpisodeRule>>();
     var container = ProviderContainer(
       overrides: [
+        subjectFileEpisodesProvider.overrideWith((ref, subject) async => []),
         playbackEpisodeLinkSnapshotProvider.overrideWith(
           (ref) => Stream.value(const {}),
         ),
@@ -291,6 +415,41 @@ void main() {
     changes.add([]);
     await _flush(container);
     expect(subscription.read().episodeNumber, isNull);
+  });
+
+  test('章节异步加载后自动特别篇标签和分组同步更新', () async {
+    const item = PlaybackItem(
+      filePath: 'D:/Anime/Demi-chan wa Kataritai - 13.mkv',
+      title: 'Demi-chan wa Kataritai - 13.mkv',
+      subject: 1,
+    );
+    var chapters = Completer<List<BangumiEpisode>>();
+    var container = ProviderContainer(
+      overrides: [
+        playbackStoreProvider.overrideWith((ref) => _PlaylistStore([item])),
+        playbackEpisodeLinkSnapshotProvider.overrideWith(
+          (ref) => Stream.value(const {}),
+        ),
+        playbackEpisodeRuleSnapshotProvider.overrideWith(
+          (ref) => Stream.value(const []),
+        ),
+        subjectFileEpisodesProvider.overrideWith(
+          (ref, subject) => chapters.future,
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    var subscription = container.listen(playbackPlaylistProvider, (_, _) {});
+    addTearDown(subscription.close);
+
+    expect(container.read(playbackLabelProvider(item)).episodeNumber, '13');
+    expect(subscription.read().sections.single.type, BangumiEpType.main);
+    chapters.complete([_chapter()]);
+    await _flush(container);
+
+    expect(container.read(playbackLabelProvider(item)).episodeNumber, 'SP13');
+    expect(subscription.read().sections.single.type, BangumiEpType.sp);
+    expect(subscription.read().positionOf(0), 0);
   });
 
   test('修正新增、更改和移除后，标签、列表顺序与当前集定位同步更新', () async {
@@ -349,7 +508,10 @@ void main() {
     );
     chapterLoad.complete([_chapter(), _chapter(sort: 12.5)..id = 1014]);
     await _flush(container);
-    expect(container.read(playbackLabelProvider(special)).episodeNumber, '13');
+    expect(
+      container.read(playbackLabelProvider(special)).episodeNumber,
+      'SP13',
+    );
     var playlist = subscription.read();
     expect(playlist.indices, [...List.generate(12, (index) => index + 1), 0]);
     expect(playlist.positionOf(1), 0);
@@ -361,7 +523,7 @@ void main() {
     await _flush(container);
     expect(
       container.read(playbackLabelProvider(special)).episodeNumber,
-      '12.5',
+      'SP12.5',
     );
     expect(subscription.read().indices.last, 0);
 

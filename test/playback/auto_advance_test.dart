@@ -232,6 +232,29 @@ void main() {
     expect(await library.nextEpisodeIndex(items, 4), 3);
   });
 
+  test('显式SP文件沿特别篇序列切集，正篇沿正篇序列切集', () async {
+    gateway.chapters = [
+      _chapter(1),
+      _chapter(2),
+      for (var number in [1, 2])
+        EpisodeMarkEpisode(
+          id: 200 + number,
+          type: 1,
+          sort: number.toDouble(),
+          name: 'special $number',
+        ),
+    ];
+    var items = [_items[0], _item('Show SP01'), _items[1], _item('Show SP02')];
+    // 显式季号使用正篇条目内编号，避免裸编号跨类型冲突。
+    items[0] = _item('Show S01E01');
+    items[2] = _item('Show S01E02');
+    await library.prepareNextEpisode(items, 0);
+
+    expect(await library.nextEpisodeIndex(items, 0), 2);
+    expect(await library.nextEpisodeIndex(items, 1), 3);
+    expect(await library.nextEpisodeIndex(items, 3), isNull);
+  });
+
   test('部分章节观察不能代替完整章节匹配', () async {
     service.observeProgress(42, [_chapter(1)], account: account);
     expect(service.knownChapters(42), isNull);

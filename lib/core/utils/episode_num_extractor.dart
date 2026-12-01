@@ -84,6 +84,11 @@ final _fractionalSpecialPattern = RegExp(
   r'(?![\dA-Za-z]|\.\d)',
   caseSensitive: false,
 );
+final _numberedSpecialPattern = RegExp(
+  r'(?<![A-Za-z0-9])SP[ ._-]*(\d{1,4}(?:\.\d+)?)(?:v\d+)?'
+  r'(?![\dA-Za-z]|\.\d)',
+  caseSensitive: false,
+);
 final _unparsedFractionalPattern = RegExp(
   r'(?:S\d{1,2}[ ._-]*E|\d{1,2}x|\b(?:Episode|EP?)[ ._-]*|'
   r'第\s*|^|[\s\[【_-])\d+\.\d+(?:v\d+)?'
@@ -196,6 +201,36 @@ bool isPlaybackExtra(String filePath) {
       parts
           .take(parts.length - 1)
           .any((part) => _extraDirectoryPattern.hasMatch(part.trim()));
+}
+
+/// Explicit SP numbering belongs only to special chapters. Reuse ordinary
+/// evidence checks after replacing the marker, preserving extra-directory,
+/// batch and conflicting-number safeguards without relaxing generic parsing.
+EpisodeNumberResult? extractPlaybackSpecialNumber(String filePath) {
+  var parts = filePath.split(RegExp(r'[/\\]'));
+  var name = parts.last
+      .replaceFirst(RegExp(r'\.[A-Za-z0-9]+$'), '')
+      .replaceAll(_resolutionPattern, ' ');
+  var matches = _numberedSpecialPattern.allMatches(name).toList();
+  if (matches.isEmpty) return null;
+  var numbers = matches.map((match) => double.parse(match[1]!)).toSet();
+  if (numbers.length != 1) return null;
+  var number = numbers.single;
+  var normalized = name.replaceAllMapped(
+    _numberedSpecialPattern,
+    (match) => 'EP${match[1]}',
+  );
+  var evidence = extractEpisodeNumber(
+    [...parts.take(parts.length - 1), '$normalized.mkv'].join('/'),
+  );
+  if (evidence.kind != EpisodeNumberKind.single || evidence.number != number) {
+    return null;
+  }
+  return EpisodeNumberResult(
+    EpisodeNumberKind.single,
+    number: number,
+    evidence: matches.first[0],
+  );
 }
 
 /// Conservative filename evidence; display labels are not mapping evidence.

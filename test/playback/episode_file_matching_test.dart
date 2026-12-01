@@ -105,6 +105,59 @@ void main() {
     );
   });
 
+  test('显式SP编号仅匹配特别篇，不与同编号正篇混淆', () {
+    chapters.add(_main(13));
+    for (var name in ['Show SP13.mkv', 'Show [SP 13v2] [1080p].mkv']) {
+      expect(
+        EpisodeMarkService.matchingEpisode(_item(name), chapters)?.id,
+        _special.id,
+        reason: name,
+      );
+      expect(
+        EpisodeMarkService.matchingEpisode(_item(name), [_main(13)]),
+        isNull,
+        reason: name,
+      );
+    }
+  });
+
+  test('显式小数SP编号同样只使用特别篇类型', () {
+    const special = EpisodeMarkEpisode(
+      id: 999,
+      type: 1,
+      sort: 12.5,
+      name: '回顾篇',
+    );
+    var item = _item('Show SP12.5.mkv');
+    var main = _main(13, sort: 12.5);
+
+    expect(
+      EpisodeMarkService.matchingEpisode(item, [main, special])?.id,
+      special.id,
+    );
+    expect(EpisodeMarkService.matchingEpisode(item, [main]), isNull);
+  });
+
+  test('显式SP仍要求完整章节和唯一的特别篇播出编号', () {
+    var item = _item('Show SP13.mkv');
+    expect(
+      EpisodeMarkService.matchingEpisode(item, chapters, complete: false),
+      isNull,
+    );
+    expect(
+      EpisodeMarkService.matchingEpisode(item, [
+        ...chapters,
+        const EpisodeMarkEpisode(id: 999, type: 1, sort: 13, name: '重复编号'),
+      ]),
+      isNull,
+    );
+    // 特别篇的条目内ep=1并不表示其播出编号为1。
+    expect(
+      EpisodeMarkService.matchingEpisode(_item('Show SP01.mkv'), chapters),
+      isNull,
+    );
+  });
+
   test('同目录的12集正篇和第13集特别篇都能自动关联', () {
     var files = [
       for (var number = 1; number <= 13; number++)
@@ -205,7 +258,8 @@ void main() {
 
   test('特典、合集和无编号文件不因特别篇编号而自动关联', () {
     for (var name in [
-      'Demi-chan wa Kataritai SP13.mkv',
+      'Demi-chan wa Kataritai SP.mkv',
+      'Demi-chan wa Kataritai SP13 [OP].mkv',
       'Demi-chan wa Kataritai NCOP - 13.mkv',
       'Extras/Demi-chan wa Kataritai - 13.mkv',
       'Demi-chan wa Kataritai - 01-13.mkv',

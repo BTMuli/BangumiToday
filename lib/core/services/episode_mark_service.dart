@@ -142,6 +142,18 @@ class EpisodeMarkService {
       matched = chapter;
     }
     if (matched != null) return matched;
+    var special = extractPlaybackSpecialNumber(item.filePath);
+    if (special != null) {
+      if (!complete) return null;
+      return episodes
+          .where(
+            (episode) =>
+                episode.id > 0 &&
+                episode.type == 1 &&
+                episode.sort == special.number,
+          )
+          .singleOrNull;
+    }
     var evidence = extractEpisodeNumber(item.filePath);
     return _matchingEpisode(evidence, episodes, complete: complete);
   }
@@ -468,7 +480,9 @@ class EpisodeMarkService {
         return const EpisodeMarkResolution(message: '该文件已设为不对应章节');
       }
       var linkedEpisode = _linkedEpisode(item);
-      var evidence = extractEpisodeNumber(item.filePath);
+      var evidence =
+          extractPlaybackSpecialNumber(item.filePath) ??
+          extractEpisodeNumber(item.filePath);
       if (linkedEpisode == null &&
           _ruleSignature(item).isEmpty &&
           evidence.kind != EpisodeNumberKind.single &&

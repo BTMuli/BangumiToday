@@ -69,7 +69,7 @@ Object? _codecRoundTrip(Object? value) {
 void main() {
   group('playback window payload', () {
     test(
-      'manual links and chapter metadata label child-window specials as 13',
+      'manual links and chapter metadata label child-window specials as SP13',
       () {
         var body = playbackMap(_codecRoundTrip(_presentationPayload()));
         var links = [
@@ -107,7 +107,8 @@ void main() {
               BangumiEpisode.fromJson(playbackMap(chapter)),
           ],
         );
-        expect(label.episodeNumber, '13');
+        expect(label.episodeNumber, 'SP13');
+        expect(label.episode, '特别篇 13');
       },
     );
 

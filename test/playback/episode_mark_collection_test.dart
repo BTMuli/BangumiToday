@@ -303,6 +303,26 @@ void main() {
     expect(remote.reads, 0);
   });
 
+  test('显式SP文件可完成章节解析并标记特别篇看过', () async {
+    remote.episodeCount = 13;
+    remote.episodeTypes[13] = BangumiEpType.sp;
+    const item = PlaybackItem(
+      filePath: 'D:/Anime/536270/Show SP13.mkv',
+      title: 'Show SP13.mkv',
+      subject: 536270,
+    );
+
+    await service.syncItems([item]);
+    expect(
+      service.progressState.checked,
+      contains(EpisodeMarkState.itemKey(item)),
+    );
+    expect((await service.mark(item)).status, EpisodeMarkWriteStatus.marked);
+    expect(remote.done, {10013});
+    expect(remote.writes, 1);
+    expect(remote.progressReads, 1);
+  });
+
   test('本地收藏计数与服务端一致，包含特别篇及其他非空状态', () async {
     await local.insertCollection(collectionFixture());
     remote.episodeCount = 13;

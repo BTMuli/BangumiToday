@@ -40,6 +40,7 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
   int _lastIndex = -1;
   int _columns = 4;
   PlaybackEpisodeLayout? _lastLayout;
+  PlaybackPlaylist? _lastPlaylist;
   (String?, String)? _progressSignature;
   final _resolvedHistorySubjects = <int>{};
   bool _savingAutoMark = false;
@@ -49,6 +50,8 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
   static const _gridPadding = 8.0;
   static const _listPadding = 6.0;
   static const _minCellWidth = 56.0;
+  static const _sectionHeaderHeight = 28.0;
+  static const _sectionGap = 8.0;
 
   /// 面板外框线宽；`Container` 会把 decoration 的边框计入内边距。
   static const _borderWidth = 1.0;
@@ -90,17 +93,15 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
           ? _listScroll
           : _gridScroll;
       if (!scroll.hasClients) return;
-      var index = ref.read(playbackPlaylistProvider).positionOf(store.index);
-      if (index < 0) return;
+      var playlist = ref.read(playbackPlaylistProvider);
+      var top = _episodeTop(playlist, store.index, layout, _columns);
+      if (top == null) return;
       var first = !_revealed;
       _revealed = true;
       var position = scroll.position;
       var height = layout == PlaybackEpisodeLayout.list
           ? _rowHeight
           : _cellHeight;
-      var top = layout == PlaybackEpisodeLayout.list
-          ? _listPadding + index * (_rowHeight + _gap)
-          : _gridPadding + (index ~/ _columns) * (_cellHeight + _gap);
       if (top >= position.pixels &&
           top + height <= position.pixels + position.viewportDimension) {
         return;
@@ -127,23 +128,62 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
   /// 选集浮出层的自然高度（含面板边框）：单行页脚、分隔线和当前排版
   /// 下的完整列表。记录页由最大高度与内部滚动处理。
   static double playlistFlyoutHeight({
-    required int count,
+    required PlaybackPlaylist playlist,
     required PlaybackEpisodeLayout layout,
     required double width,
   }) {
     // 边框会缩进面板内容，列表实际宽度与列数按内宽计算。
     var innerWidth = width - 2 * _borderWidth;
-    var content = switch (layout) {
-      PlaybackEpisodeLayout.grid => () {
-        var columns = _columnsFor(innerWidth);
-        var rows = (count + columns - 1) ~/ columns;
-        var spacing = rows > 1 ? (rows - 1) * _gap : 0.0;
-        return 2 * _gridPadding + rows * _cellHeight + spacing;
-      }(),
-      PlaybackEpisodeLayout.list =>
-        2 * _listPadding + count * (_rowHeight + _gap),
-    };
+    var sections = playlist.sections;
+    var content = 2 * _playlistPadding(layout);
+    for (var section in sections) {
+      if (sections.length > 1) content += _sectionHeaderHeight;
+      content += _sectionHeight(
+        section.indices.length,
+        layout,
+        _columnsFor(innerWidth),
+      );
+    }
+    if (sections.length > 1) content += (sections.length - 1) * _sectionGap;
     return _headerHeight + content + 2 * _borderWidth;
+  }
+
+  static double _playlistPadding(PlaybackEpisodeLayout layout) =>
+      layout == PlaybackEpisodeLayout.list ? _listPadding : _gridPadding;
+
+  static double _sectionHeight(
+    int count,
+    PlaybackEpisodeLayout layout,
+    int columns,
+  ) {
+    if (layout == PlaybackEpisodeLayout.list) {
+      return count * (_rowHeight + _gap);
+    }
+    var rows = (count + columns - 1) ~/ columns;
+    return rows * _cellHeight + (rows > 1 ? (rows - 1) * _gap : 0.0);
+  }
+
+  /// 分组标题与组间空隙也参与定位，避免特别篇跳转后滚到错误的行。
+  static double? _episodeTop(
+    PlaybackPlaylist playlist,
+    int index,
+    PlaybackEpisodeLayout layout,
+    int columns,
+  ) {
+    var top = _playlistPadding(layout);
+    for (var section in playlist.sections) {
+      if (playlist.sections.length > 1) top += _sectionHeaderHeight;
+      var localIndex = section.indices.indexOf(index);
+      if (localIndex >= 0) {
+        return top +
+            (layout == PlaybackEpisodeLayout.list
+                ? localIndex * (_rowHeight + _gap)
+                : (localIndex ~/ columns) * (_cellHeight + _gap));
+      }
+      top += _sectionHeight(section.indices.length, layout, columns);
+      top += _sectionGap;
+    }
+    return null;
   }
 
   /// 栏宽与 `_playlist` 共用同一列规则，浮出层高度才能与列表布局一致。
@@ -194,10 +234,11 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
       }
     }
     var key = store.current?.key;
-    var displayIndex = ref
-        .watch(playbackPlaylistProvider)
-        .positionOf(store.index);
-    if (key != _lastPlayingKey || displayIndex != _lastIndex) {
+    var playlist = ref.watch(playbackPlaylistProvider);
+    var displayIndex = playlist.positionOf(store.index);
+    if (key != _lastPlayingKey ||
+        displayIndex != _lastIndex ||
+        !identical(playlist, _lastPlaylist)) {
       // 只有内嵌侧栏的两个标签页跟随播放状态自动切换。
       if (widget.section == null) {
         if (key != null && _lastPlayingKey == null) _showHistory = false;
@@ -205,6 +246,7 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
       }
       _lastPlayingKey = key;
       _lastIndex = displayIndex;
+      _lastPlaylist = playlist;
       revealCurrent();
     }
     // 切换排版后滚动位置属于另一份控制器，重新定位到当前集。
@@ -547,7 +589,8 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
 
   Widget _playlist(PlaybackStore store) {
     if (store.playlist.isEmpty) return _empty('暂无播放列表');
-    var indices = ref.watch(playbackPlaylistProvider).indices;
+    var playlist = ref.watch(playbackPlaylistProvider);
+    var sections = playlist.sections;
     return LayoutBuilder(
       builder: (context, constraints) {
         var columns = _columnsFor(constraints.maxWidth);
@@ -555,42 +598,124 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
           _columns = columns;
           revealCurrent();
         }
+        var list = store.episodeLayout == PlaybackEpisodeLayout.list;
+        var numberWidth = list
+            ? _numberColumnWidth(store, constraints.maxWidth)
+            : 0.0;
+        var controller = list ? _listScroll : _gridScroll;
         return FlyoutTarget(
           controller: _menu,
-          child: store.episodeLayout == PlaybackEpisodeLayout.list
-              ? Scrollbar(
-                  controller: _listScroll,
-                  child: ListView.builder(
-                    controller: _listScroll,
-                    padding: const EdgeInsets.all(_listPadding),
-                    itemCount: store.playlist.length,
-                    itemBuilder: (_, index) =>
-                        _episodeRow(store, indices[index]),
+          child: Scrollbar(
+            controller: controller,
+            child: CustomScrollView(
+              key: PageStorageKey(store.episodeLayout),
+              controller: controller,
+              semanticChildCount: playlist.indices.length,
+              slivers: [
+                SliverPadding(
+                  padding: EdgeInsets.all(
+                    _playlistPadding(store.episodeLayout),
                   ),
-                )
-              : Scrollbar(
-                  controller: _gridScroll,
-                  child: GridView.builder(
-                    controller: _gridScroll,
-                    padding: const EdgeInsets.all(_gridPadding),
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: columns,
-                      mainAxisExtent: _cellHeight,
-                      mainAxisSpacing: _gap,
-                      crossAxisSpacing: _gap,
-                    ),
-                    itemCount: store.playlist.length,
-                    itemBuilder: (_, index) =>
-                        _episodeCell(store, indices[index]),
+                  sliver: SliverMainAxisGroup(
+                    slivers: [
+                      for (var section in sections) ...[
+                        if (section != sections.first)
+                          const SliverToBoxAdapter(
+                            child: SizedBox(height: _sectionGap),
+                          ),
+                        if (sections.length > 1)
+                          SliverToBoxAdapter(
+                            child: SizedBox(
+                              height: _sectionHeaderHeight,
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Semantics(
+                                  header: true,
+                                  child: Text(
+                                    section.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: BTTypography.caption(
+                                      context,
+                                    ).copyWith(fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (list)
+                          SliverList.builder(
+                            itemCount: section.indices.length,
+                            semanticIndexOffset: playlist.positionOf(
+                              section.indices.first,
+                            ),
+                            itemBuilder: (_, index) => _episodeRow(
+                              store,
+                              section.indices[index],
+                              numberWidth,
+                            ),
+                          )
+                        else
+                          SliverGrid.builder(
+                            gridDelegate:
+                                SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: columns,
+                                  mainAxisExtent: _cellHeight,
+                                  mainAxisSpacing: _gap,
+                                  crossAxisSpacing: _gap,
+                                ),
+                            itemCount: section.indices.length,
+                            semanticIndexOffset: playlist.positionOf(
+                              section.indices.first,
+                            ),
+                            itemBuilder: (_, index) =>
+                                _episodeCell(store, section.indices[index]),
+                          ),
+                      ],
+                    ],
                   ),
                 ),
+              ],
+            ),
+          ),
         );
       },
     );
   }
 
+  /// 所有行共用实际文字宽度，类型前缀不会让标题列左右错开。
+  double _numberColumnWidth(PlaybackStore store, double availableWidth) {
+    var width = 28.0;
+    var style = DefaultTextStyle.of(
+      context,
+    ).style.merge(BTTypography.bodyStrong(context)).copyWith(inherit: false);
+    if (MediaQuery.boldTextOf(context)) {
+      style = style.copyWith(fontWeight: FontWeight.bold);
+    }
+    var painter = TextPainter(
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      locale: Localizations.maybeLocaleOf(context),
+      maxLines: 1,
+    );
+    for (var item in store.playlist) {
+      painter.text = TextSpan(
+        text: ref.read(playbackLabelProvider(item)).episodeNumber ?? '—',
+        style: style,
+      );
+      painter.layout();
+      if (painter.width > width) width = painter.width;
+    }
+    painter.dispose();
+    // 给标题和常驻操作保留空间；极长编号在固定列内等比缩小。
+    return width.ceilToDouble().clamp(
+      28.0,
+      (availableWidth / 4).clamp(28.0, 80.0),
+    );
+  }
+
   /// 列表排版每行显示文件名、画质与文件大小，集数固定在行首。
-  Widget _episodeRow(PlaybackStore store, int index) {
+  Widget _episodeRow(PlaybackStore store, int index, double numberWidth) {
     var item = store.playlist[index];
     var selected = store.index == index;
     var label = ref.watch(playbackLabelProvider(item));
@@ -602,13 +727,16 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
       if (label.details.isNotEmpty) label.details,
     ].join(' · ');
     return Tooltip(
-      message: item.title,
+      message: [
+        if (label.episode != null) label.episode!,
+        item.title,
+      ].join('\n'),
       child: GestureDetector(
         onSecondaryTapUp: (details) =>
             _showItemMenu(item, details.globalPosition),
         child: HoverButton(
           key: ValueKey((item.subject, item.key)),
-          semanticLabel: '第 $number 集',
+          semanticLabel: label.episode ?? item.title,
           onPressed: () {
             if (!store.loading && !store.isOpening && !selected) {
               unawaited(widget.run(() => store.jump(index)));
@@ -634,16 +762,18 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
               child: Row(
                 children: [
                   SizedBox(
-                    width: 28,
-                    child: Text(
-                      number,
-                      textAlign: TextAlign.center,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: BTTypography.bodyStrong(context).copyWith(
-                        color: selected
-                            ? accent
-                            : BTColors.textPrimary(context),
+                    width: numberWidth,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        number,
+                        maxLines: 1,
+                        softWrap: false,
+                        style: BTTypography.bodyStrong(context).copyWith(
+                          color: selected
+                              ? accent
+                              : BTColors.textPrimary(context),
+                        ),
                       ),
                     ),
                   ),
@@ -721,14 +851,20 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
     var label = ref.watch(playbackLabelProvider(item));
     var number = label.episodeNumber;
     var accent = FluentTheme.of(context).accentColor;
+    // 标记图标 14px、内边距各 2px；与 IconButton 的密度计算一致。
+    var density = FluentTheme.of(context).visualDensity.vertical;
+    var numberTop = 17 + 2 * (2 + density).clamp(0.0, double.infinity);
     return Tooltip(
-      message: item.title,
+      message: [
+        if (label.episode != null) label.episode!,
+        item.title,
+      ].join('\n'),
       child: GestureDetector(
         onSecondaryTapUp: (details) =>
             _showItemMenu(item, details.globalPosition),
         child: HoverButton(
           key: ValueKey((item.subject, item.key)),
-          semanticLabel: number == null ? item.title : '第 $number 集',
+          semanticLabel: label.episode ?? item.title,
           onPressed: () {
             if (!store.loading && !store.isOpening && !selected) {
               unawaited(widget.run(() => store.jump(index)));
@@ -748,11 +884,24 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
             ),
             child: Stack(
               children: [
-                Center(
-                  child: Text(
-                    number ?? '视频',
-                    style: BTTypography.bodyStrong(context).copyWith(
-                      color: selected ? accent : BTColors.textPrimary(context),
+                // 编号与右上角标记按钮各占独立区域，长编号或大字号
+                // 只在文本区域内缩放，不会覆盖按钮或改变网格尺寸。
+                Positioned.fill(
+                  top: numberTop,
+                  left: 6,
+                  right: 6,
+                  bottom: 2,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      number ?? '视频',
+                      maxLines: 1,
+                      softWrap: false,
+                      style: BTTypography.bodyStrong(context).copyWith(
+                        color: selected
+                            ? accent
+                            : BTColors.textPrimary(context),
+                      ),
                     ),
                   ),
                 ),
@@ -1075,8 +1224,7 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
                     const SizedBox(height: 4),
                     Text(
                       [
-                        if (label.episodeNumber != null)
-                          '第 ${label.episodeNumber} 集',
+                        if (label.episode != null) label.episode!,
                         item.completed
                             ? '已播完'
                             : _PlaybackPageState._time(item.positionMs),
@@ -1212,22 +1360,24 @@ Widget _playbackLibraryDynamicFlyout({
           child: Consumer(
             child: panel,
             builder: (context, ref, child) {
-              // The playlist footer stays one row during loading, so only
-              // count and layout affect the flyout height.
-              var (count, layout) = section == _PlaybackLibrarySection.playlist
-                  ? ref.watch(
+              // 章节类型解析完成后，分组标题和每组网格行数也会改变高度。
+              var playlist = section == _PlaybackLibrarySection.playlist
+                  ? ref.watch(playbackPlaylistProvider)
+                  : null;
+              var layout = playlist == null
+                  ? PlaybackEpisodeLayout.grid
+                  : ref.watch(
                       playbackStoreProvider.select(
-                        (store) => (store.playlist.length, store.episodeLayout),
+                        (store) => store.episodeLayout,
                       ),
-                    )
-                  : (0, PlaybackEpisodeLayout.grid);
+                    );
               var panelWidth = box.width - _playbackFlyoutBorder;
               var maximumPanelHeight = (box.height - _playbackFlyoutBorder)
                   .clamp(0.0, double.infinity)
                   .toDouble();
-              var panelHeight = section == _PlaybackLibrarySection.playlist
+              var panelHeight = playlist != null
                   ? _PlaybackLibraryPanelState.playlistFlyoutHeight(
-                      count: count,
+                      playlist: playlist,
                       layout: layout,
                       width: panelWidth,
                     ).clamp(0.0, maximumPanelHeight).toDouble()
