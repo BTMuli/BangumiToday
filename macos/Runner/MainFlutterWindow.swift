@@ -9,7 +9,9 @@ class MainFlutterWindow: NSWindow {
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
     let material = WindowMaterialController(flutterViewController: flutterViewController)
-    self.contentViewController = material
+    self.contentViewController = flutterViewController
+    flutterViewController.addChild(material)
+    flutterViewController.view.addSubview(material.view, positioned: .below, relativeTo: nil)
     self.setFrame(windowFrame, display: true)
     isOpaque = true
     backgroundColor = .windowBackgroundColor

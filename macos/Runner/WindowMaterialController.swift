@@ -12,7 +12,7 @@ final class WindowMaterialController: NSViewController {
     var material: NSView
   }
 
-  let flutterViewController: FlutterViewController
+  private weak var flutterViewController: FlutterViewController?
   private var regions: [String: Region] = [:]
   private var accessibilityObserver: NSObjectProtocol?
   var backend: String {
@@ -40,11 +40,11 @@ final class WindowMaterialController: NSViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    addChild(flutterViewController)
+    guard let flutterViewController = flutterViewController else { return }
     flutterViewController.backgroundColor = .clear
-    flutterViewController.view.frame = view.bounds
-    flutterViewController.view.autoresizingMask = [.width, .height]
-    view.addSubview(flutterViewController.view)
+    // Keep Flutter's wrapper, responder chain and tracking areas in their
+    // standard window hierarchy. This controller owns only the backdrop.
+    view.frame = flutterViewController.view.bounds
     accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
       object: nil, queue: .main
@@ -58,7 +58,7 @@ final class WindowMaterialController: NSViewController {
     } else {
       removeRegion(id: id)
       let material = makeMaterial(kind: kind, radius: radius)
-      view.addSubview(material, positioned: .below, relativeTo: flutterViewController.view)
+      view.addSubview(material)
       regions[id] = Region(kind: kind, bounds: bounds, radius: radius, material: material)
     }
     layoutRegions()
@@ -123,7 +123,7 @@ final class WindowMaterialController: NSViewController {
     for (id, region) in regions {
       region.material.removeFromSuperview()
       let material = makeMaterial(kind: region.kind, radius: region.radius)
-      view.addSubview(material, positioned: .below, relativeTo: flutterViewController.view)
+      view.addSubview(material)
       regions[id]?.material = material
     }
     layoutRegions()
@@ -139,6 +139,11 @@ final class WindowMaterialController: NSViewController {
 private final class WindowBackgroundView: NSView {
   override var isFlipped: Bool { true }
   override var isOpaque: Bool { true }
+
+  // This entire subtree is decorative. Let AppKit hit-test Flutter normally,
+  // including its platform views, instead of forwarding events from the host.
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
   override func draw(_ dirtyRect: NSRect) {
     NSColor.windowBackgroundColor.setFill()
     dirtyRect.fill()
