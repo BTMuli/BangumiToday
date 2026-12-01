@@ -80,19 +80,41 @@ final class MacDesktopBridge {
   }
 
   private func menuBarIcon() -> String? {
-    guard let symbol = NSImage(systemSymbolName: "play.tv", accessibilityDescription: nil),
-          let bitmap = NSBitmapImageRep(
+    guard let bitmap = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 36, pixelsHigh: 36,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
           let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+    // Adapt the app logo's C-shaped ring and RSS waves without its gradient
+    // tile. The tray marks this transparent image as a system-tinted template.
+    let drawing = context.cgContext
+    drawing.clear(CGRect(x: 0, y: 0, width: 36, height: 36))
+    drawing.scaleBy(x: 2, y: 2)
+    drawing.setFillColor(NSColor.black.cgColor)
+    drawing.setStrokeColor(NSColor.black.cgColor)
+
+    let center = CGPoint(x: 9, y: 9)
+    let ring = CGMutablePath()
+    ring.addArc(center: center, radius: 7, startAngle: .pi / 2,
+                endAngle: 0, clockwise: false)
+    ring.addLine(to: CGPoint(x: 12.5, y: 9))
+    ring.addArc(center: center, radius: 3.5, startAngle: 0,
+                endAngle: .pi / 2, clockwise: true)
+    ring.closeSubpath()
+    drawing.addPath(ring)
+    drawing.fillPath()
+
+    let broadcast = CGPoint(x: 11.25, y: 11.25)
+    drawing.setLineWidth(0.9)
+    drawing.setLineCap(.round)
+    for radius: CGFloat in [2.25, 4.25] {
+      drawing.addArc(center: broadcast, radius: radius, startAngle: 0,
+                     endAngle: .pi / 2, clockwise: false)
+      drawing.strokePath()
+    }
+    drawing.fillEllipse(in: CGRect(x: 10.65, y: 10.65, width: 1.2, height: 1.2))
+
     // An 18 pt template with 2x backing pixels stays sharp on Retina displays.
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = context
-    let bounds = NSRect(x: 0, y: 0, width: 36, height: 36)
-    context.cgContext.clear(bounds)
-    symbol.draw(in: bounds)
-    NSGraphicsContext.restoreGraphicsState()
     bitmap.size = NSSize(width: 18, height: 18)
     return bitmap.representation(using: .png, properties: [:])?.base64EncodedString()
   }

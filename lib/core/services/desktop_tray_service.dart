@@ -262,7 +262,7 @@ class BTDesktopTrayService with WindowListener {
     Future<void> Function()? onOpenDownload,
     required Future<bool> Function() onExit,
     String windowsIconPath = 'assets/images/tray/tray_icon.ico',
-    String macIconPath = 'assets/images/tray/tray_icon.png',
+    String macIconPath = 'assets/images/logo.png',
   }) async {
     if (!_isSupported || _initialized) return;
     if (_isWindows && onOpenDownload == null) {
