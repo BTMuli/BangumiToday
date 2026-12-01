@@ -67,6 +67,27 @@ class EngineBundleTest(unittest.TestCase):
         self.assertTrue((self.runtime / "licenses/boost-asio.txt").is_file())
         self.assertEqual(self.manifest()["architecture"], "arm64")
 
+    def test_build_only_management_port_remains_in_sbom_without_fake_license(self):
+        status = self.installed / "vcpkg/status"
+        status.write_text(status.read_text() + "\n\nPackage: boost-uninstall\nVersion: 1.91.0\nArchitecture: arm64-osx\nStatus: install ok installed")
+        info = self.installed / "vcpkg/info"
+        info.mkdir()
+        inventory = info / "boost-uninstall_1.91.0_arm64-osx.list"
+        inventory.write_text("arm64-osx/\narm64-osx/share/boost/\narm64-osx/share/boost/vcpkg-cmake-wrapper.cmake\narm64-osx/share/boost-uninstall/vcpkg.spdx.json\narm64-osx/share/boost-uninstall/vcpkg_abi_info.txt\n")
+        metadata.generate(self.runtime, self.installed, "arm64-osx", "0.4.0")
+        sbom = json.loads((self.runtime / "sbom.spdx.json").read_text())
+        package = next(p for p in sbom["packages"] if p["name"] == "boost-uninstall")
+        self.assertIn("Build-only package", package["comment"])
+        self.assertFalse((self.runtime / "licenses/boost-uninstall.txt").exists())
+        inventory.write_text(inventory.read_text() + "arm64-osx/lib/libunexpected.a\n")
+        with self.assertRaisesRegex(FileNotFoundError, "copyright"):
+            metadata.generate(self.runtime, self.installed, "arm64-osx", "0.4.0")
+
+    def test_runtime_dependency_without_copyright_still_fails_metadata_generation(self):
+        (self.installed / "arm64-osx/share/curl/copyright").unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "copyright"):
+            metadata.generate(self.runtime, self.installed, "arm64-osx", "0.4.0")
+
     @patch.object(embedding, "validate_native")
     def test_embed_is_repeatable_and_preserves_other_app_resources(self, native):
         embedding.embed(self.runtime, self.contents)

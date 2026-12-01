@@ -125,7 +125,9 @@ def main():
     if not (runtime / "runtime-manifest.json").is_file():
         raise ValueError(
             f"Missing complete bt_download runtime at {runtime}. "
-            "Build/install macos-arm64-release or set BT_DOWNLOAD_RUNTIME_DIR."
+            "Run VCPKG_ROOT=/path/to/vcpkg ./scripts/build_macos_engine.sh "
+            "from the repository root, or set BT_DOWNLOAD_RUNTIME_DIR "
+            "to an existing complete runtime."
         )
     contents = Path(os.environ["TARGET_BUILD_DIR"]) / os.environ["CONTENTS_FOLDER_PATH"]
     identity = (os.environ.get("EXPANDED_CODE_SIGN_IDENTITY")
