@@ -3,6 +3,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 // Project imports:
 import '../../core/logging/log_tool.dart';
+import '../../core/services/credential_storage.dart';
 import 'app_config.dart';
 
 /// MikanProject 订阅 Token 安全存储。
@@ -11,7 +12,7 @@ import 'app_config.dart';
 /// 迁移到安全存储并删除，迁移失败时保留旧存储作为兼容回退路径。
 class BtsMikanCredential {
   BtsMikanCredential({FlutterSecureStorage? secureStorage})
-    : _secureStorage = secureStorage ?? const FlutterSecureStorage();
+    : _secureStorage = secureStorage ?? appCredentialStorage;
 
   /// 安全存储实例，测试时可注入失败实现。
   final FlutterSecureStorage _secureStorage;

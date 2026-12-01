@@ -1,11 +1,9 @@
 // Dart imports:
 import 'dart:convert';
 
-// Package imports:
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-
 // Project imports:
 import '../../core/logging/log_tool.dart';
+import '../../core/services/credential_storage.dart';
 import '../../models/bangumi/bangumi_model.dart';
 import '../bt_sqlite.dart';
 import '../drift/bt_database.dart';
@@ -28,7 +26,7 @@ class BtsBangumiUser {
   BtDatabase get _db => BTSqlite().db;
 
   /// 系统安全存储。旧版 SQLite 凭据会在首次读取时迁移到这里。
-  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage();
+  static const _secureStorage = appCredentialStorage;
 
   static const Set<String> _secureTokenKeys = {'accessToken', 'refreshToken'};
 
