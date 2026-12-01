@@ -12,6 +12,11 @@ abstract class PlaybackUpscaleBackend {
   static const janaiFilterLabel = 'bt-janai';
   static const janaiFrameRateLabel = 'bt-janai-rate';
 
+  String get janaiFilterName => 'animejanai';
+  String get janaiBackendName => 'tensorrt';
+  bool get nativeFrameSelection => false;
+  bool get pollsJanaiPreparation => true;
+
   Future<void> command(List<String> arguments);
   Future<Object?> read(String property);
   Future<void> shaders(List<String> paths);
@@ -564,7 +569,7 @@ class PlaybackUpscaler {
 
   bool _janaiInstalled(List<Map<Object?, Object?>> filters, int? slot) =>
       filters.any((entry) {
-        if (entry['name'] != 'animejanai' ||
+        if (entry['name'] != backend.janaiFilterName ||
             entry['label'] != PlaybackUpscaleBackend.janaiFilterLabel ||
             entry['enabled'] != true) {
           return false;
@@ -586,6 +591,7 @@ class PlaybackUpscaler {
     var rateIndex = filters.indexWhere(
       (entry) => entry['label'] == PlaybackUpscaleBackend.janaiFrameRateLabel,
     );
+    if (backend.nativeFrameSelection) return rateIndex < 0;
     if (frameRate == null) return rateIndex < 0;
     var inferenceIndex = filters.indexWhere(
       (entry) => entry['label'] == PlaybackUpscaleBackend.janaiFilterLabel,
@@ -1096,7 +1102,7 @@ class PlaybackUpscaler {
     try {
       var status = await backend.janaiStatus();
       if (_closed || epoch != _dropEpoch || _failed) return;
-      if (status?.preparing == true) {
+      if (status?.preparing == true && backend.pollsJanaiPreparation) {
         // Paused playback has no filter process() calls. Reading the snapshot
         // alone cannot publish build progress or activate a finished engine;
         // the pinned filter's poll command wakes that work without resuming.
@@ -1117,14 +1123,14 @@ class PlaybackUpscaler {
       if (presentationChanged) onChanged();
       if (status != null &&
           (status.phase == 'failed' ||
-              (status.active && status.backend != 'tensorrt'))) {
+              (status.active && status.backend != backend.janaiBackendName))) {
         if (status.reason == _nativeFrameBudgetFailure) {
           _performanceFailureRate = _dropMonitor.rate;
         }
         _lastFailure = StateError(
           status.phase == 'failed' && status.reason.isNotEmpty
               ? status.reason
-              : 'AI 实时超分需要 NVIDIA 显卡和已配置的 TensorRT',
+              : 'AI 超分后端与当前播放配置不一致',
         );
         _failed = true;
         _failedMode = _loadedMode;

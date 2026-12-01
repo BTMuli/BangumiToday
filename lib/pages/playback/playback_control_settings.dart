@@ -46,7 +46,9 @@ List<MenuFlyoutItemBase> _playbackUpscaleItems(
   _playbackUpscaleItem(PlaybackUpscaleMode.off, store, run),
   for (var (title, isJanai) in [
     ('Anime4K', false),
-    if (supportsPlaybackAiUpscale) ('JaNai', true),
+    if (supportsPlaybackAiUpscale &&
+        (Platform.isWindows || store.coreMlEnabled))
+      ('JaNai', true),
   ]) ...[
     MenuFlyoutItemBuilder(
       builder: (context) => Padding(
@@ -84,12 +86,20 @@ MenuFlyoutItemBase _playbackUpscaleItem(
   builder: (_) => ListenableBuilder(
     listenable: store,
     builder: (context, _) {
-      var recommendation = mode.isJanai ? store.janaiRecommendation : null;
-      var enabled = !mode.isJanai || store.tensorRtEnabled;
+      var recommendation = mode.isJanai && Platform.isWindows
+          ? store.janaiRecommendation
+          : null;
+      var enabled = !mode.isJanai || store.aiUpscaleEnabled;
+      var modelName = mode == PlaybackUpscaleMode.janaiSmooth
+          ? 'Performance'
+          : 'Balanced';
+      var description = mode.isJanai && Platform.isMacOS
+          ? '$modelName 模型 · Core ML · 720p / 1080p'
+          : mode.description;
       return Tooltip(
         message: [
           mode.label,
-          if (mode.description.isNotEmpty) mode.description,
+          if (description.isNotEmpty) description,
           if (recommendation != null) recommendation.description(mode),
           if (!enabled) '请在应用设置 → 视频超分中启用 TensorRT',
         ].join('\n'),

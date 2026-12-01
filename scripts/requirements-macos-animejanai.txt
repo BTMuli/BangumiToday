@@ -1,0 +1,5 @@
+# Conversion tools only. The app loads exported Core ML packages directly.
+coremltools==9.0
+numpy==2.5.5
+onnx==1.23.2
+onnxruntime==1.24.4

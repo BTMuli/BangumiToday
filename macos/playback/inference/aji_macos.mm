@@ -1,0 +1,710 @@
+// Copyright (c) BangumiToday contributors. Licensed under the project MIT license.
+#include "aji_macos.h"
+#include "frame_shaders.h"
+
+#import <CommonCrypto/CommonDigest.h>
+#import <CoreML/CoreML.h>
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <exception>
+#include <memory>
+#include <mutex>
+#include <sys/file.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+namespace {
+
+thread_local char g_error[512] = {};
+
+template <typename T>
+class CFHandle {
+ public:
+  CFHandle() = default;
+  explicit CFHandle(T value) : value_(value) {}
+  ~CFHandle() { reset(); }
+  CFHandle(const CFHandle&) = delete;
+  CFHandle& operator=(const CFHandle&) = delete;
+  T get() const { return value_; }
+  void reset(T value = nullptr) {
+    if (value_) CFRelease(value_);
+    value_ = value;
+  }
+  T* put() {
+    reset();
+    return &value_;
+  }
+  T release() {
+    T result = value_;
+    value_ = nullptr;
+    return result;
+  }
+
+ private:
+  T value_ = nullptr;
+};
+
+class FileLock {
+ public:
+  explicit FileLock(NSString* path) {
+    fd_ = open(path.fileSystemRepresentation, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (fd_ >= 0 && flock(fd_, LOCK_EX) != 0) {
+      close(fd_);
+      fd_ = -1;
+    }
+  }
+  ~FileLock() {
+    if (fd_ >= 0) {
+      flock(fd_, LOCK_UN);
+      close(fd_);
+    }
+  }
+  bool valid() const { return fd_ >= 0; }
+
+ private:
+  int fd_ = -1;
+};
+
+struct FrameParams {
+  uint32_t width;
+  uint32_t height;
+  uint32_t ten_bit;
+  uint32_t reserved = 0;
+  float chroma_x = 0;
+  float chroma_y = 0.5f;
+};
+static_assert(sizeof(FrameParams) == 24);
+
+NSString* ErrorText(NSError* error, NSString* fallback) {
+  return error.localizedDescription ?: fallback;
+}
+
+void CopyText(char* target, size_t size, const char* source) {
+  if (size) std::snprintf(target, size, "%s", source ?: "Unknown error");
+}
+
+void CopyError(NSString* error) {
+  CopyText(g_error, sizeof(g_error), error.UTF8String);
+}
+
+bool ValidHash(const char* value) {
+  if (!value || std::strlen(value) != 64) return false;
+  for (size_t i = 0; i < 64; ++i) {
+    if (!((value[i] >= '0' && value[i] <= '9') ||
+          (value[i] >= 'a' && value[i] <= 'f'))) return false;
+  }
+  return true;
+}
+
+NSArray<NSNumber*>* Shape(uint32_t width, uint32_t height) {
+  return @[@1, @3, @(height), @(width)];
+}
+
+bool ShapeMatches(NSArray<NSNumber*>* actual, NSArray<NSNumber*>* expected) {
+  return [actual isEqualToArray:expected];
+}
+
+bool AttachmentEquals(CVPixelBufferRef frame, CFStringRef key,
+                      CFStringRef value) {
+  CFHandle<CFTypeRef> attachment(CVBufferCopyAttachment(frame, key, nullptr));
+  return attachment.get() && CFEqual(attachment.get(), value);
+}
+
+NSString* PathHash(NSString* value) {
+  NSData* data = [value dataUsingEncoding:NSUTF8StringEncoding];
+  unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(data.bytes, static_cast<CC_LONG>(data.length), digest);
+  char hex[33] = {};
+  for (size_t i = 0; i < 16; ++i) std::snprintf(hex + i * 2, 3, "%02x", digest[i]);
+  return [NSString stringWithUTF8String:hex];
+}
+
+NSURL* CompiledModelURL(const bt_aji_macos_config& config, NSString** failure) {
+  NSString* path = [NSString stringWithUTF8String:config.model_path];
+  if (!path || !path.isAbsolutePath) {
+    *failure = @"Core ML model path must be absolute UTF-8";
+    return nil;
+  }
+  NSURL* source = [NSURL fileURLWithPath:path];
+  NSString* extension = path.pathExtension.lowercaseString;
+  if ([extension isEqualToString:@"mlmodelc"]) return source;
+  if (![extension isEqualToString:@"mlpackage"] &&
+      ![extension isEqualToString:@"mlmodel"]) {
+    *failure = @"Expected a compiled Core ML model or model package";
+    return nil;
+  }
+  NSString* cache = config.cache_directory
+      ? [NSString stringWithUTF8String:config.cache_directory] : nil;
+  if (!cache || !cache.isAbsolutePath) {
+    *failure = @"An absolute writable model cache directory is required";
+    return nil;
+  }
+  NSString* identity = [NSString stringWithFormat:@"v1-%s-%@-%@-%ux%u",
+      config.manifest_sha256, PathHash(path),
+      PathHash(NSProcessInfo.processInfo.operatingSystemVersionString),
+      config.input_width, config.input_height];
+  NSURL* directory = [NSURL fileURLWithPath:cache isDirectory:YES];
+  NSFileManager* files = NSFileManager.defaultManager;
+  NSError* error = nil;
+  if (![files createDirectoryAtURL:directory withIntermediateDirectories:YES
+                        attributes:@{NSFilePosixPermissions: @0700}
+                             error:&error]) {
+    *failure = ErrorText(error, @"Cannot create the Core ML cache");
+    return nil;
+  }
+  FileLock lock([cache stringByAppendingPathComponent:
+      [identity stringByAppendingString:@".lock"]]);
+  if (!lock.valid()) {
+    *failure = @"Cannot lock the compiled model cache";
+    return nil;
+  }
+  NSURL* destination = [directory URLByAppendingPathComponent:
+      [identity stringByAppendingString:@".mlmodelc"] isDirectory:YES];
+  if ([files fileExistsAtPath:destination.path]) return destination;
+  NSURL* compiled = [MLModel compileModelAtURL:source error:&error];
+  if (!compiled) {
+    *failure = ErrorText(error, @"Core ML model compilation failed");
+    return nil;
+  }
+  NSURL* staging = [directory URLByAppendingPathComponent:
+      [NSString stringWithFormat:@"%@-%@.partial", identity, NSUUID.UUID.UUIDString]
+      isDirectory:YES];
+  bool copied = [files copyItemAtURL:compiled toURL:staging error:&error];
+  if (copied) copied = [files moveItemAtURL:staging toURL:destination error:&error];
+  [files removeItemAtURL:compiled error:nil];
+  if (!copied) {
+    [files removeItemAtURL:staging error:nil];
+    *failure = ErrorText(error, @"Cannot publish the compiled Core ML cache");
+    return nil;
+  }
+  return destination;
+}
+
+double ElapsedMs(std::chrono::steady_clock::time_point begin) {
+  return std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - begin).count();
+}
+
+}  // namespace
+
+struct bt_aji_macos_context {
+  std::mutex mutex;
+  bt_aji_macos_status status = {};
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t pool_limit = 6;
+  OSType pool_format = 0;
+  id<MTLDevice> device;
+  id<MTLCommandQueue> queue;
+  id<MTLComputePipelineState> input_pipeline;
+  id<MTLComputePipelineState> output_pipeline;
+  id<MTLComputePipelineState> staging_output_pipeline;
+  // NCHW [1,3,H,W] occupies three vertical bands in an R16Float W x (3*H)
+  // IOSurface. Handles own the original +1 references; MLMultiArray retains
+  // its backing separately. Tensor storage is never locked or accessed by CPU.
+  CFHandle<CVPixelBufferRef> input_tensor;
+  CFHandle<CVPixelBufferRef> output_tensor;
+  CFHandle<CVMetalTextureRef> input_tensor_texture;
+  CFHandle<CVMetalTextureRef> output_tensor_texture;
+  // Allocated only when Core ML declines the IOSurface output backing.
+  id<MTLBuffer> output_buffer;
+  MLMultiArray* input_array;
+  MLMultiArray* output_array;
+  MLDictionaryFeatureProvider* features;
+  MLPredictionOptions* prediction_options;
+  MLModel* model;
+  NSString* input_name;
+  NSString* output_name;
+  CFHandle<CVMetalTextureCacheRef> texture_cache;
+  CFHandle<CVPixelBufferPoolRef> output_pool;
+
+  int Fail(int result, NSString* message) {
+    status.last_result = result;
+    CopyError(message);
+    CopyText(status.error, sizeof(status.error), g_error);
+    return result;
+  }
+
+  int Initialize(const bt_aji_macos_config& config) {
+    status.struct_size = sizeof(status);
+    width = config.input_width;
+    height = config.input_height;
+    pool_limit = config.output_pool_limit ?: 6;
+    status.input_width = width;
+    status.input_height = height;
+    status.output_width = width * 2;
+    status.output_height = height * 2;
+    input_name = [NSString stringWithUTF8String:config.input_name ?: "input"];
+    output_name = [NSString stringWithUTF8String:config.output_name ?: "output"];
+    if (!input_name.length || !output_name.length)
+      return Fail(BT_AJI_MACOS_INVALID_ARGUMENT, @"Invalid model feature names");
+    device = MTLCreateSystemDefaultDevice();
+    if (!device || !device.hasUnifiedMemory)
+      return Fail(BT_AJI_MACOS_UNSUPPORTED,
+                  @"An Apple Silicon unified-memory Metal device is required");
+    CopyText(status.gpu_name, sizeof(status.gpu_name), device.name.UTF8String);
+    queue = [device newCommandQueue];
+    if (!queue) return Fail(BT_AJI_MACOS_GPU_ERROR, @"Cannot create Metal queue");
+    NSError* error = nil;
+    MTLCompileOptions* options = [MTLCompileOptions new];
+    options.languageVersion = MTLLanguageVersion2_4;
+    id<MTLLibrary> library = [device newLibraryWithSource:
+        [NSString stringWithUTF8String:kBtAjiFrameShaders]
+                                                options:options error:&error];
+    if (!library)
+      return Fail(BT_AJI_MACOS_GPU_ERROR,
+                  ErrorText(error, @"Cannot compile Metal frame converters"));
+    input_pipeline = [device newComputePipelineStateWithFunction:
+        [library newFunctionWithName:@"bt_yuv_to_rgb"] error:&error];
+    output_pipeline = [device newComputePipelineStateWithFunction:
+        [library newFunctionWithName:@"bt_rgb_to_yuv"] error:&error];
+    staging_output_pipeline = [device newComputePipelineStateWithFunction:
+        [library newFunctionWithName:@"bt_rgb_to_yuv_staging"] error:&error];
+    if (!input_pipeline || !output_pipeline || !staging_output_pipeline)
+      return Fail(BT_AJI_MACOS_GPU_ERROR,
+                  ErrorText(error, @"Cannot create Metal conversion pipelines"));
+    if (CVMetalTextureCacheCreate(kCFAllocatorDefault, nullptr, device, nullptr,
+                                 texture_cache.put()) != kCVReturnSuccess)
+      return Fail(BT_AJI_MACOS_GPU_ERROR, @"Cannot create Core Video Metal cache");
+    const size_t input_bytes = static_cast<size_t>(width) * height * 3 * 2;
+    const size_t output_bytes = input_bytes * 4;
+    // Reserve room for a possible shared output fallback and P010 output pool,
+    // even when Core ML writes directly to the output tensor IOSurface.
+    const uint64_t pool_bytes =
+        static_cast<uint64_t>(width) * height * 4 * 3 * pool_limit;
+    const uint64_t budget = input_bytes + output_bytes * 2 + pool_bytes;
+    if (budget > device.recommendedMaxWorkingSetSize / 2)
+      return Fail(BT_AJI_MACOS_RESOURCE_LIMIT, @"Frame buffers exceed Metal budget");
+    int tensor_result = MakeTensor(width, height, true, &input_tensor,
+                                   &input_tensor_texture);
+    if (tensor_result != BT_AJI_MACOS_OK) return tensor_result;
+    tensor_result = MakeTensor(width * 2, height * 2, false, &output_tensor,
+                               &output_tensor_texture);
+    if (tensor_result != BT_AJI_MACOS_OK) return tensor_result;
+    const uint64_t actual_budget =
+        static_cast<uint64_t>(CVPixelBufferGetDataSize(input_tensor.get())) +
+        CVPixelBufferGetDataSize(output_tensor.get()) + output_bytes + pool_bytes;
+    if (actual_budget > device.recommendedMaxWorkingSetSize / 2)
+      return Fail(BT_AJI_MACOS_RESOURCE_LIMIT, @"Padded tensor storage exceeds Metal budget");
+    input_array = [[MLMultiArray alloc] initWithPixelBuffer:input_tensor.get()
+                                                   shape:Shape(width, height)];
+    output_array = [[MLMultiArray alloc] initWithPixelBuffer:output_tensor.get()
+                                                    shape:Shape(width * 2, height * 2)];
+    if (!input_array || !output_array ||
+        input_array.dataType != MLMultiArrayDataTypeFloat16 ||
+        output_array.dataType != MLMultiArrayDataTypeFloat16 ||
+        !ShapeMatches(input_array.shape, Shape(width, height)) ||
+        !ShapeMatches(output_array.shape, Shape(width * 2, height * 2)) ||
+        !ShapeMatches(input_array.strides, TensorStrides(input_tensor.get(), height)) ||
+        !ShapeMatches(output_array.strides,
+                      TensorStrides(output_tensor.get(), height * 2)))
+      return Fail(BT_AJI_MACOS_MODEL_ERROR, @"Invalid IOSurface FP16 tensor layout");
+    NSString* failure = nil;
+    NSURL* url = CompiledModelURL(config, &failure);
+    if (!url) return Fail(BT_AJI_MACOS_MODEL_ERROR, failure);
+    MLModelConfiguration* model_config = [MLModelConfiguration new];
+    model_config.computeUnits = MLComputeUnitsAll;
+    model_config.preferredMetalDevice = device;
+    // Match the verified conversion/ORT baseline. Any lower-precision
+    // accumulation optimization needs a separate numerical comparison first.
+    model_config.allowLowPrecisionAccumulationOnGPU = NO;
+    // FastPrediction improved warm throughput in the M2 probe, but its cold
+    // specialization exceeded the player's output confirmation deadline.
+    // Keep the default strategy until preparation can happen off the frame path.
+    model_config.modelDisplayName = @"BangumiToday AnimeJaNai";
+    model = [MLModel modelWithContentsOfURL:url configuration:model_config error:&error];
+    if (!model)
+      return Fail(BT_AJI_MACOS_MODEL_ERROR,
+                  ErrorText(error, @"Cannot load the Core ML model"));
+    MLModelDescription* description = model.modelDescription;
+    MLFeatureDescription* input = description.inputDescriptionsByName[input_name];
+    MLFeatureDescription* output = description.outputDescriptionsByName[output_name];
+    if (description.inputDescriptionsByName.count != 1 ||
+        description.outputDescriptionsByName.count != 1 ||
+        input.type != MLFeatureTypeMultiArray ||
+        output.type != MLFeatureTypeMultiArray ||
+        input.multiArrayConstraint.dataType != MLMultiArrayDataTypeFloat16 ||
+        output.multiArrayConstraint.dataType != MLMultiArrayDataTypeFloat16 ||
+        !ShapeMatches(input.multiArrayConstraint.shape, Shape(width, height)) ||
+        !ShapeMatches(output.multiArrayConstraint.shape, Shape(width * 2, height * 2)))
+      return Fail(BT_AJI_MACOS_MODEL_ERROR,
+                  @"Model must have exact FP16 NCHW input and fixed 2x output");
+    features = [[MLDictionaryFeatureProvider alloc]
+        initWithDictionary:@{input_name: [MLFeatureValue featureValueWithMultiArray:input_array]}
+                     error:&error];
+    if (!features)
+      return Fail(BT_AJI_MACOS_MODEL_ERROR,
+                  ErrorText(error, @"Cannot create model feature provider"));
+    prediction_options = [MLPredictionOptions new];
+    prediction_options.outputBackings = @{output_name: output_array};
+    return BT_AJI_MACOS_OK;
+  }
+
+  int Validate(CVPixelBufferRef frame, FrameParams* params) {
+    OSType format = CVPixelBufferGetPixelFormatType(frame);
+    if ((format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange &&
+         format != kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange) ||
+        CVPixelBufferGetWidth(frame) != width ||
+        CVPixelBufferGetHeight(frame) != height ||
+        CVPixelBufferGetPlaneCount(frame) != 2 ||
+        CVPixelBufferGetWidthOfPlane(frame, 0) != width ||
+        CVPixelBufferGetHeightOfPlane(frame, 0) != height ||
+        CVPixelBufferGetWidthOfPlane(frame, 1) != width / 2 ||
+        CVPixelBufferGetHeightOfPlane(frame, 1) != height / 2)
+      return Fail(BT_AJI_MACOS_UNSUPPORTED,
+                  @"Expected configured video-range NV12/P010 decoder dimensions");
+    if (!CVPixelBufferGetIOSurface(frame))
+      return Fail(BT_AJI_MACOS_UNSUPPORTED, @"Input frame is not IOSurface-backed");
+    if (!AttachmentEquals(frame, kCVImageBufferYCbCrMatrixKey,
+                           kCVImageBufferYCbCrMatrix_ITU_R_709_2) ||
+        !AttachmentEquals(frame, kCVImageBufferColorPrimariesKey,
+                           kCVImageBufferColorPrimaries_ITU_R_709_2) ||
+        !AttachmentEquals(frame, kCVImageBufferTransferFunctionKey,
+                           kCVImageBufferTransferFunction_ITU_R_709_2))
+      return Fail(BT_AJI_MACOS_UNSUPPORTED,
+                  @"Input color attachments must confirm BT.709 SDR");
+    CFHandle<CFTypeRef> fields(CVBufferCopyAttachment(
+        frame, kCVImageBufferFieldCountKey, nullptr));
+    if (fields.get() && (!CFEqual(fields.get(), (__bridge CFTypeRef)@1)))
+      return Fail(BT_AJI_MACOS_UNSUPPORTED, @"Interlaced frames are unsupported");
+    params->width = width;
+    params->height = height;
+    params->ten_bit = format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+    CFHandle<CFTypeRef> chroma_attachment(CVBufferCopyAttachment(frame,
+        kCVImageBufferChromaLocationTopFieldKey, nullptr));
+    CFTypeRef chroma = chroma_attachment.get();
+    if (!chroma || CFEqual(chroma, kCVImageBufferChromaLocation_Left)) {
+      params->chroma_x = 0;
+      params->chroma_y = 0.5f;
+    } else if (CFEqual(chroma, kCVImageBufferChromaLocation_Center)) {
+      params->chroma_x = params->chroma_y = 0.5f;
+    } else if (CFEqual(chroma, kCVImageBufferChromaLocation_TopLeft)) {
+      params->chroma_x = params->chroma_y = 0;
+    } else if (CFEqual(chroma, kCVImageBufferChromaLocation_Top)) {
+      params->chroma_x = 0.5f;
+      params->chroma_y = 0;
+    } else {
+      return Fail(BT_AJI_MACOS_UNSUPPORTED, @"Unsupported chroma sample location");
+    }
+    return BT_AJI_MACOS_OK;
+  }
+
+  int Plane(CVPixelBufferRef frame, int index, bool write,
+            CFHandle<CVMetalTextureRef>* texture) {
+    bool ten = CVPixelBufferGetPixelFormatType(frame) ==
+        kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+    MTLPixelFormat format = index ? (ten ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm)
+                                 : (ten ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm);
+    NSDictionary* attributes = @{(__bridge NSString*)kCVMetalTextureUsage:
+        @(write ? MTLTextureUsageShaderWrite : MTLTextureUsageShaderRead)};
+    CVReturn result = CVMetalTextureCacheCreateTextureFromImage(
+        kCFAllocatorDefault, texture_cache.get(), frame,
+        (__bridge CFDictionaryRef)attributes, format,
+        CVPixelBufferGetWidthOfPlane(frame, index),
+        CVPixelBufferGetHeightOfPlane(frame, index), index, texture->put());
+    if (result != kCVReturnSuccess || !CVMetalTextureGetTexture(texture->get()))
+      return Fail(BT_AJI_MACOS_GPU_ERROR, @"Cannot map a CVPixelBuffer Metal plane");
+    return BT_AJI_MACOS_OK;
+  }
+
+  static NSArray<NSNumber*>* TensorStrides(CVPixelBufferRef pixel, uint32_t h) {
+    // CVPixelBuffer row bytes can include padding. CoreVideo's texture view
+    // hides that pitch, while MLMultiArray must describe the same storage.
+    const uint64_t row = CVPixelBufferGetBytesPerRow(pixel) / sizeof(uint16_t);
+    return @[@(3ull * row * h), @(row * h), @(row), @1];
+  }
+
+  int MakeTensor(uint32_t w, uint32_t h, bool write,
+                 CFHandle<CVPixelBufferRef>* pixel,
+                 CFHandle<CVMetalTextureRef>* texture) {
+    NSDictionary* attributes = @{
+      (__bridge NSString*)kCVPixelBufferMetalCompatibilityKey: @YES,
+      (__bridge NSString*)kCVPixelBufferIOSurfacePropertiesKey: @{},
+    };
+    CVReturn result = CVPixelBufferCreate(kCFAllocatorDefault, w, h * 3,
+        kCVPixelFormatType_OneComponent16Half,
+        (__bridge CFDictionaryRef)attributes, pixel->put());
+    if (result != kCVReturnSuccess || !pixel->get() ||
+        !CVPixelBufferGetIOSurface(pixel->get()) ||
+        CVPixelBufferIsPlanar(pixel->get()) ||
+        CVPixelBufferGetWidth(pixel->get()) != w ||
+        CVPixelBufferGetHeight(pixel->get()) != h * 3 ||
+        CVPixelBufferGetBytesPerRow(pixel->get()) < static_cast<size_t>(w) * 2 ||
+        CVPixelBufferGetBytesPerRow(pixel->get()) % sizeof(uint16_t) ||
+        CVPixelBufferGetDataSize(pixel->get()) <
+            CVPixelBufferGetBytesPerRow(pixel->get()) * h * 3)
+      return Fail(BT_AJI_MACOS_RESOURCE_LIMIT, @"Cannot allocate FP16 tensor IOSurface");
+    NSDictionary* usage = @{(__bridge NSString*)kCVMetalTextureUsage:
+        @(write ? MTLTextureUsageShaderWrite : MTLTextureUsageShaderRead)};
+    result = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault,
+        texture_cache.get(), pixel->get(), (__bridge CFDictionaryRef)usage,
+        MTLPixelFormatR16Float, w, h * 3, 0, texture->put());
+    if (result != kCVReturnSuccess || !texture->get() ||
+        !CVMetalTextureGetTexture(texture->get()))
+      return Fail(BT_AJI_MACOS_GPU_ERROR, @"Cannot map FP16 tensor IOSurface");
+    return BT_AJI_MACOS_OK;
+  }
+
+  int RunConversion(CVPixelBufferRef frame, const FrameParams& params, bool input) {
+    CFHandle<CVMetalTextureRef> y;
+    CFHandle<CVMetalTextureRef> uv;
+    int code = Plane(frame, 0, !input, &y);
+    if (code != BT_AJI_MACOS_OK) return code;
+    code = Plane(frame, 1, !input, &uv);
+    if (code != BT_AJI_MACOS_OK) return code;
+    id<MTLCommandBuffer> commands = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+    if (!commands || !encoder)
+      return Fail(BT_AJI_MACOS_GPU_ERROR, @"Cannot encode Metal frame conversion");
+    const bool staging = !input && !status.output_backing_used;
+    [encoder setComputePipelineState:input ? input_pipeline :
+        (staging ? staging_output_pipeline : output_pipeline)];
+    [encoder setTexture:CVMetalTextureGetTexture(y.get()) atIndex:0];
+    [encoder setTexture:CVMetalTextureGetTexture(uv.get()) atIndex:1];
+    if (staging) {
+      [encoder setBuffer:output_buffer offset:0 atIndex:0];
+    } else {
+      CVMetalTextureRef tensor = input ? input_tensor_texture.get()
+                                       : output_tensor_texture.get();
+      [encoder setTexture:CVMetalTextureGetTexture(tensor) atIndex:2];
+    }
+    [encoder setBytes:&params length:sizeof(params) atIndex:1];
+    [encoder dispatchThreads:MTLSizeMake(width, height, 1)
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [encoder endEncoding];
+    [commands commit];
+    [commands waitUntilCompleted];
+    if (commands.status != MTLCommandBufferStatusCompleted)
+      return Fail(BT_AJI_MACOS_GPU_ERROR,
+                  ErrorText(commands.error, @"Metal conversion did not complete"));
+    double elapsed = std::max(0.0, commands.GPUEndTime - commands.GPUStartTime) * 1000.0;
+    if (input) status.last_input_gpu_ms = elapsed;
+    else status.last_output_gpu_ms = elapsed;
+    return BT_AJI_MACOS_OK;
+  }
+
+  int MakeOutput(OSType format, CFHandle<CVPixelBufferRef>* frame) {
+    if (!output_pool.get() || pool_format != format) {
+      output_pool.reset();
+      CVMetalTextureCacheFlush(texture_cache.get(), 0);
+      NSDictionary* attributes = @{
+        (__bridge NSString*)kCVPixelBufferWidthKey: @(width * 2),
+        (__bridge NSString*)kCVPixelBufferHeightKey: @(height * 2),
+        (__bridge NSString*)kCVPixelBufferPixelFormatTypeKey: @(format),
+        (__bridge NSString*)kCVPixelBufferMetalCompatibilityKey: @YES,
+        (__bridge NSString*)kCVPixelBufferIOSurfacePropertiesKey: @{},
+      };
+      CVReturn result = CVPixelBufferPoolCreate(kCFAllocatorDefault, nullptr,
+          (__bridge CFDictionaryRef)attributes, output_pool.put());
+      if (result != kCVReturnSuccess)
+        return Fail(BT_AJI_MACOS_RESOURCE_LIMIT, @"Cannot create IOSurface output pool");
+      pool_format = format;
+    }
+    NSDictionary* limits = @{(__bridge NSString*)kCVPixelBufferPoolAllocationThresholdKey:
+        @(pool_limit)};
+    CVReturn result = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+        kCFAllocatorDefault, output_pool.get(), (__bridge CFDictionaryRef)limits,
+        frame->put());
+    if (result != kCVReturnSuccess)
+      return Fail(BT_AJI_MACOS_RESOURCE_LIMIT,
+                  @"Output pool exhausted; release older video frames");
+    CVBufferSetAttachment(frame->get(), kCVImageBufferYCbCrMatrixKey,
+        kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(frame->get(), kCVImageBufferColorPrimariesKey,
+        kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(frame->get(), kCVImageBufferTransferFunctionKey,
+        kCVImageBufferTransferFunction_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(frame->get(), kCVImageBufferChromaLocationTopFieldKey,
+        kCVImageBufferChromaLocation_Center, kCVAttachmentMode_ShouldPropagate);
+    return BT_AJI_MACOS_OK;
+  }
+
+  int Predict() {
+    NSError* error = nil;
+    auto begin = std::chrono::steady_clock::now();
+    id<MLFeatureProvider> prediction = [model predictionFromFeatures:features
+        options:prediction_options error:&error];
+    status.last_prediction_ms = ElapsedMs(begin);
+    MLMultiArray* result = [prediction featureValueForName:output_name].multiArrayValue;
+    if (!prediction || !result)
+      return Fail(BT_AJI_MACOS_MODEL_ERROR,
+                  ErrorText(error, @"Core ML prediction did not produce an output"));
+    if (result.dataType != MLMultiArrayDataTypeFloat16 ||
+        !ShapeMatches(result.shape, Shape(width * 2, height * 2)))
+      return Fail(BT_AJI_MACOS_MODEL_ERROR, @"Core ML returned an invalid output tensor");
+    status.output_backing_used = result == output_array;
+    if (status.output_backing_used) return BT_AJI_MACOS_OK;
+    // Core ML may ignore outputBackings. Copy using the actual element strides,
+    // within the documented scoped pointer lifetime, before Metal consumes it.
+    NSArray<NSNumber*>* strides = result.strides;
+    if (strides.count != 4 || strides[1].longLongValue <= 0 ||
+        strides[2].longLongValue <= 0 || strides[3].longLongValue <= 0)
+      return Fail(BT_AJI_MACOS_MODEL_ERROR, @"Invalid model output strides");
+    const uint64_t sc = strides[1].unsignedLongLongValue;
+    const uint64_t sy = strides[2].unsignedLongLongValue;
+    const uint64_t sx = strides[3].unsignedLongLongValue;
+    const uint64_t ow = width * 2;
+    const uint64_t oh = height * 2;
+    const size_t copy_bytes = static_cast<size_t>(ow) * oh * 3 * sizeof(uint16_t);
+    // Bound each stride before computing the final byte offset to avoid overflow.
+    if (sc > copy_bytes || sy > copy_bytes || sx > copy_bytes)
+      return Fail(BT_AJI_MACOS_MODEL_ERROR, @"Model output strides exceed the budget");
+    const uint64_t needed = (2 * sc + (oh - 1) * sy + (ow - 1) * sx + 1) * 2;
+    if (!output_buffer) {
+      output_buffer = [device newBufferWithLength:copy_bytes
+                                         options:MTLResourceStorageModeShared];
+      if (!output_buffer || output_buffer.length < copy_bytes || !output_buffer.contents)
+        return Fail(BT_AJI_MACOS_RESOURCE_LIMIT, @"Cannot allocate fallback RGB buffer");
+    }
+    __block bool copied = false;
+    [result getBytesWithHandler:^(const void* bytes, NSInteger size) {
+      if (!bytes || size < 0 || static_cast<uint64_t>(size) < needed) return;
+      auto source = static_cast<const uint16_t*>(bytes);
+      auto target = static_cast<uint16_t*>(output_buffer.contents);
+      for (uint64_t channel = 0; channel < 3; ++channel) {
+        for (uint64_t y = 0; y < oh; ++y) {
+          uint16_t* row = target + (channel * oh + y) * ow;
+          const uint16_t* input = source + channel * sc + y * sy;
+          if (sx == 1) std::memcpy(row, input, ow * 2);
+          else for (uint64_t x = 0; x < ow; ++x) row[x] = input[x * sx];
+        }
+      }
+      copied = true;
+    }];
+    if (!copied)
+      return Fail(BT_AJI_MACOS_MODEL_ERROR, @"Model output storage is incomplete");
+    status.output_copy_bytes += copy_bytes;
+    return BT_AJI_MACOS_OK;
+  }
+
+  int Process(CVPixelBufferRef input, CVPixelBufferRef* output) {
+    FrameParams params = {};
+    int code = Validate(input, &params);
+    if (code != BT_AJI_MACOS_OK) return code;
+    CFHandle<CVPixelBufferRef> retained_input(CVPixelBufferRetain(input));
+    CFHandle<CVPixelBufferRef> result;
+    // Check backpressure before doing expensive inference.
+    code = MakeOutput(CVPixelBufferGetPixelFormatType(input), &result);
+    if (code != BT_AJI_MACOS_OK) return code;
+    code = RunConversion(input, params, true);
+    if (code != BT_AJI_MACOS_OK) return code;
+    code = Predict();
+    if (code != BT_AJI_MACOS_OK) return code;
+    code = RunConversion(result.get(), params, false);
+    if (code != BT_AJI_MACOS_OK) return code;
+    ++status.processed_frames;
+    status.last_result = BT_AJI_MACOS_OK;
+    status.error[0] = g_error[0] = 0;
+    *output = result.release();
+    return BT_AJI_MACOS_OK;
+  }
+};
+
+extern "C" {
+
+int bt_aji_macos_create(const bt_aji_macos_config* config,
+                        bt_aji_macos_context** context) {
+  if (context) *context = nullptr;
+  @autoreleasepool {
+    @try {
+      try {
+        if (!config || !context || config->struct_size != sizeof(*config) ||
+            config->abi_version != BT_AJI_MACOS_ABI_VERSION ||
+            !config->model_path || !ValidHash(config->manifest_sha256) ||
+            config->reserved != 0 || config->output_pool_limit > 12 ||
+            !((config->input_width == 1280 && config->input_height == 720) ||
+              (config->input_width == 1920 && config->input_height == 1080))) {
+          CopyError(@"Invalid AnimeJaNai macOS ABI configuration or input size");
+          return BT_AJI_MACOS_INVALID_ARGUMENT;
+        }
+        if (![NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:
+                (NSOperatingSystemVersion){15, 0, 0}]) {
+          CopyError(@"The pinned AnimeJaNai Core ML models require macOS 15 or later");
+          return BT_AJI_MACOS_UNSUPPORTED;
+        }
+        auto created = std::make_unique<bt_aji_macos_context>();
+        int code = created->Initialize(*config);
+        if (code != BT_AJI_MACOS_OK) return code;
+        *context = created.release();
+        g_error[0] = 0;
+        return BT_AJI_MACOS_OK;
+      } catch (const std::exception& error) {
+        CopyText(g_error, sizeof(g_error), error.what());
+      } catch (...) {
+        CopyError(@"Unexpected native exception while creating inference context");
+      }
+    } @catch (NSException* exception) {
+      CopyError(exception.reason ?: @"Core ML initialization exception");
+    }
+  }
+  return BT_AJI_MACOS_INTERNAL_ERROR;
+}
+
+int bt_aji_macos_process(bt_aji_macos_context* context, CVPixelBufferRef input,
+                         CVPixelBufferRef* output) {
+  if (output) *output = nullptr;
+  if (!context || !input || !output) return BT_AJI_MACOS_INVALID_ARGUMENT;
+  std::lock_guard<std::mutex> lock(context->mutex);
+  @autoreleasepool {
+    @try {
+      try {
+        return context->Process(input, output);
+      } catch (const std::exception& error) {
+        return context->Fail(BT_AJI_MACOS_INTERNAL_ERROR,
+                              [NSString stringWithUTF8String:error.what()]);
+      } catch (...) {
+        return context->Fail(BT_AJI_MACOS_INTERNAL_ERROR, @"Unexpected native exception");
+      }
+    } @catch (NSException* exception) {
+      return context->Fail(BT_AJI_MACOS_INTERNAL_ERROR,
+                            exception.reason ?: @"Core ML prediction exception");
+    }
+  }
+}
+
+int bt_aji_macos_reset(bt_aji_macos_context* context) {
+  if (!context) return BT_AJI_MACOS_INVALID_ARGUMENT;
+  std::lock_guard<std::mutex> lock(context->mutex);
+  @autoreleasepool {
+    @try {
+      CVMetalTextureCacheFlush(context->texture_cache.get(), 0);
+      if (context->output_pool.get())
+        CVPixelBufferPoolFlush(context->output_pool.get(), kCVPixelBufferPoolFlushExcessBuffers);
+      context->status.last_result = BT_AJI_MACOS_OK;
+      context->status.error[0] = 0;
+      return BT_AJI_MACOS_OK;
+    } @catch (NSException* exception) {
+      return context->Fail(BT_AJI_MACOS_INTERNAL_ERROR, exception.reason);
+    }
+  }
+}
+
+int bt_aji_macos_get_status(bt_aji_macos_context* context,
+                            bt_aji_macos_status* status) {
+  if (!context || !status || status->struct_size != sizeof(*status))
+    return BT_AJI_MACOS_INVALID_ARGUMENT;
+  std::lock_guard<std::mutex> lock(context->mutex);
+  *status = context->status;
+  return BT_AJI_MACOS_OK;
+}
+
+void bt_aji_macos_close(bt_aji_macos_context* context) {
+  @autoreleasepool {
+    @try {
+      try { delete context; } catch (...) {}
+    } @catch (NSException* exception) {
+      CopyError(exception.reason ?: @"Core ML close exception");
+    }
+  }
+}
+
+void bt_aji_macos_last_error(char* error, size_t capacity) {
+  if (error) CopyText(error, capacity, g_error);
+}
+
+}  // extern "C"

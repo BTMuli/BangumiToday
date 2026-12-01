@@ -8,6 +8,7 @@ https://developer.apple.com/library/archive/documentation/DeveloperTools/Concept
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import plistlib
@@ -306,6 +307,13 @@ def validate(app, expected_version=None, build_number=None, distribution=False):
         if not contained(contents / resource, app, strict=True).is_dir():
             raise ValueError(f"Missing Flutter resource: {resource}")
     validate_engine(app)
+    # The optional AI runtime binds the replaced mpv framework, its native
+    # dependencies and the four fixed Core ML packages to one final inventory.
+    specification = importlib.util.spec_from_file_location(
+        "bangumi_macos_playback", Path(__file__).with_name("embed_macos_playback.py"))
+    playback = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(playback)
+    playback.validate_embedded(contents)
     binaries = [path for path in entries if is_macho(path)]
     count = validate_dependencies(app, binaries, executable, helper)
     for path in binaries:

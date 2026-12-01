@@ -249,6 +249,8 @@ class PlaybackStore extends ChangeNotifier {
   PlaybackUpscaler? get upscaler => _mpv.upscaler;
   PlaybackUpscaleMode get upscaleMode => _upscale.selectedMode;
   bool get tensorRtEnabled => _upscale.tensorRtEnabled;
+  bool get coreMlEnabled => _upscale.coreMlEnabled;
+  bool get aiUpscaleEnabled => _upscale.inferenceEnabled;
   PlaybackTensorRtResources get tensorRtResources => _upscale.tensorRtResources;
   PlaybackJanaiBenchmarks get janaiBenchmarks => _upscale.janaiBenchmarks;
 
@@ -637,7 +639,8 @@ class PlaybackStore extends ChangeNotifier {
       var image = await PlaybackScreenshot.capture(
         player,
         // Only the Windows mpv fork exposes the rendered RGBA screenshot.
-        // macOS keeps source-frame capture, including libass subtitles.
+        // macOS captures the video-filter output with libass subtitles,
+        // before renderer shaders; it never uses the fork's RGBA command.
         rendered: Platform.isWindows && _mpv.upscaler?.configuredMode != null,
       );
       if (image == null || image.isEmpty) {

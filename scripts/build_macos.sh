@@ -12,6 +12,8 @@ Usage: VCPKG_ROOT=/path/to/vcpkg ./scripts/build_macos.sh [options]
   --skip-engine                 Reuse BT_DOWNLOAD_RUNTIME_DIR or the default runtime
   --dart-define-from-file FILE  Use this JSON config (default: .dart-define.json)
   --manifest FILE               Write the verified bundle inventory outside the app
+  --playback-runtime-dir DIR   Use a prepared AnimeJaNai native playback runtime
+  --coreml-models-dir DIR      Use the verified four Core ML model packages
   --help                        Show this help
 
 Requires native arm64 macOS, Xcode, Flutter 3.50.1 stable / Dart 3.14.0,
@@ -45,6 +47,8 @@ runtime_dir="${BT_DOWNLOAD_RUNTIME_DIR:-}"
 [[ -z "$runtime_dir" ]] || skip_engine=true
 define_file="$repo_dir/.dart-define.json"
 manifest_file=''
+playback_runtime="${BT_PLAYBACK_RUNTIME_DIR:-}"
+coreml_models="${BT_COREML_MODELS_DIR:-}"
 
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
@@ -66,6 +70,16 @@ while [[ "$#" -gt 0 ]]; do
     --manifest)
       need_value "$@"
       manifest_file="$2"
+      shift 2
+      ;;
+    --playback-runtime-dir)
+      need_value "$@"
+      playback_runtime="$2"
+      shift 2
+      ;;
+    --coreml-models-dir)
+      need_value "$@"
+      coreml_models="$2"
       shift 2
       ;;
     *) fail "Unknown argument: $1; use --help for usage." ;;
@@ -95,6 +109,12 @@ else
 fi
 if [[ -n "$manifest_file" ]]; then
   manifest_file="$(absolute_path "$manifest_file")"
+fi
+if [[ -n "$playback_runtime" ]]; then
+  export BT_PLAYBACK_RUNTIME_DIR="$(absolute_path "$playback_runtime")"
+fi
+if [[ -n "$coreml_models" ]]; then
+  export BT_COREML_MODELS_DIR="$(absolute_path "$coreml_models")"
 fi
 [[ -f "$define_file" ]] ||
   fail "Missing app config: $define_file. Create the ignored .dart-define.json with BANGUMI_APP_ID and BANGUMI_APP_SECRET."
@@ -157,6 +177,10 @@ except Exception as error:
     raise SystemExit(f"error: Invalid engine runtime: {error}") from None
 PY
 export BT_DOWNLOAD_RUNTIME_DIR="$runtime_dir"
+
+# Verify optional AI resources before Flutter starts a complete app build.
+PYTHONDONTWRITEBYTECODE=1 python3 "$script_dir/embed_macos_playback.py" \
+  --validate-inputs
 
 echo 'Resolving the locked Flutter dependencies...'
 flutter pub get --enforce-lockfile

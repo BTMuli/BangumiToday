@@ -199,7 +199,13 @@ class PlaybackMpvCoordinator {
     if (player != null) return;
     if (!playerAllowed) throw StateError('主窗口不能创建原生播放器');
     BTLogTool.info('开始初始化原生播放器');
-    MediaKit.ensureInitialized();
+    // Match the framework linked by media_kit_video's Swift plugin. A separate
+    // libmpv selected from the environment must not own this native handle.
+    MediaKit.ensureInitialized(
+      libmpv: upscale.coreMlEnabled
+          ? upscale.coreMlResources.mpvLibraryPath
+          : null,
+    );
     // Render subtitles with mpv/libass so ASS styling and embedded fonts are
     // preserved instead of reducing every subtitle track to Flutter text.
     var created = Player(
@@ -307,6 +313,8 @@ class PlaybackMpvCoordinator {
       configuration: VideoControllerConfiguration(
         hwdec: Platform.isWindows
             ? NativePlaybackUpscaleBackend.hardwareDecoder
+            : upscale.coreMlEnabled
+            ? 'videotoolbox'
             : null,
       ),
     );

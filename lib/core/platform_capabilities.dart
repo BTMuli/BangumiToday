@@ -12,6 +12,6 @@ bool get supportsPlaybackWindow => Platform.isWindows || Platform.isMacOS;
 /// Both desktop renderers accept the bundled Anime4K GLSL presets.
 bool get supportsPlaybackUpscale => Platform.isWindows || Platform.isMacOS;
 
-bool get supportsPlaybackAiUpscale => Platform.isWindows;
+bool get supportsPlaybackAiUpscale => Platform.isWindows || Platform.isMacOS;
 
 bool get supportsPlaybackUpscaleExport => Platform.isWindows;

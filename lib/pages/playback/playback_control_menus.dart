@@ -361,7 +361,9 @@ extension _PlaybackControlMenus on _PlaybackVideoControlsState {
         ),
         MenuFlyoutItem(
           text: Text(
-            Platform.isMacOS && _upscalingActive
+            Platform.isMacOS &&
+                    _upscalingActive &&
+                    widget.store.upscaler?.configuredMode?.isJanai != true
                 ? '截取原始画面并复制到剪贴板'
                 : '截屏并复制到剪贴板',
           ),

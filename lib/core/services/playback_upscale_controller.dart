@@ -16,8 +16,10 @@ import '../../domain/repositories/playback_settings.dart';
 import '../../models/playback/playback_janai_benchmark.dart';
 import '../../models/playback/playback_upscale.dart';
 import '../platform_capabilities.dart';
+import 'native_coreml_playback_upscale_backend.dart';
 import 'native_playback_upscale_backend.dart';
 import 'playback_assets.dart';
+import 'playback_coreml_resources.dart';
 import 'playback_diagnostics.dart';
 import 'playback_janai_benchmarks.dart';
 import 'playback_janai_video_source.dart';
@@ -47,9 +49,10 @@ class PlaybackUpscaleController {
   PlaybackUpscaleMode get selectedMode => readUpscaler()?.selectedMode ?? _mode;
   PlaybackUpscaleMode get preferredMode => _mode;
   bool get tensorRtEnabled =>
-      supportsPlaybackAiUpscale &&
-      _tensorRtEnabled &&
-      tensorRtResources.canEnable;
+      Platform.isWindows && _tensorRtEnabled && tensorRtResources.canEnable;
+  final coreMlResources = PlaybackCoreMlResources();
+  bool get coreMlEnabled => Platform.isMacOS && coreMlResources.ready;
+  bool get inferenceEnabled => tensorRtEnabled || coreMlEnabled;
 
   PlaybackTensorRtResources? _tensorRtResources;
   PlaybackTensorRtResources get tensorRtResources =>
@@ -159,7 +162,7 @@ class PlaybackUpscaleController {
         !supportsPlaybackUpscale) {
       return;
     }
-    if (mode.isJanai && !tensorRtEnabled) return;
+    if (mode.isJanai && !inferenceEnabled) return;
     await settingsStore.write('playbackUpscaleMode', mode.name);
     if (isClosed()) return;
     _mode = mode;
@@ -189,14 +192,15 @@ class PlaybackUpscaleController {
   }
 
   Future<void> loadPreferences() async {
+    if (Platform.isMacOS) await coreMlResources.initialize();
     _mode = PlaybackUpscaleMode.parse(
       await settingsStore.read('playbackUpscaleMode'),
     );
     _tensorRtEnabled =
-        supportsPlaybackAiUpscale &&
+        Platform.isWindows &&
         await settingsStore.read('playbackTensorRTEnabled') == 'true' &&
         tensorRtResources.canEnable;
-    if (!supportsPlaybackUpscale || (_mode.isJanai && !_tensorRtEnabled)) {
+    if (!supportsPlaybackUpscale || (_mode.isJanai && !inferenceEnabled)) {
       _mode = PlaybackUpscaleMode.off;
     }
   }
@@ -218,12 +222,19 @@ class PlaybackUpscaleController {
       ),
     );
     return PlaybackUpscaler(
-        backend: NativePlaybackUpscaleBackend(
-          player,
-          video,
-          tensorRtEnabled: () => tensorRtEnabled,
-          tensorRtResources: tensorRtResources,
-        ),
+        backend: Platform.isMacOS
+            ? NativeCoreMlPlaybackUpscaleBackend(
+                player,
+                video,
+                resources: coreMlResources,
+                tensorRtResources: tensorRtResources,
+              )
+            : NativePlaybackUpscaleBackend(
+                player,
+                video,
+                tensorRtEnabled: () => tensorRtEnabled,
+                tensorRtResources: tensorRtResources,
+              ),
         loadShaders: assets.load,
         onChanged: onChanged,
         onBeforeModeChange: onBeforeModeChange,

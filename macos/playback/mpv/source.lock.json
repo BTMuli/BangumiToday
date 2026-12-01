@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "version": "0.36.0",
+  "revision": "f4210f84906c3b00a65fba198c8127b6757b9350",
+  "source": "https://github.com/mpv-player/mpv",
+  "archiveSha256": "29abc44f8ebee013bb2f9fe14d80b30db19b534c679056e4851ceadf5a5e8bf6",
+  "overlayInputs": {
+    "meson.build": "db4c60c2b5d8e3ca274ef3fd0b1d2a7eda5587233976f5ee13f635bb03329c37",
+    "filters/user_filters.c": "7fa15358a0b93fc46a950fdca38c128bca4ccb2201f0005dc6c271449deccd87"
+  }
+}

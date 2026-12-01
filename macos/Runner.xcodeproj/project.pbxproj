@@ -204,6 +204,7 @@
 				3399D490228B24CF009A79C7 /* ShellScript */,
 				1134A9BD7A5877F17597B997 /* [CP] Embed Pods Frameworks */,
 				AF8C06B03F82D1F100000003 /* Embed Download Engine */,
+				AF8C06B03F82D1F100000020 /* Embed Playback Runtime */,
 			);
 			buildRules = (
 			);
@@ -358,6 +359,19 @@
 			showEnvVarsInLog = 0;
 		};
 
+		AF8C06B03F82D1F100000020 /* Embed Playback Runtime */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			outputPaths = ();
+			name = "Embed Playback Runtime";
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/usr/bin/env python3 \"$PROJECT_DIR/../scripts/embed_macos_playback.py\"\n";
+			showEnvVarsInLog = 0;
+		};
 		AF8C06B03F82D1F100000003 /* Embed Download Engine */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;

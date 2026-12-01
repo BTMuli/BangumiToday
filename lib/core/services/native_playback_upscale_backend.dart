@@ -19,7 +19,7 @@ import 'playback_tensorrt_precompile.dart';
 import 'playback_tensorrt_resources.dart';
 import 'playback_upscaler.dart';
 
-class NativePlaybackUpscaleBackend implements PlaybackUpscaleBackend {
+class NativePlaybackUpscaleBackend extends PlaybackUpscaleBackend {
   NativePlaybackUpscaleBackend(
     this.player,
     this.video, {

@@ -15,6 +15,8 @@ class PlaybackJanaiStatus {
     this.buildLog = '',
     this.buildLines = const [],
     this.buildRequired = false,
+    this.processingMilliseconds = 0,
+    this.predictionMilliseconds = 0,
   });
 
   final String phase;
@@ -31,6 +33,8 @@ class PlaybackJanaiStatus {
   final String buildLog;
   final List<String> buildLines;
   final bool buildRequired;
+  final double processingMilliseconds;
+  final double predictionMilliseconds;
   bool get preparing => phase == 'preparing';
   bool get compiling => preparing && buildRequired;
   bool get active => phase == 'active' && frames > 0;
@@ -59,13 +63,23 @@ class PlaybackJanaiStatus {
     return true;
   }
 
+  String get backendLabel => switch (backend) {
+    'tensorrt' => 'TensorRT',
+    'coreml' => 'Core ML',
+    _ => 'DirectML',
+  };
+  double get displayedMilliseconds =>
+      backend == 'coreml' ? processingMilliseconds : gpuMilliseconds;
+  String get preparationLabel =>
+      backend == 'coreml' ? '正在准备 Core ML 模型' : '正在准备 TensorRT 模型，准备期间正常播放';
+
   String get label => preparing
-      ? '正在准备 TensorRT 模型，准备期间正常播放'
+      ? preparationLabel
       : phase == 'resources_missing'
       ? '请在应用设置中安装 TensorRT 组件，当前正常播放'
       : active
-      ? '${backend == 'tensorrt' ? 'TensorRT' : 'DirectML'} · '
-            '${gpuMilliseconds.toStringAsFixed(1)} ms'
+      ? '$backendLabel · '
+            '${displayedMilliseconds.toStringAsFixed(1)} ms'
       : 'AI 模型尚未输出';
 
   static PlaybackJanaiStatus parse(String text) {
@@ -86,18 +100,33 @@ class PlaybackJanaiStatus {
           'failed',
           'passthrough',
         ].contains(fields['phase']) ||
-        !['none', 'directml', 'tensorrt'].contains(fields['backend']) ||
+        ![
+          'none',
+          'directml',
+          'tensorrt',
+          'coreml',
+        ].contains(fields['backend']) ||
         (fields['phase'] == 'active' && fields['backend'] == 'none')) {
       throw const FormatException('无法识别的 AI 超分状态');
     }
     var frames = int.parse(fields['framesInferred']!);
     var elapsed = double.parse(fields['lastGpuMs']!);
     var sourceFps = double.parse(fields['sourceFps']!);
+    var processing = fields['backend'] == 'coreml'
+        ? double.parse(fields['processingMs']!)
+        : 0.0;
+    var prediction = fields['backend'] == 'coreml'
+        ? double.parse(fields['predictionMs']!)
+        : 0.0;
     if (frames < 0 ||
         !elapsed.isFinite ||
         elapsed < 0 ||
         !sourceFps.isFinite ||
-        sourceFps < 0) {
+        sourceFps < 0 ||
+        !processing.isFinite ||
+        processing < 0 ||
+        !prediction.isFinite ||
+        prediction < 0) {
       throw const FormatException('无效的 AI 超分计数');
     }
     return PlaybackJanaiStatus(
@@ -114,6 +143,8 @@ class PlaybackJanaiStatus {
       gpuDriver: int.parse(fields['gpuDriver'] ?? '0'),
       buildLog: fields['buildLog'] ?? '',
       buildRequired: fields['buildRequired'] == '1',
+      processingMilliseconds: processing,
+      predictionMilliseconds: prediction,
     );
   }
 
@@ -132,5 +163,7 @@ class PlaybackJanaiStatus {
     buildLog: buildLog,
     buildLines: List.unmodifiable(lines),
     buildRequired: buildRequired,
+    processingMilliseconds: processingMilliseconds,
+    predictionMilliseconds: predictionMilliseconds,
   );
 }

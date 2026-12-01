@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "generation": 2,
+  "recipe": "https://github.com/media-kit/libmpv-darwin-build/tree/v0.6.0",
+  "runtime": {
+    "url": "https://github.com/media-kit/libmpv-darwin-build/releases/download/v0.6.0/libmpv-xcframeworks_v0.6.0_macos-universal-video-default.tar.gz",
+    "sha256": "84d2ad98e046e82c6dc34d8547d76c2afeaee89c0f53032773be8985c95536d6"
+  },
+  "ffmpeg": {
+    "url": "https://ffmpeg.org/releases/ffmpeg-6.0.tar.xz",
+    "sha256": "57be87c22d9b49c112b6d24bc67d42508660e6b718b3db89c44e47e289137082"
+  },
+  "libass": {
+    "url": "https://github.com/libass/libass/releases/download/0.17.1/libass-0.17.1.tar.xz",
+    "sha256": "f0da0bbfba476c16ae3e1cfd862256d30915911f7abaa1b16ce62ee653192784"
+  },
+  "uchardet": {
+    "url": "https://www.freedesktop.org/software/uchardet/releases/uchardet-0.0.8.tar.xz",
+    "sha256": "e97a60cfc00a1c147a674b097bb1422abd9fa78a2d9ce3f3fdcc2e78a34ac5f0"
+  },
+  "mpv": {
+    "url": "https://github.com/mpv-player/mpv/archive/refs/tags/v0.36.0.tar.gz",
+    "sha256": "29abc44f8ebee013bb2f9fe14d80b30db19b534c679056e4851ceadf5a5e8bf6"
+  }
+}
