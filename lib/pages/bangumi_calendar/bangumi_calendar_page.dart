@@ -153,6 +153,10 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
   /// 判定分组已滚到顶部的容差
   static const double _slotTolerance = 8;
 
+  /// 顶部工具按钮的固定占位和间距，加载时也保持不变。
+  static const double _headerActionExtent = 36;
+  static const double _headerActionSpacing = 4;
+
   /// 星期列表
   List<String> weekday = ['一', '二', '三', '四', '五', '六', '日'];
 
@@ -922,35 +926,88 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
 
   /// 构建顶部吸附栏：左侧星期切换，右侧工具按钮
   Widget buildHeader(BuildContext context) {
-    return MacGlassSurface(
-      role: MacGlassRole.toolbar,
-      margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      radius: 16,
-      child: Container(
-        decoration: macGlassAvailable
-            ? null
-            : BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(color: BTColors.divider(context)),
+    // 外边距由 Flutter 管理，让原生材质与其他平台使用相同的内容边界。
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: MacGlassSurface(
+        role: MacGlassRole.toolbar,
+        radius: 16,
+        child: Container(
+          decoration: macGlassAvailable
+              ? null
+              : BoxDecoration(
+                  border: Border(
+                    bottom: BorderSide(color: BTColors.divider(context)),
+                  ),
                 ),
-              ),
-        padding: EdgeInsets.symmetric(horizontal: macGlassAvailable ? 8 : 16),
-        child: Row(
-          children: [
-            Expanded(
-              child: Row(
+          padding: const EdgeInsets.all(6),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              var minimumTabWidth =
+                  32 + MediaQuery.textScalerOf(context).scale(14) * 4;
+              var actionItems = buildHeaderActions(context);
+              var actionsWidth =
+                  actionItems.length * _headerActionExtent +
+                  (actionItems.length - 1) * _headerActionSpacing;
+              var actions = Wrap(
+                alignment: WrapAlignment.end,
+                spacing: _headerActionSpacing,
+                runSpacing: _headerActionSpacing,
+                children: actionItems,
+              );
+              if (constraints.maxWidth <
+                  minimumTabWidth * 7 + actionsWidth + 25) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    buildDayTabs(context, minimumTabWidth),
+                    const SizedBox(height: 8),
+                    Align(alignment: Alignment.centerRight, child: actions),
+                  ],
+                );
+              }
+              return Row(
                 children: [
-                  for (var slot = 0; slot < 7; slot++)
-                    Expanded(child: buildDayTab(context, slot)),
+                  Expanded(child: buildDayTabs(context, minimumTabWidth)),
+                  const SizedBox(width: 12),
+                  Container(
+                    width: 1,
+                    height: 20,
+                    color: BTColors.divider(context),
+                  ),
+                  const SizedBox(width: 12),
+                  actions,
                 ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            ...buildHeaderActions(context),
-          ],
+              );
+            },
+          ),
         ),
       ),
+    );
+  }
+
+  /// 空间不足时先将工具按钮移到下一行，再让日期换行，保持文字可读。
+  Widget buildDayTabs(BuildContext context, double minimumTabWidth) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        var columns = [7, 4, 3, 2, 1].firstWhere(
+          (count) =>
+              count == 1 || constraints.maxWidth >= minimumTabWidth * count,
+        );
+        return Wrap(
+          runSpacing: 4,
+          children: [
+            for (var slot = 0; slot < 7; slot++)
+              SizedBox(
+                width: constraints.maxWidth / columns,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: buildDayTab(context, slot),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
@@ -964,57 +1021,86 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
       buildDataUpdate(context),
     ];
     return [
-      for (var index = 0; index < actions.length; index++) ...[
-        if (index > 0) const SizedBox(width: 8),
-        SizedBox.square(dimension: 36, child: actions[index]),
-      ],
+      for (var action in actions)
+        SizedBox.square(dimension: _headerActionExtent, child: action),
     ];
+  }
+
+  /// 日期和工具按钮共用平面样式，选中与悬停保持一致的圆角和层级。
+  ButtonStyle headerButtonStyle(BuildContext context, {bool selected = false}) {
+    var theme = FluentTheme.of(context);
+    var highContrast = MediaQuery.highContrastOf(context);
+    return ButtonStyle(
+      padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
+      iconSize: const WidgetStatePropertyAll(18),
+      backgroundColor: WidgetStateProperty.resolveWith((states) {
+        if (selected) {
+          return theme.accentColor.withValues(
+            alpha: states.isPressed
+                ? 0.24
+                : states.isHovered
+                ? 0.20
+                : 0.14,
+          );
+        }
+        if (states.isPressed) return theme.resources.subtleFillColorTertiary;
+        if (states.isHovered) return theme.resources.subtleFillColorSecondary;
+        return Colors.transparent;
+      }),
+      foregroundColor: WidgetStateProperty.resolveWith((states) {
+        if (states.isDisabled) return theme.resources.textFillColorDisabled;
+        return selected && !highContrast
+            ? theme.accentColor
+            : theme.resources.textFillColorPrimary;
+      }),
+      shape: WidgetStatePropertyAll(
+        RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: selected && highContrast
+              ? BorderSide(color: theme.resources.controlStrongFillColorDefault)
+              : BorderSide.none,
+        ),
+      ),
+    );
   }
 
   /// 构建单个星期切换项
   Widget buildDayTab(BuildContext context, int slot) {
     var isActive = slot == _activeSlot.value;
-    var accent = FluentTheme.of(context).accentColor;
-    var color = isActive ? accent : BTColors.textSecondary(context);
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => onTapSlot(slot),
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 10),
-          decoration: BoxDecoration(
-            border: Border(
-              bottom: BorderSide(
-                color: isActive ? accent : Colors.transparent,
-                width: 2,
-              ),
-            ),
-          ),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
+    var date = dateAt(slot);
+    var weekdayLabel = '周${weekday[weekdayIndexAt(slot)]}';
+    var label = '${date.month}月${date.day}日 $weekdayLabel';
+    if (slot == 0) label = '$label，今天';
+    return Semantics(
+      label: label,
+      selected: isActive,
+      child: Tooltip(
+        message: label,
+        excludeFromSemantics: true,
+        child: Button(
+          onPressed: () => onTapSlot(slot),
+          style: headerButtonStyle(context, selected: isActive),
+          child: ExcludeSemantics(
+            child: Wrap(
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              runSpacing: 2,
               children: [
                 Text(
-                  dateAt(slot).day.toString().padLeft(2, '0'),
-                  style: BTTypography.subtitle(context).copyWith(color: color),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  '周${weekday[weekdayIndexAt(slot)]}',
-                  style: BTTypography.body(context).copyWith(color: color),
-                ),
-                if (slot == 0) ...[
-                  const SizedBox(width: 4),
-                  Text(
-                    '·今天',
-                    style: BTTypography.caption(
-                      context,
-                    ).copyWith(color: accent, fontWeight: FontWeight.w600),
+                  date.day.toString().padLeft(2, '0'),
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
                   ),
-                ],
+                ),
+                Text(
+                  slot == 0 ? '今天' : weekdayLabel,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: isActive ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
               ],
             ),
           ),
@@ -1067,67 +1153,101 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
 
   /// 构建数据更新按钮
   Widget buildDataUpdate(BuildContext context) {
-    return Tooltip(
-      message: '更新 BangumiData：$version',
-      child: IconButton(
-        onPressed: refreshBgmData,
-        icon: const Icon(
-          FluentIcons.database_source,
-          semanticLabel: '更新 BangumiData',
-        ),
-      ),
+    return buildHeaderAction(
+      context,
+      icon: FluentIcons.database_source,
+      label: '更新 BangumiData',
+      tooltip: '更新 BangumiData：$version',
+      onPressed: refreshBgmData,
     );
   }
 
   /// 构建搜索按钮
   Widget buildSearch(BuildContext context) {
-    return Tooltip(
-      message: '搜索',
-      child: IconButton(
-        icon: const Icon(FluentIcons.search, semanticLabel: '搜索'),
-        onPressed: () {
-          SubjectSearchPage.open(ref);
-        },
-      ),
+    return buildHeaderAction(
+      context,
+      icon: FluentIcons.search,
+      label: '搜索',
+      onPressed: () => SubjectSearchPage.open(ref),
     );
   }
 
   /// 构建刷新按钮
   Widget buildRefresh(BuildContext context) {
-    return Tooltip(
-      message: '刷新数据',
-      child: IconButton(
-        onPressed: () => getData(retryFailedSubjects: true),
-        icon: const Icon(FluentIcons.refresh, semanticLabel: '刷新数据'),
-      ),
+    return buildHeaderAction(
+      context,
+      icon: FluentIcons.refresh,
+      label: '刷新数据',
+      tooltip: isRequesting ? '正在刷新数据' : '刷新数据',
+      busy: isRequesting,
+      onPressed: isRequesting ? null : () => getData(retryFailedSubjects: true),
     );
   }
 
   /// 构建收藏按钮
   Widget buildCollectSwitch(BuildContext context) {
-    return Tooltip(
-      message: '只显示收藏与 BMF 订阅',
-      child: ToggleButton(
-        checked: isShowCollection,
-        onChanged: (v) {
-          if (isShowCollection == v) return;
-          unawaited(toggleShowCollection(v));
-        },
-        child: const Icon(FluentIcons.favorite_star),
-      ),
+    return buildHeaderAction(
+      context,
+      icon: isShowCollection
+          ? FluentIcons.favorite_star_fill
+          : FluentIcons.favorite_star,
+      label: '只显示收藏与 BMF 订阅',
+      tooltip: isShowCollection ? '显示全部放送' : '只显示收藏与 BMF 订阅',
+      checked: isShowCollection,
+      onPressed: () => unawaited(toggleShowCollection(!isShowCollection)),
     );
   }
 
   /// 构建修仙模式开关。
   Widget buildNightModeSwitch(BuildContext context) {
-    return Tooltip(
-      message: '修仙模式：凌晨 6 点换日，凌晨放送归入前一日',
-      child: ToggleButton(
-        checked: isNightMode,
-        onChanged: isRequesting || _isChangingNightMode
-            ? null
-            : (value) => unawaited(toggleNightMode(value)),
-        child: const Icon(FluentIcons.clear_night),
+    var busy = _isChangingNightMode;
+    var tooltip = busy
+        ? '正在切换修仙模式'
+        : isRequesting
+        ? '刷新完成后可切换修仙模式'
+        : '修仙模式：凌晨 6 点换日，凌晨放送归入前一日';
+    return buildHeaderAction(
+      context,
+      icon: FluentIcons.clear_night,
+      label: '修仙模式',
+      tooltip: tooltip,
+      checked: isNightMode,
+      busy: busy,
+      onPressed: isRequesting || busy
+          ? null
+          : () => unawaited(toggleNightMode(!isNightMode)),
+    );
+  }
+
+  /// 统一工具按钮尺寸、提示与辅助功能，忙碌时只替换图标。
+  Widget buildHeaderAction(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    required VoidCallback? onPressed,
+    String? tooltip,
+    bool? checked,
+    bool busy = false,
+  }) {
+    return Semantics(
+      label: label,
+      toggled: checked,
+      tooltip: tooltip,
+      child: Tooltip(
+        message: tooltip ?? label,
+        excludeFromSemantics: true,
+        child: IconButton(
+          onPressed: onPressed,
+          style: headerButtonStyle(context, selected: checked ?? false),
+          icon: ExcludeSemantics(
+            child: busy
+                ? const SizedBox.square(
+                    dimension: 16,
+                    child: ProgressRing(strokeWidth: 2),
+                  )
+                : Icon(icon),
+          ),
+        ),
       ),
     );
   }

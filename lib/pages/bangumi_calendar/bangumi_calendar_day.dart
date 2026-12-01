@@ -140,7 +140,6 @@ class BangumiCalendarDay {
   Widget buildTodayBadge(BuildContext context) {
     var accent = FluentTheme.of(context).accentColor;
     return Container(
-      margin: const EdgeInsets.only(bottom: 4),
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
       decoration: BoxDecoration(
         color: accent.withValues(alpha: 0.15),
@@ -162,31 +161,30 @@ class BangumiCalendarDay {
     var accent = FluentTheme.of(context).accentColor;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 16,
+        runSpacing: 8,
         children: [
-          Text(
-            '${date.day}',
-            style: BTTypography.titleLarge(
-              context,
-            ).copyWith(color: isToday ? accent : BTColors.textPrimary(context)),
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              Text(
+                monthDay,
+                style: BTTypography.titleLarge(context).copyWith(
+                  color: isToday ? accent : BTColors.textPrimary(context),
+                ),
+              ),
+              Text(weekday, style: BTTypography.subtitle(context)),
+              if (isToday) buildTodayBadge(context),
+            ],
           ),
-          const SizedBox(width: 8),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 2),
-            child: Text(weekday, style: BTTypography.subtitle(context)),
-          ),
-          if (isToday) ...[const SizedBox(width: 8), buildTodayBadge(context)],
-          const Spacer(),
           // 还在准备时条目是置空的，数量不做数，先不显示
           if (!loading)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 3),
-              child: Text(
-                '$monthDay · ${data.length} 部',
-                style: BTTypography.caption(context),
-              ),
-            ),
+            Text('${data.length} 部', style: BTTypography.caption(context)),
         ],
       ),
     );
