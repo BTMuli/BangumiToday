@@ -42,7 +42,7 @@ Update: 2026-11-01
 	<img src="https://get.microsoft.com/images/zh-cn%20dark.svg" width="200" alt="icon"/>
 </a>
 
-Windows x64 安装包与免安装 ZIP 也可从 [GitHub Releases](https://github.com/BTMuli/BangumiToday/releases/latest) 获取。仓库保留 macOS runner，但尚无 macOS 打包发布流程，功能范围见[贡献指南](./docs/贡献指南.md)。
+Windows x64 安装包与免安装 ZIP 也可从 [GitHub Releases](https://github.com/BTMuli/BangumiToday/releases/latest) 获取。macOS arm64 提供本地构建与 bundle 校验脚本，最低系统目标为 macOS 13.0；正式签名、公证、DMG 与发布工作流仍待完成，功能及验收范围见[贡献指南](./docs/贡献指南.md#macos-本地构建与校验)。
 
 ## 开始使用
 
@@ -87,7 +87,7 @@ BMF 工作台为番剧关联多个 RSS 订阅与本地目录，封面卡片集�
 
 ![BMF 工作台：集中管理番剧、RSS 与本地目录](./screenshots/workspace.webp)
 
-应用聚合 Mikan、Comicat 与 AniBT 的最新资源，可从列表下载种子文件或直接添加到内置下载引擎（Windows）。Mikan 默认使用 `mikanani.kas.pub`，也可切换官方站或自定义镜像。
+应用聚合 Mikan、Comicat 与 AniBT 的最新资源，可从列表下载种子文件或直接添加到内置下载引擎（Windows/macOS）。Mikan 默认使用 `mikanani.kas.pub`，也可切换官方站或自定义镜像。
 
 <table>
   <tr>
@@ -144,7 +144,7 @@ AnimeJaNai AI 超分提供“AI 流畅”（V3.1 Performance）和“AI 高质�
 | 组件 | 用途 |
 | --- | --- |
 | [Anime4K](https://github.com/bloc97/Anime4K) | GLSL 超分着色器 |
-| [bt_download](https://github.com/BTMuli/bt_download) | 随 Windows 包提供的 BitTorrent / HTTP 下载引擎 |
+| [bt_download](https://github.com/BTMuli/bt_download) | 随 Windows/macOS 包提供的 BitTorrent / HTTP 下载引擎 |
 | [Drift](https://drift.simonbinder.eu/) | SQLite 数据访问与迁移 |
 | [FlChart](https://app.flchart.dev/) | 评分图表与下载传输曲线 |
 | [Fluent UI](https://bdlukaa.github.io/fluent_ui/) | Fluent 风格桌面界面 |
@@ -155,7 +155,7 @@ AnimeJaNai AI 超分提供“AI 流畅”（V3.1 Performance）和“AI 高质�
 
 ## 开发与反馈
 
-- 开发环境、源码运行、功能测试与 Windows 打包：[贡献指南](./docs/贡献指南.md) / [Contributing](./CONTRIBUTING.md)。
+- 开发环境、源码运行、功能测试与 Windows/macOS 构建：[贡献指南](./docs/贡献指南.md) / [Contributing](./CONTRIBUTING.md)。
 - 播放器原生接入与推理资源：[Windows playback](./windows/playback/README.md) / [推理资源准备](./windows/playback/inference/README.md)。
 - 错误反馈与功能建议：[Issue 模板](https://github.com/BTMuli/BangumiToday/issues/new/choose)；报告时提供应用版本、系统、安装方式和复现步骤。
 - 安全漏洞请按[安全策略](./docs/安全策略.md)私下报告；参与交流请遵守[行为准则](./docs/行为准则.md)。

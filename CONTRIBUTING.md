@@ -28,8 +28,10 @@ The development and release SDK baseline is **Flutter `3.50.1` stable**, matchin
 `>=3.9.0 <4.0.0`; use Dart `3.14.0`, bundled with Flutter `3.50.1`.
 Older Flutter versions below the declared minimum are unsupported.
 
-Windows x64 is the current packaged release target. The repository also contains
-a macOS runner, but no macOS release workflow. Linux, mobile and web are not
+Windows x64 is the current packaged release target. macOS arm64 has local build
+and bundle verification scripts, with macOS 13.0 as the deployment target;
+older-system and independent-machine validation remain pending. There is no
+macOS release workflow yet. Linux, mobile and web are not
 current project targets. Windows builds require Visual Studio's **Desktop
 development with C++** workload, Windows SDK, CMake and vcpkg. The native build
 uses `VCPKG_ROOT`, `VCPKG_INSTALLATION_ROOT` or Visual Studio's bundled vcpkg.
@@ -90,15 +92,87 @@ the `bt_download` submodule's Release runtime and bundles it with the runner,
 including Debug/Profile builds. A first build can therefore take considerable
 time. Set `VCPKG_ROOT` if automatic discovery fails.
 
-For macOS development, use a macOS host with the Flutter desktop toolchain:
+For macOS development, use Apple Silicon with Xcode, the Flutter desktop
+toolchain, CMake, Ninja, pkg-config, Python 3 and a complete vcpkg checkout.
+Prepare the bundled engine before running:
 
 ```shell
+export VCPKG_ROOT="/path/to/vcpkg"
+./scripts/build_macos_engine.sh
 flutter run -d macos --dart-define-from-file=.dart-define.json
 ```
 
-The bundled download engine, network-proxy settings and native
-Anime4K/AnimeJaNai playback enhancements are Windows-specific. A macOS source
-checkout does not imply feature parity or a verified packaged release.
+Xcode embeds the complete Release runtime from
+`repos/bt_download/out/install/macos-arm64-release`, including for Debug/Profile.
+Set `BT_DOWNLOAD_RUNTIME_DIR` to reuse a different complete install directory.
+Rebuild the engine after changing its sources. The engine preparation defaults
+to four parallel jobs and never enables or runs the opt-in engine tests.
+
+macOS supports the bundled engine, manual proxies and static HTTP/HTTPS system
+proxies with change monitoring. PAC, auto-discovery and SOCKS remain unsupported.
+Native Anime4K/AnimeJaNai playback enhancements remain Windows-specific.
+macOS 26 uses native Liquid Glass for navigation and calendar controls, with
+system materials on earlier versions and solid surfaces for accessibility
+display settings. Closing the window keeps background tasks running by default;
+Dock or window/menu-bar actions reopen it. Cmd+, opens Settings, Cmd+W closes
+the window and Cmd+Q performs full cleanup before quitting. Disabling background
+operation makes closing the window request a full exit instead.
+
+## macOS local builds and verification
+
+With the toolchain, pinned submodule and `.dart-define.json` prepared, run:
+
+```shell
+export VCPKG_ROOT="/path/to/vcpkg"
+./scripts/build_macos.sh --release
+./scripts/build_macos.sh --debug --runtime-dir "/path with spaces/runtime"
+```
+
+The script checks Flutter `3.50.1 stable` / Dart `3.14.0`, resolves locked
+dependencies, builds or validates the engine, then builds and verifies the app.
+`--runtime-dir` or an existing `BT_DOWNLOAD_RUNTIME_DIR` reuses a complete runtime.
+`--skip-engine` reuses that environment variable or the default install path.
+Debug apps also use the Release engine. See `--help` for all options.
+Outputs are under `build/macos/Build/Products/{Release,Debug}/bangumi_today.app`.
+Release optimization alone does not make the app a verified distribution build.
+
+The build script writes a full bundle manifest outside the app. To verify
+an existing bundle and record or compare its final signed contents:
+
+```shell
+./scripts/verify_macos_bundle.sh \
+  "build/macos/Build/Products/Release/bangumi_today.app" \
+  --write-manifest "build/macos/local-bundle-manifest.json"
+./scripts/verify_macos_bundle.sh \
+  "build/macos/Build/Products/Release/bangumi_today.app" \
+  --manifest "build/macos/local-bundle-manifest.json"
+```
+
+Checks cover bundle structure, arm64 support, deployment targets, Mach-O
+dependencies/rpaths, executable permissions, engine hashes, licenses, SPDX
+metadata and valid local signatures. The full manifest records hashes, modes
+and symlinks; generate it after final signing to detect later changes.
+`--distribution` additionally requires Developer ID, Hardened Runtime and secure
+timestamps. It does not sign, notarize or package a DMG. Formal signing,
+notarization and macOS release CI remain pending.
+
+The build script forwards a fixed runpath setting through Flutter to Xcode,
+avoiding inherited CocoaPods paths to the local Swift toolchain. Existing Debug
+output also contained an absolute SwiftPM `PackageFrameworks` runpath. If Xcode
+still injects such paths, strict verification fails: resolve them before signing
+and rebuild, rather than modifying a signed app and reusing its old signature or
+manifest. This entry point has only received static and argument validation.
+
+Core data uses Application Support and rebuildable caches use Caches, resolved
+through `path_provider`. Both use `development` (Debug/Profile) or `production`
+(Release) beneath the bundle identity. Downloads use Downloads or a chosen
+directory; credentials use Keychain. Bundle files are read-only at runtime.
+
+Manual acceptance still covers login persistence, real downloads and recovery,
+playback and the actual hardware decoder, subtitles/screenshots/fullscreen,
+audio device changes, notification permissions and clicks, window close/quit,
+sleep/wake, external displays and unavailable external volumes. macOS 13.0 and
+an independent arm64 machine without Flutter/Homebrew need separate validation.
 
 ## Where changes belong
 
