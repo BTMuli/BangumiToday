@@ -34,11 +34,14 @@ class NativeUpscaleAdapter {
   final _reads = <String, Future<Object?>>{};
   final _closedResult = Completer<void>();
   NativeCallable<Void Function(Pointer<Void>)>? _wakeup;
+  Completer<void>? _videoRefresh;
   int _nextId = 0;
   bool _closed = false;
 
   Future<void> close() {
     _closed = true;
+    _videoRefresh?.completeError(StateError('播放器在刷新视频帧时关闭'));
+    _videoRefresh = null;
     if (_requests.isEmpty) _destroy();
     return _closedResult.future;
   }
@@ -54,6 +57,11 @@ class NativeUpscaleAdapter {
     for (var id = 0; id <= mpv.mpv_event_id.MPV_EVENT_HOOK; id++) {
       _player.mpv.mpv_request_event(_client, id, 0);
     }
+    _player.mpv.mpv_request_event(
+      _client,
+      mpv.mpv_event_id.MPV_EVENT_PLAYBACK_RESTART,
+      1,
+    );
     // The C callback only posts to Dart; event draining runs on this isolate.
     var wakeup = _wakeup =
         NativeCallable<Void Function(Pointer<Void>)>.listener(
@@ -116,6 +124,12 @@ class NativeUpscaleAdapter {
     for (; count < 128 && _client != nullptr; count++) {
       var event = _player.mpv.mpv_wait_event(_client, 0).ref;
       if (event.event_id == mpv.mpv_event_id.MPV_EVENT_NONE) break;
+      if (event.event_id == mpv.mpv_event_id.MPV_EVENT_PLAYBACK_RESTART) {
+        var refresh = _videoRefresh;
+        _videoRefresh = null;
+        refresh?.complete();
+        continue;
+      }
       var request = _requests[event.reply_userdata];
       if (request == null || event.event_id != request.reply) continue;
       _requests.remove(event.reply_userdata);
@@ -274,6 +288,32 @@ class NativeUpscaleAdapter {
       }
     });
   }
+
+  /// A paused filter change queues an exact refresh seek. A property reply
+  /// only confirms the chain; PLAYBACK_RESTART confirms the displayed frame.
+  /// Keep the old-frame cover until that event instead of revealing a resize
+  /// which can still contain the previous filter's picture.
+  Future<void> setVideoFilters(String value) => _withPlayer(() async {
+    var refreshPausedFrame =
+        await read('pause') == true && await read('idle-active') == false;
+    if (!refreshPausedFrame) {
+      await setString('vf', value);
+      return;
+    }
+    if (_videoRefresh != null) throw StateError('视频滤镜刷新尚未完成');
+    // Discard already queued restart events before arming this mutation.
+    _drain();
+    var refresh = Completer<void>();
+    _videoRefresh = refresh;
+    try {
+      await Future.wait<void>([
+        refresh.future.timeout(const Duration(seconds: 3)),
+        setString('vf', value),
+      ], eagerError: true);
+    } finally {
+      if (identical(_videoRefresh, refresh)) _videoRefresh = null;
+    }
+  });
 
   /// Coalesce reads so a delayed core cannot accumulate repeated polling work.
   Future<Object?> read(String property) {

@@ -32,7 +32,7 @@ class _HeadlessPlayer extends Fake implements NativePlayer {
 }
 
 void main() {
-  var dll = File('build/windows/x64/libmpv-ajan-20261007/libmpv-2.dll');
+  var dll = File('build/windows/x64/libmpv-ajan-20261111/libmpv-2.dll');
   var available = Platform.isWindows && dll.existsSync();
   late _HeadlessPlayer player;
   late NativeUpscaleAdapter adapter;
@@ -74,6 +74,8 @@ void main() {
       expect(await adapter.read('mpv-version'), isA<String>());
       await adapter.setString('pause', 'yes');
       expect(await adapter.read('pause'), isTrue);
+      // Clearing filters after unloading media has no frame/restart to await.
+      await adapter.setVideoFilters('');
       await adapter.command(['set', 'volume', '35']);
       expect(await adapter.read('volume'), 35);
       var values = await Future.wait([
@@ -83,6 +85,55 @@ void main() {
       ]);
       expect(values.every((value) => value.failure == null), isTrue);
       expect(values[1].value, 'yes');
+    },
+    skip: !available,
+    timeout: const Timeout(Duration(seconds: 10)),
+  );
+
+  test(
+    '暂停滤镜切换等待处理后画面呈现，开关后仍保持原播放位置和暂停状态',
+    () async {
+      // A seekable Y4M clip exercises mpv's exact paused-frame refresh without
+      // launching Flutter, a window, or a video/audio output device.
+      var fixtures = Directory('temp/native-frame-refresh-$pid');
+      expect(fixtures.existsSync(), isFalse);
+      fixtures.createSync(recursive: true);
+      addTearDown(() => fixtures.delete(recursive: true));
+      var clip = File('${fixtures.path}/frames.y4m');
+      var sink = clip.openWrite();
+      sink.add('YUV4MPEG2 W64 H64 F24:1 Ip A1:1 C420jpeg\n'.codeUnits);
+      for (var frame = 0; frame < 96; frame++) {
+        sink.add('FRAME\n'.codeUnits);
+        sink.add(List<int>.filled(64 * 64, 32 + frame));
+        sink.add(List<int>.filled(64 * 64 ~/ 2, 128));
+      }
+      await sink.close();
+      await adapter.setString('pause', 'yes');
+      await adapter.command(['loadfile', clip.absolute.path, 'replace']);
+      for (var i = 0; i < 100; i++) {
+        try {
+          if (await adapter.read('seeking') == false &&
+              await adapter.read('width') == 64) {
+            break;
+          }
+        } on NativeUpscaleException {
+          // The load command returns before the first frame becomes available.
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      var position = (await adapter.read('time-pos')) as num;
+      await adapter.setVideoFilters('lavfi=[scale=128:128]');
+      expect(await adapter.read('video-out-params/w'), 128);
+      expect(await adapter.read('video-out-params/h'), 128);
+      expect(await adapter.read('seeking'), isFalse);
+      expect(await adapter.read('pause'), isTrue);
+      expect(await adapter.read('time-pos'), closeTo(position, 0.001));
+
+      await adapter.setVideoFilters('');
+      expect(await adapter.read('video-out-params/w'), 64);
+      expect(await adapter.read('video-out-params/h'), 64);
+      expect(await adapter.read('pause'), isTrue);
+      expect(await adapter.read('time-pos'), closeTo(position, 0.001));
     },
     skip: !available,
     timeout: const Timeout(Duration(seconds: 10)),

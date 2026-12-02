@@ -26,7 +26,9 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
     with SingleTickerProviderStateMixin {
   late final AnimationController _sweep;
   final _previousFrame = ValueNotifier<ui.Image?>(null);
+  final _turningOff = ValueNotifier<bool>(false);
   PlaybackUpscaleMode? _targetMode;
+  PlaybackUpscaleMode? _targetSelection;
   String? _mediaKey;
   Timer? _deadline;
   int _epoch = 0;
@@ -76,13 +78,11 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
       return;
     }
     if (widget.store.upscaler?.warning != null ||
-        (_targetMode == null &&
-            _pauseToken != null &&
-            widget.mode == widget.selectedMode)) {
+        (_targetMode == null && _pauseToken != null && widget.mode != null)) {
       _discard();
       return;
     }
-    if (_targetMode != null && widget.selectedMode != _targetMode) {
+    if (_targetMode != null && widget.selectedMode != _targetSelection) {
       // Let the next preset take over the original playback intent. Releasing
       // here would briefly play before the replacement has finished applying.
       var waiting = widget.mode != widget.selectedMode;
@@ -110,7 +110,6 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
         store.loading ||
         store.isOpening ||
         store.current?.key != _mediaKey ||
-        store.upscaleMode != mode ||
         player == null ||
         textureId == null ||
         rect == null ||
@@ -148,6 +147,8 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
     _pauseToken = pauseToken;
     var epoch = _epoch;
     _targetMode = mode;
+    // Automatic deactivation targets off while retaining the selected preset.
+    _targetSelection = store.upscaleMode;
     try {
       await pauseOwner.ready(pauseToken).timeout(const Duration(seconds: 1));
       if (!mounted || epoch != _epoch || !_enabled || store.isClosed) {
@@ -171,7 +172,9 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
         return true;
       }
       _sweep.value = 0;
+      _turningOff.value = mode == PlaybackUpscaleMode.off;
       _previousFrame.value = image;
+      BTLogTool.info('超分过渡：旧画面已保留，目标=${mode.name}');
       // A failed or interrupted native apply must never leave a frozen cover.
       _deadline = Timer(const Duration(seconds: 5), _discard);
       // Paint the full old frame before allowing the native chain to change.
@@ -226,6 +229,7 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
       return;
     }
     _deadline?.cancel();
+    BTLogTool.info('超分过渡：目标画面就绪，开始扫线，目标=${_targetMode?.name}');
     unawaited(_sweep.forward(from: 0));
   }
 
@@ -238,6 +242,7 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
   void _discard({bool resume = true, bool keepPause = false}) {
     _epoch++;
     _targetMode = null;
+    _targetSelection = null;
     _revealingEpoch = null;
     _deadline?.cancel();
     _deadline = null;
@@ -274,6 +279,7 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
     widget.overlay.upscaleCancellers.remove(_cancel);
     _discard();
     _previousFrame.dispose();
+    _turningOff.dispose();
     _sweep.dispose();
     super.dispose();
   }
@@ -298,6 +304,7 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
                 painter: _PlaybackUpscaleSweepPainter(
                   progress: _sweep,
                   previousFrame: _previousFrame,
+                  turningOff: _turningOff,
                   color: FluentTheme.of(context).accentColor,
                 ),
               ),
@@ -313,11 +320,13 @@ class _PlaybackUpscaleSweepPainter extends CustomPainter {
   _PlaybackUpscaleSweepPainter({
     required this.progress,
     required this.previousFrame,
+    required this.turningOff,
     required this.color,
-  }) : super(repaint: Listenable.merge([progress, previousFrame]));
+  }) : super(repaint: Listenable.merge([progress, previousFrame, turningOff]));
 
   final Animation<double> progress;
   final ValueNotifier<ui.Image?> previousFrame;
+  final ValueNotifier<bool> turningOff;
   final Color color;
 
   @override
@@ -325,6 +334,8 @@ class _PlaybackUpscaleSweepPainter extends CustomPainter {
     var value = progress.value;
     var image = previousFrame.value;
     if (image == null || value >= 1 || size.isEmpty) return;
+    var trailColor = turningOff.value ? const Color(0xFFFF5252) : color;
+    var lineColor = turningOff.value ? const Color(0xFFFF5252) : Colors.white;
     var x = size.width * Curves.slowMiddle.transform(value);
     var bounds = Offset.zero & size;
     // The old-frame clip and the line share x, so replacement follows the
@@ -349,14 +360,14 @@ class _PlaybackUpscaleSweepPainter extends CustomPainter {
       Paint()
         ..shader = LinearGradient(
           colors: [
-            color.withValues(alpha: 0),
-            color.withValues(alpha: 0.18 * opacity),
+            trailColor.withValues(alpha: 0),
+            trailColor.withValues(alpha: 0.18 * opacity),
           ],
         ).createShader(trail),
     );
     var start = Offset(x, 0);
     var end = Offset(x, size.height);
-    // The dark edge keeps the fine white line visible on bright video frames.
+    // The dark edge keeps the fine line visible on bright video frames.
     canvas.drawLine(
       start,
       end,
@@ -368,7 +379,7 @@ class _PlaybackUpscaleSweepPainter extends CustomPainter {
       start,
       end,
       Paint()
-        ..color = Colors.white.withValues(alpha: 0.9 * opacity)
+        ..color = lineColor.withValues(alpha: 0.9 * opacity)
         ..strokeWidth = 1.5,
     );
     canvas.restore();
@@ -378,5 +389,6 @@ class _PlaybackUpscaleSweepPainter extends CustomPainter {
   bool shouldRepaint(covariant _PlaybackUpscaleSweepPainter oldDelegate) =>
       oldDelegate.progress != progress ||
       oldDelegate.previousFrame != previousFrame ||
+      oldDelegate.turningOff != turningOff ||
       oldDelegate.color != color;
 }

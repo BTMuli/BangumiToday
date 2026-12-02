@@ -181,22 +181,8 @@ class _PlaybackVideoControlsState
 
   PlaybackUpscaleMode? get _upscaleTransitionMode {
     var store = widget.store;
-    var upscaler = store.upscaler;
-    var mode = store.upscaleMode;
-    if (store.loading || store.isOpening || upscaler == null) return null;
-    if (mode == PlaybackUpscaleMode.off) {
-      return upscaler.configuredMode == null && !upscaler.plan.enabled
-          ? mode
-          : null;
-    }
-    if (upscaler.configuredMode != mode ||
-        upscaler.plan.mode != mode ||
-        !upscaler.plan.enabled ||
-        upscaler.actualOutput != upscaler.plan.output ||
-        (mode.isJanai && upscaler.janaiStatus?.active != true)) {
-      return null;
-    }
-    return mode;
+    if (store.loading || store.isOpening) return null;
+    return store.upscaler?.readyMode;
   }
 
   @override

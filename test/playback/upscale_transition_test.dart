@@ -11,6 +11,68 @@ import 'package:bangumi_today/models/playback/playback_janai_status.dart';
 import 'package:bangumi_today/models/playback/playback_upscale.dart';
 
 void main() {
+  test('暂停全屏启用 AI 等待新滤镜帧和纹理，但不等待诊断计数', () async {
+    var backend = _Backend()..publishOutput = false;
+    var filterFrame = Completer<void>();
+    backend.filterFrame = filterFrame;
+    _releaseOnTearDown(filterFrame);
+    var targets = <PlaybackUpscaleMode>[];
+    var upscaler = _createUpscaler(
+      backend,
+      viewport: (width: 1280, height: 720, dpr: 1),
+      onBeforeModeChange: (mode) async => targets.add(mode),
+    );
+    upscaler.preferences(PlaybackUpscaleMode.janaiQuality);
+    await _until(() => upscaler.plan.reason == '当前无需放大');
+    upscaler.texture((width: 1280, height: 720));
+    expect(upscaler.readyMode, PlaybackUpscaleMode.off);
+
+    upscaler.playbackState(playing: false, buffering: false);
+    upscaler.beginViewportTransition();
+    upscaler.viewport((width: 3840, height: 2160, dpr: 1));
+    upscaler.endViewportTransition();
+    await _until(() => targets.isNotEmpty);
+    expect(targets, [PlaybackUpscaleMode.janaiQuality]);
+    upscaler.texture((width: 3840, height: 2160));
+    expect(upscaler.readyMode, isNull);
+    expect(upscaler.configuredMode, isNull);
+
+    filterFrame.complete();
+    await _until(
+      () => upscaler.configuredMode == PlaybackUpscaleMode.janaiQuality,
+    );
+    upscaler.texture((width: 1280, height: 720));
+    expect(upscaler.readyMode, isNull);
+
+    upscaler.texture((width: 3840, height: 2160));
+    expect(upscaler.janaiStatus, isNull);
+    expect(upscaler.readyMode, PlaybackUpscaleMode.janaiQuality);
+
+    upscaler.janaiStatus = const PlaybackJanaiStatus(
+      phase: 'active',
+      backend: 'tensorrt',
+      reason: '',
+      backendReason: '',
+      frames: 0,
+      gpuMilliseconds: 0,
+    );
+    expect(upscaler.janaiStatus!.active, isFalse);
+    expect(upscaler.readyMode, PlaybackUpscaleMode.janaiQuality);
+
+    upscaler.beginViewportTransition();
+    upscaler.viewport((width: 1280, height: 720, dpr: 1));
+    upscaler.endViewportTransition();
+    await _until(() => !upscaler.plan.enabled && !upscaler.applying);
+    expect(upscaler.readyMode, isNull);
+    upscaler.texture((width: 1280, height: 720));
+    await _until(() => upscaler.readyMode == PlaybackUpscaleMode.off);
+    expect(upscaler.selectedMode, PlaybackUpscaleMode.janaiQuality);
+    expect(targets, [
+      PlaybackUpscaleMode.janaiQuality,
+      PlaybackUpscaleMode.off,
+    ]);
+  });
+
   test('画面捕获完成前不改变滤镜、渲染配置或输出尺寸', () async {
     var backend = _Backend();
     var captured = Completer<void>();
@@ -89,6 +151,11 @@ void main() {
     upscaler.viewport((width: 2560, height: 1440, dpr: 1));
     await _until(() => upscaler.actualOutput == (width: 2560, height: 1440));
 
+    upscaler.beginViewportTransition();
+    upscaler.viewport((width: 3840, height: 2160, dpr: 1));
+    upscaler.endViewportTransition();
+    await _until(() => upscaler.plan.output == (width: 3840, height: 2160));
+
     expect(targets, [PlaybackUpscaleMode.standard]);
     expect(backend.shaderWrites, [
       ['standard.glsl'],
@@ -96,7 +163,145 @@ void main() {
     expect(backend.resizes, [
       (width: 1920, height: 1080),
       (width: 2560, height: 1440),
+      (width: 3840, height: 2160),
     ]);
+  });
+
+  test('暂停时从无需超分的窗口切到 4K 全屏先捕获再启用超分', () async {
+    var backend = _Backend();
+    var captured = Completer<void>();
+    var release = Completer<void>();
+    var upscaler = _createUpscaler(
+      backend,
+      viewport: (width: 1280, height: 720, dpr: 1),
+      onBeforeModeChange: (mode) async {
+        backend.events.add('capture:${mode.name}');
+        captured.complete();
+        await release.future;
+      },
+    );
+    _releaseOnTearDown(release);
+    upscaler.preferences(PlaybackUpscaleMode.standard);
+    await _until(() => upscaler.plan.reason == '当前无需放大');
+    expect(backend.events, isEmpty);
+
+    upscaler.playbackState(playing: false, buffering: false);
+    upscaler.beginViewportTransition();
+    upscaler.viewport((width: 2560, height: 1440, dpr: 1));
+    upscaler.viewport((width: 3840, height: 2160, dpr: 1));
+    expect(backend.events, isEmpty);
+    upscaler.endViewportTransition();
+    await captured.future;
+
+    expect(backend.events, ['capture:standard']);
+    expect(upscaler.applying, isTrue);
+    expect(upscaler.actualOutput, isNull);
+    expect(backend.resizes, isEmpty);
+    expect(backend.shaderWrites, isEmpty);
+
+    release.complete();
+    await _until(() => upscaler.plan.output == (width: 3840, height: 2160));
+
+    expect(upscaler.applying, isFalse);
+    expect(backend.shaderWrites, [
+      ['standard.glsl'],
+    ]);
+    expect(backend.resizes, [(width: 3840, height: 2160)]);
+  });
+
+  test('窗口缩小自动停用超分先捕获且保留偏好，重新放大再次触发', () async {
+    var backend = _Backend();
+    var captured = Completer<void>();
+    var release = Completer<void>();
+    var targets = <PlaybackUpscaleMode>[];
+    var upscaler = _createUpscaler(
+      backend,
+      onBeforeModeChange: (mode) async {
+        targets.add(mode);
+        if (mode == PlaybackUpscaleMode.off) {
+          captured.complete();
+          await release.future;
+        }
+      },
+    );
+    _releaseOnTearDown(release);
+    upscaler.preferences(PlaybackUpscaleMode.standard);
+    await _until(() => upscaler.configuredMode == PlaybackUpscaleMode.standard);
+
+    upscaler.viewport((width: 1280, height: 720, dpr: 1));
+    await captured.future;
+    expect(upscaler.applying, isTrue);
+    expect(upscaler.configuredMode, PlaybackUpscaleMode.standard);
+    expect(backend.resizes, [(width: 1920, height: 1080)]);
+    expect(targets, [PlaybackUpscaleMode.standard, PlaybackUpscaleMode.off]);
+
+    release.complete();
+    await _until(() => !upscaler.plan.enabled && !upscaler.applying);
+    expect(upscaler.configuredMode, isNull);
+    expect(upscaler.selectedMode, PlaybackUpscaleMode.standard);
+
+    upscaler.viewport((width: 1920, height: 1080, dpr: 1));
+    await _until(() => upscaler.configuredMode == PlaybackUpscaleMode.standard);
+    expect(targets, [
+      PlaybackUpscaleMode.standard,
+      PlaybackUpscaleMode.off,
+      PlaybackUpscaleMode.standard,
+    ]);
+  });
+
+  test('窗口无需超分时切换偏好不捕获，放大后按最新档位启用', () async {
+    var backend = _Backend();
+    var targets = <PlaybackUpscaleMode>[];
+    var upscaler = _createUpscaler(
+      backend,
+      viewport: (width: 1280, height: 720, dpr: 1),
+      onBeforeModeChange: (mode) async => targets.add(mode),
+    );
+    upscaler.preferences(PlaybackUpscaleMode.standard);
+    await _until(() => upscaler.plan.reason == '当前无需放大');
+    upscaler.preferences(PlaybackUpscaleMode.high);
+    upscaler.preferences(PlaybackUpscaleMode.off);
+    upscaler.preferences(PlaybackUpscaleMode.high);
+    await _until(() => !upscaler.applying);
+    expect(targets, isEmpty);
+    expect(backend.shaderWrites, isEmpty);
+
+    upscaler.viewport((width: 1920, height: 1080, dpr: 1));
+    await _until(() => upscaler.configuredMode == PlaybackUpscaleMode.high);
+    expect(targets, [PlaybackUpscaleMode.high]);
+  });
+
+  test('实际采用的超分档位切换时重新捕获', () async {
+    var backend = _Backend();
+    var targets = <PlaybackUpscaleMode>[];
+    var upscaler = _createUpscaler(
+      backend,
+      onBeforeModeChange: (mode) async => targets.add(mode),
+    );
+    upscaler.preferences(PlaybackUpscaleMode.standard);
+    await _until(() => upscaler.configuredMode == PlaybackUpscaleMode.standard);
+    upscaler.preferences(PlaybackUpscaleMode.high);
+    await _until(() => upscaler.configuredMode == PlaybackUpscaleMode.high);
+    expect(targets, [PlaybackUpscaleMode.standard, PlaybackUpscaleMode.high]);
+  });
+
+  test('全屏切换没有改变输出尺寸时不重复捕获画面', () async {
+    var backend = _Backend();
+    var targets = <PlaybackUpscaleMode>[];
+    var upscaler = _createUpscaler(
+      backend,
+      onBeforeModeChange: (mode) async => targets.add(mode),
+    );
+    upscaler.preferences(PlaybackUpscaleMode.standard);
+    await _until(() => upscaler.configuredMode == PlaybackUpscaleMode.standard);
+
+    upscaler.beginViewportTransition();
+    upscaler.viewport((width: 1920, height: 1080, dpr: 1));
+    upscaler.endViewportTransition();
+    await _until(() => !upscaler.applying);
+
+    expect(targets, [PlaybackUpscaleMode.standard]);
+    expect(backend.resizes, [(width: 1920, height: 1080)]);
   });
 
   test('画面捕获失败仅记录诊断且不阻止超分配置', () async {
@@ -166,6 +371,7 @@ void main() {
 PlaybackUpscaler _createUpscaler(
   _Backend backend, {
   required Future<void> Function(PlaybackUpscaleMode) onBeforeModeChange,
+  PlaybackViewport viewport = (width: 1920, height: 1080, dpr: 1),
   void Function(Object)? onError,
   void Function(String)? onDiagnostics,
 }) {
@@ -181,7 +387,7 @@ PlaybackUpscaler _createUpscaler(
   backend.upscaler = upscaler;
   addTearDown(upscaler.close);
   upscaler.log('vo/gpu', 'info', "GL_RENDERER='NVIDIA Test'");
-  upscaler.viewport((width: 1920, height: 1080, dpr: 1));
+  upscaler.viewport(viewport);
   upscaler.mediaReady(
     playbackVideoSource(width: 1280, height: 720, gamma: 'bt.1886'),
   );
@@ -208,6 +414,9 @@ class _Backend extends PlaybackUpscaleBackend {
   final shaderWrites = <List<String>>[];
   final resizes = <PlaybackPixels?>[];
   List<String> _shaders = [];
+  int? _janaiSlot;
+  bool publishOutput = true;
+  Completer<void>? filterFrame;
 
   @override
   Future<void> command(List<String> arguments) async {
@@ -232,7 +441,7 @@ class _Backend extends PlaybackUpscaleBackend {
   Future<void> resize(PlaybackPixels? size) async {
     events.add('resize:$size');
     resizes.add(size);
-    upscaler.texture(size);
+    if (publishOutput) upscaler.texture(size);
   }
 
   @override
@@ -243,7 +452,10 @@ class _Backend extends PlaybackUpscaleBackend {
   ) async {}
 
   @override
-  Future<void> janai(int? slot, {PlaybackJanaiFrameRate? frameRate}) async {}
+  Future<void> janai(int? slot, {PlaybackJanaiFrameRate? frameRate}) async {
+    _janaiSlot = slot;
+    await filterFrame?.future;
+  }
 
   @override
   Future<void> janaiFrameRate(PlaybackJanaiFrameRate? value) async {}
@@ -252,7 +464,15 @@ class _Backend extends PlaybackUpscaleBackend {
   Future<PlaybackJanaiStatus?> janaiStatus() async => null;
 
   @override
-  Future<List<Map<Object?, Object?>>> filterList() async => [];
+  Future<List<Map<Object?, Object?>>> filterList() async => [
+    if (_janaiSlot != null)
+      {
+        'name': janaiFilterName,
+        'label': PlaybackUpscaleBackend.janaiFilterLabel,
+        'enabled': true,
+        'params': {'slot': _janaiSlot.toString(), 'conf': 'test.conf'},
+      },
+  ];
 
   @override
   Future<void> close() async {}

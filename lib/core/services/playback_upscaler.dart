@@ -82,6 +82,9 @@ class PlaybackUpscaler {
   final Future<List<String>> Function(PlaybackUpscaleMode) loadShaders;
   final void Function() onChanged;
   final void Function(Object) onError;
+
+  /// Captures before the effective upscale mode changes, including automatic
+  /// activation/deactivation as the viewport crosses the scaling threshold.
   final Future<void> Function(PlaybackUpscaleMode)? onBeforeModeChange;
   final void Function(String)? onDiagnostics;
   final Duration debounce;
@@ -109,6 +112,30 @@ class PlaybackUpscaler {
   int _engineEpoch = 0;
   PlaybackUpscaleMode? _loadedMode;
   PlaybackUpscaleMode? get configuredMode => _loadedMode;
+
+  /// The old preset can remain loaded while its replacement output is pending.
+  bool get applying => _applying != null && _applying != _applied;
+
+  /// Mode confirmed by the refreshed filter frame and published output texture.
+  /// AI status counters are throttled diagnostics, not presentation fences.
+  PlaybackUpscaleMode? get readyMode {
+    if (_closed || !_mediaReady || applying) return null;
+    if (!plan.enabled) {
+      var source = _source;
+      return _loadedMode == null &&
+              source != null &&
+              actualOutput == (width: source.width, height: source.height)
+          ? PlaybackUpscaleMode.off
+          : null;
+    }
+    if (plan.mode != mode ||
+        _loadedMode != plan.mode ||
+        actualOutput != plan.output) {
+      return null;
+    }
+    return plan.mode;
+  }
+
   bool _restorationFailed = false;
   bool _unsupported = false;
 

@@ -184,7 +184,7 @@ class NativePlaybackUpscaleBackend extends PlaybackUpscaleBackend {
       adapter.setStringList('glsl-shaders', paths);
 
   /// Only change the filter chain. The decoder stays on the shared GPU path;
-  /// mpv refreshes a paused frame when vf changes, without an extra seek here.
+  /// Wait for mpv's own paused-frame refresh before revealing the new picture.
   @override
   Future<void> janai(int? slot, {PlaybackJanaiFrameRate? frameRate}) async {
     var preserveFailure = false;
@@ -212,8 +212,7 @@ class NativePlaybackUpscaleBackend extends PlaybackUpscaleBackend {
               'animejanai=slot=$slot:conf=${await _janaiConfiguration()}';
     // Install selection and inference atomically: no accelerated frame may
     // reach a fresh AI filter before its workload limit is in place.
-    await adapter.setString(
-      'vf',
+    await adapter.setVideoFilters(
       filter == null ? '' : _janaiChain(filter, frameRate),
     );
     _janaiFilter = filter;
@@ -257,7 +256,7 @@ class NativePlaybackUpscaleBackend extends PlaybackUpscaleBackend {
   Future<void> janaiFrameRate(PlaybackJanaiFrameRate? value) async {
     var filter = _janaiFilter;
     if (filter == null || value == _frameRate) return;
-    await adapter.setString('vf', _janaiChain(filter, value));
+    await adapter.setVideoFilters(_janaiChain(filter, value));
     _frameRate = value;
   }
 

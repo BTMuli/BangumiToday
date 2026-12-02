@@ -64,7 +64,7 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
   @override
   Future<void> janai(int? slot, {PlaybackJanaiFrameRate? frameRate}) async {
     if (slot == null) {
-      await adapter.setString('vf', '');
+      await adapter.setVideoFilters('');
       _filter = null;
       _sampling = null;
       await _deleteConfiguration();
@@ -115,7 +115,7 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
         '$janaiFilterName=slot=$slot:conf=${_quote(configuration.path)}'
         ':fps=${sampling.fps}:rate=${sampling.rate}';
     try {
-      await adapter.setString('vf', filter);
+      await adapter.setVideoFilters(filter);
     } catch (_) {
       if (await configuration.exists()) await configuration.delete();
       if (await snapshot.exists()) await snapshot.delete();
