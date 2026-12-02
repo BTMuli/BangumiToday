@@ -851,9 +851,6 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
     var label = ref.watch(playbackLabelProvider(item));
     var number = label.episodeNumber;
     var accent = FluentTheme.of(context).accentColor;
-    // 标记图标 14px、内边距各 2px；与 IconButton 的密度计算一致。
-    var density = FluentTheme.of(context).visualDensity.vertical;
-    var numberTop = 17 + 2 * (2 + density).clamp(0.0, double.infinity);
     return Tooltip(
       message: [
         if (label.episode != null) label.episode!,
@@ -884,13 +881,12 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
             ),
             child: Stack(
               children: [
-                // 编号与右上角标记按钮各占独立区域，长编号或大字号
-                // 只在文本区域内缩放，不会覆盖按钮或改变网格尺寸。
+                // 编号在卡片内居中，右上角标记叠放，不额外预留高度。
                 Positioned.fill(
-                  top: numberTop,
+                  top: 6,
                   left: 6,
                   right: 6,
-                  bottom: 2,
+                  bottom: 6,
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
                     child: Text(
