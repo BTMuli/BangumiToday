@@ -1,9 +1,6 @@
 // Dart imports:
 import 'dart:ui';
 
-// Flutter imports:
-import 'package:flutter/services.dart';
-
 // Package imports:
 import 'package:fluent_ui/fluent_ui.dart';
 
@@ -11,46 +8,6 @@ import 'package:fluent_ui/fluent_ui.dart';
 import '../core/theme/bt_theme.dart';
 import '../models/app/response.dart';
 import '../widgets/shell/resp_err.dart';
-
-class _KeyboardListenerWrapper extends StatefulWidget {
-  final Widget child;
-  final VoidCallback onSubmit;
-
-  const _KeyboardListenerWrapper({required this.child, required this.onSubmit});
-
-  @override
-  State<_KeyboardListenerWrapper> createState() =>
-      _KeyboardListenerWrapperState();
-}
-
-class _KeyboardListenerWrapperState extends State<_KeyboardListenerWrapper> {
-  @override
-  void initState() {
-    super.initState();
-    HardwareKeyboard.instance.addHandler(_handleKey);
-  }
-
-  @override
-  void dispose() {
-    HardwareKeyboard.instance.removeHandler(_handleKey);
-    super.dispose();
-  }
-
-  bool _handleKey(KeyEvent event) {
-    if (event is KeyDownEvent &&
-        (event.logicalKey == LogicalKeyboardKey.enter ||
-            event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
-      widget.onSubmit();
-      return true;
-    }
-    return false;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return widget.child;
-  }
-}
 
 Future<String?> showInput(
   BuildContext context, {
@@ -68,34 +25,31 @@ Future<String?> showInput(
   return await showDialog(
     barrierDismissible: true,
     context: context,
-    builder: (_) => _KeyboardListenerWrapper(
-      onSubmit: submit,
-      child: _BTContentDialog(
-        title: title,
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text(content, style: BTTypography.body(context)),
-            SizedBox(height: 16),
-            TextBox(
-              controller: controller,
-              autofocus: true,
-              unfocusedColor: BTColors.divider(context),
-              onSubmitted: (_) => submit(),
-            ),
-          ],
-        ),
-        actions: [
-          BtDialogAction(
-            text: '取消',
-            onPressed: () => Navigator.of(context).pop(null),
-            isPrimary: false,
+    builder: (_) => _BTContentDialog(
+      title: title,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(content, style: BTTypography.body(context)),
+          SizedBox(height: 16),
+          TextBox(
+            controller: controller,
+            autofocus: true,
+            unfocusedColor: BTColors.divider(context),
+            onSubmitted: (_) => submit(),
           ),
-          BtDialogAction(text: '提交', onPressed: submit, isPrimary: true),
         ],
       ),
+      actions: [
+        BtDialogAction(
+          text: '取消',
+          onPressed: () => Navigator.of(context).pop(null),
+          isPrimary: false,
+        ),
+        BtDialogAction(text: '提交', onPressed: submit, isPrimary: true),
+      ],
     ),
   );
 }

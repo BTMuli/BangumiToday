@@ -13,7 +13,7 @@ class _OverviewTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return _KeyboardScrollable(
+    return _DetailScrollable(
       builder: (context, controller) => ListView(
         controller: controller,
         padding: EdgeInsets.all(18),

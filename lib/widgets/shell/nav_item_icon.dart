@@ -1,6 +1,3 @@
-// Flutter imports:
-import 'package:flutter/services.dart';
-
 // Package imports:
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:fluent_ui/fluent_ui.dart';
@@ -36,8 +33,6 @@ class NavItemIcon extends StatefulWidget {
 
 class _NavItemIconState extends State<NavItemIcon> {
   final FlyoutController _menuController = FlyoutController();
-  final FocusNode _focusNode = FocusNode();
-  var _focused = false;
   String? _coverUrl;
 
   static const _palette = <Color>[
@@ -71,7 +66,6 @@ class _NavItemIconState extends State<NavItemIcon> {
   @override
   void dispose() {
     _menuController.dispose();
-    _focusNode.dispose();
     super.dispose();
   }
 
@@ -132,20 +126,6 @@ class _NavItemIconState extends State<NavItemIcon> {
     );
   }
 
-  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    var key = event.logicalKey;
-    var isContextMenu =
-        key == LogicalKeyboardKey.contextMenu ||
-        (key == LogicalKeyboardKey.f10 &&
-            HardwareKeyboard.instance.isShiftPressed);
-    if (isContextMenu) {
-      _openMenu();
-      return KeyEventResult.handled;
-    }
-    return KeyEventResult.ignored;
-  }
-
   Widget _buildGlyph(Color color) {
     return Text(
       _firstChar,
@@ -194,28 +174,20 @@ class _NavItemIconState extends State<NavItemIcon> {
       message: _tooltip,
       child: FlyoutTarget(
         controller: _menuController,
-        child: Focus(
-          focusNode: _focusNode,
-          onFocusChange: (value) => setState(() => _focused = value),
-          onKeyEvent: _onKey,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onSecondaryTap: _openMenu,
-            child: Container(
-              width: widget.size,
-              height: widget.size,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: _coverUrl == null
-                    ? color.withValues(alpha: 0.14)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(4),
-                border: _focused
-                    ? Border.all(color: color.withValues(alpha: 0.7))
-                    : null,
-              ),
-              child: _buildFace(color),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onSecondaryTap: _openMenu,
+          child: Container(
+            width: widget.size,
+            height: widget.size,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: _coverUrl == null
+                  ? color.withValues(alpha: 0.14)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(4),
             ),
+            child: _buildFace(color),
           ),
         ),
       ),

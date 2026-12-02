@@ -9,7 +9,7 @@ class _ProgressTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     var isHttp = task.sourceKind == 'http';
-    return _KeyboardScrollable(
+    return _DetailScrollable(
       builder: (context, controller) => ListView(
         controller: controller,
         padding: EdgeInsets.all(18),

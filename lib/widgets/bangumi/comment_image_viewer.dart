@@ -22,6 +22,7 @@ import '../../core/utils/bangumi_comment_parser.dart';
 import '../../core/utils/tool_func.dart';
 import '../../ui/bt_dialog.dart';
 import '../../ui/bt_infobar.dart';
+import '../common/bt_keyboard_policy.dart';
 import 'bt_comment_image.dart';
 
 /// 一条评论（含其回复）里的图片集合。
@@ -329,7 +330,7 @@ class _CommentImageDialogState extends State<_CommentImageDialog> {
                 : Colors.black.withValues(alpha: 0.06),
             borderRadius: BTRadius.mediumBR,
           ),
-          child: CallbackShortcuts(
+          child: BTKeyboardShortcuts(
             bindings: {
               const SingleActivator(LogicalKeyboardKey.arrowLeft): _previous,
               const SingleActivator(LogicalKeyboardKey.arrowRight): _next,

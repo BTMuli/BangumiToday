@@ -218,7 +218,7 @@ class _PlaybackVideoControlsState
             }
             var theme = _controlsTheme(constraints.maxWidth);
             var warningBottom = constraints.maxHeight >= 300 ? 92.0 : 16.0;
-            return CallbackShortcuts(
+            return BTKeyboardShortcuts(
               bindings: {
                 for (var shortcut in _playbackShortcuts)
                   for (var activator in shortcut.activators)

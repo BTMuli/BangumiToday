@@ -34,6 +34,7 @@ import '../../providers/playback_window_providers.dart';
 import '../../providers/subject_playback_providers.dart';
 import '../../request/bangumi/bangumi_api.dart';
 import '../../store/playback_store.dart';
+import '../../widgets/common/bt_keyboard_policy.dart';
 import '../../widgets/playback/playback_drop_target.dart';
 import 'playback_page.dart';
 import 'playback_window_mode.dart';
@@ -770,7 +771,7 @@ class _PlaybackWindowApp extends StatelessWidget {
             builder: (context, message, _) => PlaybackDropTarget(
               enabled: message == null,
               playbackPageKey: _playbackPageKey,
-              child: child!,
+              child: BTKeyboardPolicy(child: child!),
             ),
           ),
           home: ValueListenableBuilder<String?>(

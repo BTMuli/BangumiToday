@@ -38,7 +38,7 @@ extension _PlaybackControlCommands on _PlaybackVideoControlsState {
           context: context,
           barrierDismissible: true,
           dismissWithEsc: false,
-          builder: (dialogContext) => CallbackShortcuts(
+          builder: (dialogContext) => BTKeyboardShortcuts(
             bindings: {
               const SingleActivator(
                 LogicalKeyboardKey.escape,

@@ -1,6 +1,3 @@
-// Flutter imports:
-import 'package:flutter/services.dart';
-
 // Package imports:
 import 'package:fluent_ui/fluent_ui.dart';
 
@@ -312,7 +309,7 @@ class _BTIconButtonState extends State<BTIconButton>
   }
 }
 
-class BTSegmentedControl extends StatefulWidget {
+class BTSegmentedControl extends StatelessWidget {
   final int selectedIndex;
   final List<String> options;
   final ValueChanged<int>? onChanged;
@@ -327,51 +324,11 @@ class BTSegmentedControl extends StatefulWidget {
   });
 
   @override
-  State<BTSegmentedControl> createState() => _BTSegmentedControlState();
-}
-
-class _BTSegmentedControlState extends State<BTSegmentedControl> {
-  late final List<FocusNode> _nodes = List.generate(
-    widget.options.length,
-    (_) => FocusNode(),
-  );
-
-  @override
-  void didUpdateWidget(BTSegmentedControl oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    while (_nodes.length > widget.options.length) {
-      _nodes.removeLast().dispose();
-    }
-    while (_nodes.length < widget.options.length) {
-      _nodes.add(FocusNode());
-    }
-  }
-
-  @override
-  void dispose() {
-    for (var node in _nodes) {
-      node.dispose();
-    }
-    super.dispose();
-  }
-
-  void _select(int index) {
-    if (widget.onChanged == null) return;
-    widget.onChanged?.call(index);
-    _nodes[index].requestFocus();
-  }
-
-  void _move(int from, int delta) {
-    var next = (from + delta + _nodes.length) % _nodes.length;
-    _select(next);
-  }
-
-  @override
   Widget build(BuildContext context) {
     var isDark = FluentTheme.of(context).brightness == Brightness.dark;
 
     return Container(
-      padding: EdgeInsets.all(widget.compact ? 2 : 4),
+      padding: EdgeInsets.all(compact ? 2 : 4),
       decoration: BoxDecoration(
         color: BTColors.surfaceSecondary(context),
         borderRadius: BTRadius.mediumBR,
@@ -384,16 +341,12 @@ class _BTSegmentedControlState extends State<BTSegmentedControl> {
       child: Wrap(
         runSpacing: 2,
         children: [
-          for (var i = 0; i < widget.options.length; i++)
+          for (var i = 0; i < options.length; i++)
             _SegmentedOption(
-              label: widget.options[i],
-              selected: i == widget.selectedIndex,
-              compact: widget.compact,
-              focusNode: _nodes[i],
-              onTap: widget.onChanged == null ? null : () => _select(i),
-              onMove: widget.onChanged == null
-                  ? null
-                  : (delta) => _move(i, delta),
+              label: options[i],
+              selected: i == selectedIndex,
+              compact: compact,
+              onTap: onChanged == null ? null : () => onChanged!(i),
             ),
         ],
       ),
@@ -406,79 +359,57 @@ class _SegmentedOption extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.compact,
-    required this.focusNode,
     required this.onTap,
-    required this.onMove,
   });
 
   final String label;
   final bool selected;
   final bool compact;
-  final FocusNode focusNode;
   final VoidCallback? onTap;
-  final ValueChanged<int>? onMove;
-
-  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent || onMove == null) return KeyEventResult.ignored;
-    var key = event.logicalKey;
-    if (key == LogicalKeyboardKey.arrowLeft) {
-      onMove!(-1);
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.arrowRight) {
-      onMove!(1);
-      return KeyEventResult.handled;
-    }
-    return KeyEventResult.ignored;
-  }
 
   @override
   Widget build(BuildContext context) {
     var theme = FluentTheme.of(context);
     var accentColor = theme.accentColor.defaultBrushFor(theme.brightness);
-    return Focus(
-      canRequestFocus: false,
-      onKeyEvent: _onKey,
-      child: Semantics(
-        selected: selected,
-        inMutuallyExclusiveGroup: true,
-        child: Button(
-          focusNode: focusNode,
-          onPressed: onTap,
-          style: ButtonStyle(
-            padding: WidgetStatePropertyAll(
-              EdgeInsets.symmetric(
-                horizontal: compact ? 12 : 16,
-                vertical: compact ? 4 : 8,
-              ),
-            ),
-            backgroundColor: WidgetStateProperty.resolveWith((states) {
-              if (states.isDisabled) {
-                return selected
-                    ? theme.resources.accentFillColorDisabled
-                    : Colors.transparent;
-              }
-              if (selected) return FilledButton.backgroundColor(theme, states);
-              return states.isHovered || states.isPressed
-                  ? accentColor.withValues(alpha: 0.08)
-                  : Colors.transparent;
-            }),
-            foregroundColor: WidgetStateProperty.resolveWith((states) {
-              if (selected) return FilledButton.foregroundColor(theme, states);
-              return states.isDisabled
-                  ? theme.resources.textFillColorDisabled
-                  : BTColors.textSecondary(context);
-            }),
-            shape: WidgetStatePropertyAll(
-              RoundedRectangleBorder(borderRadius: BTRadius.smallBR),
+    return Semantics(
+      selected: selected,
+      inMutuallyExclusiveGroup: true,
+      child: Button(
+        focusable: false,
+        onPressed: onTap,
+        style: ButtonStyle(
+          padding: WidgetStatePropertyAll(
+            EdgeInsets.symmetric(
+              horizontal: compact ? 12 : 16,
+              vertical: compact ? 4 : 8,
             ),
           ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-            ),
+          backgroundColor: WidgetStateProperty.resolveWith((states) {
+            if (states.isDisabled) {
+              return selected
+                  ? theme.resources.accentFillColorDisabled
+                  : Colors.transparent;
+            }
+            if (selected) return FilledButton.backgroundColor(theme, states);
+            return states.isHovered || states.isPressed
+                ? accentColor.withValues(alpha: 0.08)
+                : Colors.transparent;
+          }),
+          foregroundColor: WidgetStateProperty.resolveWith((states) {
+            if (selected) return FilledButton.foregroundColor(theme, states);
+            return states.isDisabled
+                ? theme.resources.textFillColorDisabled
+                : BTColors.textSecondary(context);
+          }),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(borderRadius: BTRadius.smallBR),
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
           ),
         ),
       ),

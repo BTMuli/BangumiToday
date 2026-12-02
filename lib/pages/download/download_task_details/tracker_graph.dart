@@ -470,13 +470,14 @@ class _TrackerGraphState extends State<_TrackerGraph>
     child: Tooltip(
       message: tooltip,
       child: HoverButton(
+        focusEnabled: false,
         hitTestBehavior: HitTestBehavior.opaque,
         cursor: SystemMouseCursors.click,
         semanticLabel: tooltip,
         onPressed: onPressed == null
             ? null
             : () {
-                // 指针统一由画布命中处理；键盘激活仍使用节点按钮。
+                // 指针统一由画布命中处理；保留节点的语义点击入口。
                 if (!_pointerGesture) onPressed();
               },
         builder: (context, states) => Center(
@@ -597,7 +598,7 @@ class _TrackerGraphDetails extends StatelessWidget {
           ],
         ),
         Expanded(
-          child: _KeyboardScrollable(
+          child: _DetailScrollable(
             builder: (context, controller) => ListView.builder(
               controller: controller,
               itemCount: groups.length,

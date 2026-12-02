@@ -16,7 +16,6 @@ class _AnimatedSearchButton extends StatefulWidget {
 class _AnimatedSearchButtonState extends State<_AnimatedSearchButton>
     with SingleTickerProviderStateMixin {
   bool _isHovered = false;
-  bool _isFocused = false;
   late AnimationController _controller;
   late Animation<double> _scaleAnimation;
 
@@ -58,19 +57,10 @@ class _AnimatedSearchButtonState extends State<_AnimatedSearchButton>
     var foregroundColor = theme.resources.textOnAccentFillColorPrimary;
     var enabled = !widget.isLoading;
 
-    return FocusableActionDetector(
-      enabled: enabled,
-      mouseCursor: SystemMouseCursors.click,
-      onShowHoverHighlight: (value) => setState(() => _isHovered = value),
-      onShowFocusHighlight: (value) => setState(() => _isFocused = value),
-      actions: <Type, Action<Intent>>{
-        ActivateIntent: CallbackAction<ActivateIntent>(
-          onInvoke: (_) {
-            if (enabled) widget.onPressed();
-            return null;
-          },
-        ),
-      },
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _isHovered = true),
+      onExit: (_) => setState(() => _isHovered = false),
       child: Semantics(
         button: true,
         enabled: enabled,
@@ -93,13 +83,10 @@ class _AnimatedSearchButtonState extends State<_AnimatedSearchButton>
               duration: BTTheme.animationDurationFast,
               padding: EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: _isHovered || _isFocused
+                color: _isHovered
                     ? accentColor
                     : accentColor.withValues(alpha: 0.9),
                 borderRadius: BTRadius.mediumBR,
-                border: _isFocused
-                    ? Border.all(color: foregroundColor.withValues(alpha: 0.85))
-                    : null,
                 boxShadow: _isHovered
                     ? [
                         BoxShadow(

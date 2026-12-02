@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 // Project imports:
 import 'core/utils/window_effect.dart';
 import 'store/app_store.dart';
+import 'widgets/common/bt_keyboard_policy.dart';
 import 'widgets/download/manual_download_dialog.dart';
 import 'widgets/playback/playback_drop_target.dart';
 import 'widgets/shell/nav.dart';
@@ -93,7 +94,7 @@ class _BTAppState extends ConsumerState<BTApp> {
             torrentPaths: paths,
           );
         },
-        child: child!,
+        child: BTKeyboardPolicy(child: child!),
       ),
       debugShowCheckedModeBanner: false,
     );
