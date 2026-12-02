@@ -42,13 +42,14 @@ List<DownloadTaskGroup> groupDownloadTasks(
 
 enum DownloadTaskSortField {
   defaultOrder('默认排序'),
-  downloadRate('下载速度'),
-  uploadRate('上传速度'),
+  downloadRate('下载速度', defaultDescending: true),
+  uploadRate('上传速度', defaultDescending: true),
   remainingTime('剩余时间');
 
-  const DownloadTaskSortField(this.label);
+  const DownloadTaskSortField(this.label, {this.defaultDescending = false});
 
   final String label;
+  final bool defaultDescending;
 }
 
 /// Sort a copy of the tasks, preserving their input order for equal values.

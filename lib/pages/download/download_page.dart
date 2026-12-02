@@ -282,9 +282,9 @@ class _DownloadPageState extends ConsumerState<DownloadPage> {
     setState(() {
       if (_sortField != field) {
         _sortField = field;
-        _sortDescending = false;
-      } else if (!_sortDescending) {
-        _sortDescending = true;
+        _sortDescending = field.defaultDescending;
+      } else if (_sortDescending == field.defaultDescending) {
+        _sortDescending = !_sortDescending;
       } else {
         _sortField = DownloadTaskSortField.defaultOrder;
         _sortDescending = false;

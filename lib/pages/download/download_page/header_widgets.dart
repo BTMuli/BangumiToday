@@ -233,10 +233,10 @@ class _DownloadSortControl extends StatelessWidget {
     var selected = field == value;
     var direction = descending ? '降序' : '升序';
     var nextAction = selected
-        ? descending
-              ? '恢复默认排序'
-              : '切换降序'
-        : '按升序排序';
+        ? descending == value.defaultDescending
+              ? '切换${descending ? '升序' : '降序'}'
+              : '恢复默认排序'
+        : '按${value.defaultDescending ? '降序' : '升序'}排序';
     var tooltip = enabled
         ? selected
               ? '${value.label} · 当前$direction，点击$nextAction'
