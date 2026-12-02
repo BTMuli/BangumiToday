@@ -1779,4 +1779,4 @@ packages:
     version: "2.2.4"
 sdks:
   dart: ">=3.13.0 <4.0.0"
-  flutter: ">=3.50.1"
+  flutter: ">=3.49.0-0.2.pre <3.50.0"

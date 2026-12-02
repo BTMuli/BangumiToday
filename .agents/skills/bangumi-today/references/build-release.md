@@ -48,7 +48,7 @@ Before committing, run locally:
 
 ## CI release (`.github/workflows/release.yml`)
 
-- Flutter is pinned to `3.50.1` on the `stable` channel, matching the development SDK baseline (bundled Dart `3.14.0`).
+- Flutter is pinned to `3.49.0-0.2.pre` on the `beta` channel, matching the development SDK baseline (bundled Dart `3.14.0 (build 3.14.0-211.1.beta)`) to avoid the Windows ANGLE multi-engine regression ([Flutter issue](https://github.com/flutter/flutter/issues/197347), [ANGLE issue](https://issues.angleproject.org/issues/587081198)).
 - Builds the engine on the runner (`VCPKG_INSTALLATION_ROOT`), `flutter build windows --release --dart-define-from-file=build_config.json`, verifies the bundle with SHA-256 parity, zips the Release folder, creates `BangumiToday.msix` plus a Store variant (`dart run msix:create --store true -i 27581BTMuli.BangumiToday -b "CN=5FE33156-..." -n BangumiToday_Store`), exports the public signing certificate (`BTMuli.cer`, no private key) from the PFX, uploads artifacts, and drafts a GitHub release that includes the `.cer` for sideload trust.
 
 ## MSIX config (`pubspec.yaml` `msix_config`)

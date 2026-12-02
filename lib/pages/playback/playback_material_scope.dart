@@ -3,6 +3,8 @@
 // widgets. Keep its theme and ink surface until that dependency migrates;
 // material_ui's distinct Theme/Material types cannot satisfy those lookups.
 // ignore: deprecated_member_use
+
+// Flutter imports:
 import 'package:flutter/material.dart' as legacy;
 import 'package:flutter/widgets.dart';
 

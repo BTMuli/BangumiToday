@@ -12,7 +12,6 @@ import 'package:bangumi_today/models/app/response.dart';
 import 'package:bangumi_today/models/bangumi/bangumi_model.dart';
 import 'package:bangumi_today/pages/bangumi_calendar/bangumi_calendar_data.dart';
 import 'package:bangumi_today/pages/bangumi_calendar/bangumi_calendar_enrich.dart';
-
 import '../collections/collection_fixture.dart';
 
 class _Cache extends Fake implements BTCacheManager {

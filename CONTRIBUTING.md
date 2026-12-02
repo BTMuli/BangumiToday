@@ -22,10 +22,12 @@ the private contact in the [Security Policy](./SECURITY.md).
 
 ## Development environment
 
-The development and release SDK baseline is **Flutter `3.50.1` stable**, matching
+The development and release SDK baseline is **Flutter `3.49.0-0.2.pre` beta**, matching
 [`pubspec.yaml`](./pubspec.yaml) and the
 [release workflow](./.github/workflows/release.yml). The Dart constraint is
-`>=3.9.0 <4.0.0`; use Dart `3.14.0`, bundled with Flutter `3.50.1`.
+`>=3.9.0 <4.0.0`; use the bundled Dart `3.14.0 (build 3.14.0-211.1.beta)`.
+This version is pinned to avoid the Windows ANGLE multi-engine crash in newer SDKs
+([flutter/flutter#197347](https://github.com/flutter/flutter/issues/197347)).
 Older Flutter versions below the declared minimum are unsupported.
 
 Windows x64 is the current packaged release target. macOS arm64 has local build
@@ -135,7 +137,7 @@ export VCPKG_ROOT="/path/to/vcpkg"
 ./scripts/build_macos.sh --debug --runtime-dir "/path with spaces/runtime"
 ```
 
-The script checks Flutter `3.50.1 stable` / Dart `3.14.0`, resolves locked
+The script checks Flutter `3.49.0-0.2.pre beta` and its bundled Dart SDK, resolves locked
 dependencies, builds or validates the engine, then builds and verifies the app.
 `--runtime-dir` or an existing `BT_DOWNLOAD_RUNTIME_DIR` reuses a complete runtime.
 `--skip-engine` reuses that environment variable or the default install path.

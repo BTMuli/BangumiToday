@@ -7,7 +7,7 @@ description: Use the official Dart and Flutter MCP server (the `dart` MCP server
 
 ## Overview
 
-This project uses **Flutter 3.50.1 stable** with bundled **Dart 3.14.0** and connects to the official Dart and Flutter MCP server, registered in Codex as the `dart` MCP server. The tool inventory below was verified with server **0.1.4** on Dart SDK **3.12.2** (`flutter run -d windows`/`-d macos`); recheck the server version (`dart mcp-server --version`) and registered tools on the current SDK before relying on that inventory.
+This project uses **Flutter 3.49.0-0.2.pre beta** with bundled **Dart 3.14.0 (build 3.14.0-211.1.beta)** and connects to the official Dart and Flutter MCP server, registered in Codex as the `dart` MCP server. The SDK is pinned to avoid the Windows ANGLE multi-engine regression ([Flutter issue](https://github.com/flutter/flutter/issues/197347), [ANGLE issue](https://issues.angleproject.org/issues/587081198)). The tool inventory below was verified with server **0.1.4** on Dart SDK **3.12.2** (`flutter run -d windows`/`-d macos`); recheck the server version (`dart mcp-server --version`) and registered tools on the current SDK before relying on that inventory.
 
 Prefer MCP tools over ad-hoc shell commands for anything they cover, but only use tools that are actually registered in the current session (see below). If a tool is missing, fall back to the shell command instead of retrying the MCP call.
 
