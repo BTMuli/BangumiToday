@@ -55,8 +55,8 @@ abstract class PlaybackUpscaleBackend {
   Future<List<Map<Object?, Object?>>> filterList();
 
   /// Rendering options and texture resizing redraw through libmpv's update
-  /// callback. Filter changes refresh paused frames in mpv itself; an extra
-  /// seek here would redundantly reset decoding and could move the picture.
+  /// callback. The filter adapter owns paused-frame refresh and confirmation;
+  /// resizing must not add another seek.
   Future<void> resize(PlaybackPixels? size);
   Future<void> close();
 }

@@ -184,7 +184,7 @@ class NativePlaybackUpscaleBackend extends PlaybackUpscaleBackend {
       adapter.setStringList('glsl-shaders', paths);
 
   /// Only change the filter chain. The decoder stays on the shared GPU path;
-  /// Wait for mpv's own paused-frame refresh before revealing the new picture.
+  /// Wait for the adapter's paused-frame refresh before revealing the picture.
   @override
   Future<void> janai(int? slot, {PlaybackJanaiFrameRate? frameRate}) async {
     var preserveFailure = false;

@@ -18,6 +18,13 @@ class NativeUpscaleException implements Exception {
   String toString() => '$operation: $message ($code)';
 }
 
+class _VideoRefresh {
+  final result = Completer<void>();
+  int? seekRequest;
+  bool seekAccepted = false;
+  bool seeking = false;
+}
+
 /// Uses a weak client to keep async replies separate from media_kit. Native
 /// requests never wait for the playback core on the Flutter isolate. Callers
 /// still await each mutation before starting the next one to preserve order.
@@ -34,13 +41,13 @@ class NativeUpscaleAdapter {
   final _reads = <String, Future<Object?>>{};
   final _closedResult = Completer<void>();
   NativeCallable<Void Function(Pointer<Void>)>? _wakeup;
-  Completer<void>? _videoRefresh;
+  _VideoRefresh? _videoRefresh;
   int _nextId = 0;
   bool _closed = false;
 
   Future<void> close() {
     _closed = true;
-    _videoRefresh?.completeError(StateError('播放器在刷新视频帧时关闭'));
+    _videoRefresh?.result.completeError(StateError('播放器在刷新视频帧时关闭'));
     _videoRefresh = null;
     if (_requests.isEmpty) _destroy();
     return _closedResult.future;
@@ -62,6 +69,7 @@ class NativeUpscaleAdapter {
       mpv.mpv_event_id.MPV_EVENT_PLAYBACK_RESTART,
       1,
     );
+    _player.mpv.mpv_request_event(_client, mpv.mpv_event_id.MPV_EVENT_SEEK, 1);
     // The C callback only posts to Dart; event draining runs on this isolate.
     var wakeup = _wakeup =
         NativeCallable<Void Function(Pointer<Void>)>.listener(
@@ -124,15 +132,25 @@ class NativeUpscaleAdapter {
     for (; count < 128 && _client != nullptr; count++) {
       var event = _player.mpv.mpv_wait_event(_client, 0).ref;
       if (event.event_id == mpv.mpv_event_id.MPV_EVENT_NONE) break;
+      if (event.event_id == mpv.mpv_event_id.MPV_EVENT_SEEK) {
+        var refresh = _videoRefresh;
+        if (refresh?.seekAccepted == true) refresh!.seeking = true;
+        continue;
+      }
       if (event.event_id == mpv.mpv_event_id.MPV_EVENT_PLAYBACK_RESTART) {
         var refresh = _videoRefresh;
-        _videoRefresh = null;
-        refresh?.complete();
+        if (refresh?.seeking == true) {
+          _videoRefresh = null;
+          refresh!.result.complete();
+        }
         continue;
       }
       var request = _requests[event.reply_userdata];
       if (request == null || event.event_id != request.reply) continue;
       _requests.remove(event.reply_userdata);
+      if (_videoRefresh?.seekRequest == event.reply_userdata) {
+        _videoRefresh!.seekAccepted = event.error >= 0;
+      }
       try {
         _checkResult(request.operation, event.error);
         Object? value;
@@ -174,7 +192,9 @@ class NativeUpscaleAdapter {
   }
 
   /// Only used for short playback configuration commands, never media loading.
-  Future<void> command(List<String> arguments) {
+  Future<void> command(List<String> arguments) => _command(arguments);
+
+  Future<void> _command(List<String> arguments, {_VideoRefresh? refresh}) {
     if (arguments.isEmpty ||
         arguments.length > 16 ||
         arguments.any((value) => value.contains('\u0000'))) {
@@ -193,7 +213,10 @@ class NativeUpscaleAdapter {
         return _request(
           command.first,
           mpv.mpv_event_id.MPV_EVENT_COMMAND_REPLY,
-          (id) => _player.mpv.mpv_command_async(_client, id, pointers),
+          (id) {
+            refresh?.seekRequest = id;
+            return _player.mpv.mpv_command_async(_client, id, pointers);
+          },
         ).then<void>((_) {});
       } finally {
         for (var value in strings) {
@@ -289,10 +312,11 @@ class NativeUpscaleAdapter {
     });
   }
 
-  /// A paused filter change queues an exact refresh seek. A property reply
-  /// only confirms the chain; PLAYBACK_RESTART confirms the displayed frame.
-  /// Keep the old-frame cover until that event instead of revealing a resize
-  /// which can still contain the previous filter's picture.
+  /// Refresh paused filters at the displayed position with a normal exact seek.
+  /// mpv's automatic VERY_EXACT refresh disables pre-target frame dropping,
+  /// making AI filters infer the entire preceding GOP before showing a frame.
+  /// A property reply only confirms the chain; keep the old-frame cover until
+  /// PLAYBACK_RESTART confirms the refreshed picture.
   Future<void> setVideoFilters(String value) => _withPlayer(() async {
     var refreshPausedFrame =
         await read('pause') == true && await read('idle-active') == false;
@@ -300,15 +324,31 @@ class NativeUpscaleAdapter {
       await setString('vf', value);
       return;
     }
+    var position = await read('time-pos');
+    if (position is! num || !position.isFinite || position < 0) {
+      throw StateError('无法确认暂停画面的刷新位置');
+    }
     if (_videoRefresh != null) throw StateError('视频滤镜刷新尚未完成');
     // Discard already queued restart events before arming this mutation.
     _drain();
-    var refresh = Completer<void>();
+    var refresh = _VideoRefresh();
     _videoRefresh = refresh;
     try {
       await Future.wait<void>([
-        refresh.future.timeout(const Duration(seconds: 3)),
-        setString('vf', value),
+        refresh.result.future.timeout(
+          const Duration(seconds: 3),
+          onTimeout: () => throw TimeoutException('暂停视频滤镜刷新超时'),
+        ),
+        () async {
+          await setString('vf', value);
+          // Ignore the automatic refresh's restart: only the seek queued after
+          // this command's reply can confirm the final displayed frame.
+          await _command([
+            'seek',
+            position.toString(),
+            'absolute+exact',
+          ], refresh: refresh);
+        }(),
       ], eagerError: true);
     } finally {
       if (identical(_videoRefresh, refresh)) _videoRefresh = null;

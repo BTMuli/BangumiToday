@@ -121,7 +121,18 @@ void main() {
         }
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
+      // Refresh a frame away from the beginning: the adapter's exact seek must
+      // retain the displayed position rather than restarting or stepping ahead.
+      await adapter.command(['seek', '1.125', 'absolute+exact']);
+      for (var i = 0; i < 100; i++) {
+        if (await adapter.read('seeking') == false &&
+            ((await adapter.read('time-pos')) as num) >= 1.125) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
       var position = (await adapter.read('time-pos')) as num;
+      expect(position, closeTo(1.125, 0.001));
       await adapter.setVideoFilters('lavfi=[scale=128:128]');
       expect(await adapter.read('video-out-params/w'), 128);
       expect(await adapter.read('video-out-params/h'), 128);
