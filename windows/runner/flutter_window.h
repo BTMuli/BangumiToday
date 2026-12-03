@@ -7,6 +7,7 @@
 
 #include <memory>
 
+#include "tray_menu.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -29,6 +30,8 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  std::unique_ptr<TrayMenu> tray_menu_;
 
   // Root-only channel, armed after Dart has saved and closed application data.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> exit_channel_;

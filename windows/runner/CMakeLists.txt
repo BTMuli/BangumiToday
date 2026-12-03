@@ -11,6 +11,8 @@ add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
   "playback_plugin_registrant.cpp"
   "main.cpp"
+  "tray_menu.cpp"
+  "tray_menu_renderer.cpp"
   "utils.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
@@ -21,6 +23,8 @@ add_executable(${BINARY_NAME} WIN32
 # Apply the standard set of build settings. This can be removed for applications
 # that need different build settings.
 apply_standard_settings(${BINARY_NAME})
+# Composition uses the current SDK's C++/WinRT coroutine support.
+target_compile_features(${BINARY_NAME} PRIVATE cxx_std_20)
 
 # The crash handler uses the C++ terminate hook. Flutter's template disables
 # STL exception handling, which makes std::terminate bypass that hook in MSVC.
@@ -70,7 +74,10 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # PlaybackWindowFramePlugin uses PluginRegistrar from the plugin wrapper.
 target_link_libraries(${BINARY_NAME} PRIVATE
   flutter flutter_wrapper_app flutter_wrapper_plugin)
-target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "dbghelp.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE
+  "dwmapi.lib" "dbghelp.lib" "comctl32.lib" "CoreMessaging.lib"
+  "d2d1.lib" "d3d11.lib" "dwrite.lib" "dxgi.lib" "dxguid.lib"
+  "ole32.lib" "windowsapp.lib" "windowscodecs.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

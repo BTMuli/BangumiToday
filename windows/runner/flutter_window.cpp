@@ -61,6 +61,8 @@ bool FlutterWindow::OnCreate() {
     RegisterPlaybackPlugins(view);
   });
   RegisterMainPlugins(flutter_controller_->engine());
+  tray_menu_ = std::make_unique<TrayMenu>(
+      flutter_controller_->engine()->messenger());
   exit_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           flutter_controller_->engine()->messenger(),
@@ -99,6 +101,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  tray_menu_.reset();
   if (exit_channel_) {
     exit_channel_->SetMethodCallHandler(nullptr);
     exit_channel_ = nullptr;

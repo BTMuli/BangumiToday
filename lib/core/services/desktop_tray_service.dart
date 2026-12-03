@@ -6,6 +6,7 @@ import 'dart:ui' as ui show Size;
 
 // Flutter imports:
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 // Package imports:
 import 'package:ffi/ffi.dart';
@@ -109,8 +110,8 @@ class _TrayManagerAdapter implements BTTrayAdapter {
       _windowsResources?.rememberImage(icon);
       trayIcon
         ..icon = icon
-        ..setTooltip(toolTip)
-        ..setContextMenu(menu);
+        ..setTooltip(toolTip);
+      if (!Platform.isWindows) trayIcon.setContextMenu(menu);
       if (Platform.isMacOS && iconBase64 != null) {
         trayIcon
           ..isIconTemplate = true
@@ -218,6 +219,8 @@ class BTDesktopTrayService with WindowListener {
   static const String openDownloadKey = 'open_download';
   static const String exitAppKey = 'exit_app';
 
+  static const _windowsMenu = MethodChannel('bangumi_today/tray_menu');
+
   final WindowsTrayResources? _windowsResources =
       kDebugMode && Platform.isWindows ? WindowsTrayResources() : null;
   late final BTTrayAdapter _tray = _TrayManagerAdapter(_windowsResources);
@@ -283,6 +286,15 @@ class BTDesktopTrayService with WindowListener {
 
     try {
       await _windowsResources?.recover();
+      if (_isWindows) {
+        // 热重启后关闭上一轮面板，再接管原生菜单事件。
+        await _windowsMenu.invokeMethod<void>('hide');
+        _windowsMenu.setMethodCallHandler((call) async {
+          if (call.method == 'action') {
+            _onTrayMenuItemClick(call.arguments as String);
+          }
+        });
+      }
       _menu = _buildMenu();
       String? iconBase64;
       if (!_isWindows) {
@@ -359,6 +371,7 @@ class BTDesktopTrayService with WindowListener {
   }
 
   Future<void> _cleanupAfterFailedInitialize() async {
+    await _disposeWindowsMenu();
     if (_listenersRegistered) {
       _window.removeListener(this);
       _listenersRegistered = false;
@@ -380,11 +393,13 @@ class BTDesktopTrayService with WindowListener {
   Future<void> prepareForExit() async {
     _exitRequested = true;
     await _waitForContextMenuToClose();
+    if (_isWindows) await _windowsMenu.invokeMethod<void>('hide');
   }
 
   /// 注销监听器、关闭关闭拦截并销毁托盘图标。
   Future<void> dispose() async {
     await _waitForContextMenuToClose();
+    await _disposeWindowsMenu();
     _lastLeftClick = null;
     _ignoreClicksUntil = null;
     _contextMenuFuture = null;
@@ -404,6 +419,17 @@ class BTDesktopTrayService with WindowListener {
     _destroyMenuSafely();
     _stopMessagePump();
     _windowsResources?.dispose();
+  }
+
+  Future<void> _disposeWindowsMenu() async {
+    if (!_isWindows) return;
+    try {
+      await _windowsMenu.invokeMethod<void>('hide');
+    } catch (error, stackTrace) {
+      BTLogTool.warn(['关闭托盘面板失败', '$error', '$stackTrace']);
+    } finally {
+      _windowsMenu.setMethodCallHandler(null);
+    }
   }
 
   void _destroyMenuSafely() {
@@ -452,7 +478,7 @@ class BTDesktopTrayService with WindowListener {
 
   /// 处理托盘图标事件。
   ///
-  /// 左键单击不做事，左键双击打开主窗口，右键弹出菜单。
+  /// 左右键单击都弹出菜单，左键双击打开主窗口。
   void _onTrayIconEvent(TrayIconEvent event) {
     switch (event) {
       case TrayIconClickedEvent():
@@ -464,7 +490,7 @@ class BTDesktopTrayService with WindowListener {
     }
   }
 
-  /// 左键单击：两次单击落在 [_doubleClickWindow] 内视为双击。
+  /// 左键单击弹出菜单，两次单击落在 [_doubleClickWindow] 内视为双击。
   ///
   /// Windows 在原生双击事件之后还会补发一次单击事件，落在
   /// [_ignoreClicksUntil] 内的单击直接忽略，避免重复判定成双击。
@@ -483,6 +509,7 @@ class BTDesktopTrayService with WindowListener {
       return;
     }
     _lastLeftClick = now;
+    _openContextMenu();
   }
 
   /// 左键双击：打开主窗口。
@@ -500,6 +527,10 @@ class BTDesktopTrayService with WindowListener {
     if (!_initialized || _exitRequested) return;
     _lastLeftClick = null;
     _ignoreClicksUntil = null;
+    _openContextMenu();
+  }
+
+  void _openContextMenu() {
     var menuFuture = _showContextMenu();
     _contextMenuFuture = menuFuture;
     unawaited(menuFuture);
@@ -507,7 +538,11 @@ class BTDesktopTrayService with WindowListener {
 
   Future<void> _showContextMenu() async {
     try {
-      _tray.popUpContextMenu();
+      if (_isWindows) {
+        await _windowsMenu.invokeMethod<void>('show');
+      } else {
+        _tray.popUpContextMenu();
+      }
     } catch (error, stackTrace) {
       BTLogTool.warn(['打开系统托盘菜单失败', error.toString(), stackTrace.toString()]);
     }
@@ -560,6 +595,8 @@ class BTDesktopTrayService with WindowListener {
   }
 
   Future<void> _showWindow() async {
+    // 单击已打开面板，双击恢复主窗口前先收起它，避免两个窗口同时显示。
+    if (_isWindows) await _windowsMenu.invokeMethod<void>('hide');
     await _window.show();
     await _window.focus();
   }
