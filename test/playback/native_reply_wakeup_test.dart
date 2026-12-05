@@ -1,4 +1,5 @@
 // Dart imports:
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 
@@ -31,6 +32,80 @@ class _HeadlessPlayer extends Fake implements NativePlayer {
       Future.value();
 }
 
+/// Simulates a busy playback core delivering the filter reply late. All
+/// commands, seeks and frames still run against the bundled libmpv.
+class _DelayedFilterReplyMpv extends bindings.MPV {
+  _DelayedFilterReplyMpv(super.library);
+
+  Duration filterReplyDelay = Duration.zero;
+  int? _filterRequest;
+  final _delayed = calloc<bindings.mpv_event>();
+  final _none = calloc<bindings.mpv_event>();
+  bool _ready = false;
+  Pointer<NativeFunction<Void Function(Pointer<Void>)>> _wakeup = nullptr;
+  Pointer<Void> _wakeupData = nullptr;
+
+  @override
+  // ignore: non_constant_identifier_names
+  int mpv_set_property_async(
+    Pointer<bindings.mpv_handle> ctx,
+    int replyUserdata,
+    Pointer<Int8> name,
+    int format,
+    Pointer<Void> data,
+  ) {
+    if (name.cast<Utf8>().toDartString() == 'vf') {
+      _filterRequest = replyUserdata;
+    }
+    return super.mpv_set_property_async(ctx, replyUserdata, name, format, data);
+  }
+
+  @override
+  // ignore: non_constant_identifier_names
+  void mpv_set_wakeup_callback(
+    Pointer<bindings.mpv_handle> ctx,
+    Pointer<NativeFunction<Void Function(Pointer<Void>)>> cb,
+    Pointer<Void> data,
+  ) {
+    _wakeup = cb;
+    _wakeupData = data;
+    super.mpv_set_wakeup_callback(ctx, cb, data);
+  }
+
+  @override
+  // ignore: non_constant_identifier_names
+  Pointer<bindings.mpv_event> mpv_wait_event(
+    Pointer<bindings.mpv_handle> ctx,
+    double timeout,
+  ) {
+    if (_ready) {
+      _ready = false;
+      return _delayed;
+    }
+    var event = super.mpv_wait_event(ctx, timeout);
+    if (filterReplyDelay > Duration.zero &&
+        event.ref.event_id ==
+            bindings.mpv_event_id.MPV_EVENT_SET_PROPERTY_REPLY &&
+        event.ref.reply_userdata == _filterRequest) {
+      _delayed.ref
+        ..event_id = event.ref.event_id
+        ..error = event.ref.error
+        ..reply_userdata = event.ref.reply_userdata;
+      Timer(filterReplyDelay, () {
+        _ready = true;
+        _wakeup.asFunction<void Function(Pointer<Void>)>()(_wakeupData);
+      });
+      return _none;
+    }
+    return event;
+  }
+
+  void dispose() {
+    calloc.free(_delayed);
+    calloc.free(_none);
+  }
+}
+
 void main() {
   var dll = File('build/windows/x64/libmpv-ajan-20261111/libmpv-2.dll');
   var available = Platform.isWindows && dll.existsSync();
@@ -40,7 +115,7 @@ void main() {
 
   setUp(() {
     if (!available) return;
-    var api = bindings.MPV(DynamicLibrary.open(dll.absolute.path));
+    var api = _DelayedFilterReplyMpv(DynamicLibrary.open(dll.absolute.path));
     var core = api.mpv_create();
     expect(core, isNot(nullptr));
     for (var entry in {'vo': 'null', 'ao': 'null', 'config': 'no'}.entries) {
@@ -65,6 +140,7 @@ void main() {
       await close().timeout(const Duration(seconds: 3));
     }
     player.mpv.mpv_terminate_destroy(player.ctx);
+    (player.mpv as _DelayedFilterReplyMpv).dispose();
     player.disposed = true;
   });
 
@@ -90,65 +166,69 @@ void main() {
     timeout: const Timeout(Duration(seconds: 10)),
   );
 
-  test(
-    '暂停滤镜切换等待处理后画面呈现，开关后仍保持原播放位置和暂停状态',
-    () async {
-      // A seekable Y4M clip exercises mpv's exact paused-frame refresh without
-      // launching Flutter, a window, or a video/audio output device.
-      var fixtures = Directory('temp/native-frame-refresh-$pid');
-      expect(fixtures.existsSync(), isFalse);
-      fixtures.createSync(recursive: true);
-      addTearDown(() => fixtures.delete(recursive: true));
-      var clip = File('${fixtures.path}/frames.y4m');
-      var sink = clip.openWrite();
-      sink.add('YUV4MPEG2 W64 H64 F24:1 Ip A1:1 C420jpeg\n'.codeUnits);
-      for (var frame = 0; frame < 96; frame++) {
-        sink.add('FRAME\n'.codeUnits);
-        sink.add(List<int>.filled(64 * 64, 32 + frame));
-        sink.add(List<int>.filled(64 * 64 ~/ 2, 128));
-      }
-      await sink.close();
-      await adapter.setString('pause', 'yes');
-      await adapter.command(['loadfile', clip.absolute.path, 'replace']);
-      for (var i = 0; i < 100; i++) {
-        try {
+  for (var delay in [Duration.zero, const Duration(seconds: 4)]) {
+    test(
+      '暂停滤镜切换等待处理后画面呈现，开关后仍保持原播放位置和暂停状态 '
+      '(reply delay: ${delay.inSeconds}s)',
+      () async {
+        // A seekable Y4M clip exercises mpv's exact paused-frame refresh
+        // without launching Flutter, a window, or an output device.
+        var fixtures = Directory('temp/native-frame-refresh-$pid');
+        expect(fixtures.existsSync(), isFalse);
+        fixtures.createSync(recursive: true);
+        addTearDown(() => fixtures.delete(recursive: true));
+        var clip = File('${fixtures.path}/frames.y4m');
+        var sink = clip.openWrite();
+        sink.add('YUV4MPEG2 W64 H64 F24:1 Ip A1:1 C420jpeg\n'.codeUnits);
+        for (var frame = 0; frame < 96; frame++) {
+          sink.add('FRAME\n'.codeUnits);
+          sink.add(List<int>.filled(64 * 64, 32 + frame));
+          sink.add(List<int>.filled(64 * 64 ~/ 2, 128));
+        }
+        await sink.close();
+        await adapter.setString('pause', 'yes');
+        await adapter.command(['loadfile', clip.absolute.path, 'replace']);
+        for (var i = 0; i < 100; i++) {
+          try {
+            if (await adapter.read('seeking') == false &&
+                await adapter.read('width') == 64) {
+              break;
+            }
+          } on NativeUpscaleException {
+            // Loading returns before the first frame becomes available.
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        // Refresh away from the beginning. The exact seek must retain the
+        // displayed position rather than restarting or stepping ahead.
+        await adapter.command(['seek', '1.125', 'absolute+exact']);
+        for (var i = 0; i < 100; i++) {
           if (await adapter.read('seeking') == false &&
-              await adapter.read('width') == 64) {
+              ((await adapter.read('time-pos')) as num) >= 1.125) {
             break;
           }
-        } on NativeUpscaleException {
-          // The load command returns before the first frame becomes available.
+          await Future<void>.delayed(const Duration(milliseconds: 20));
         }
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
-      // Refresh a frame away from the beginning: the adapter's exact seek must
-      // retain the displayed position rather than restarting or stepping ahead.
-      await adapter.command(['seek', '1.125', 'absolute+exact']);
-      for (var i = 0; i < 100; i++) {
-        if (await adapter.read('seeking') == false &&
-            ((await adapter.read('time-pos')) as num) >= 1.125) {
-          break;
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
-      var position = (await adapter.read('time-pos')) as num;
-      expect(position, closeTo(1.125, 0.001));
-      await adapter.setVideoFilters('lavfi=[scale=128:128]');
-      expect(await adapter.read('video-out-params/w'), 128);
-      expect(await adapter.read('video-out-params/h'), 128);
-      expect(await adapter.read('seeking'), isFalse);
-      expect(await adapter.read('pause'), isTrue);
-      expect(await adapter.read('time-pos'), closeTo(position, 0.001));
+        var position = (await adapter.read('time-pos')) as num;
+        expect(position, closeTo(1.125, 0.001));
+        (player.mpv as _DelayedFilterReplyMpv).filterReplyDelay = delay;
+        await adapter.setVideoFilters('lavfi=[scale=128:128]');
+        expect(await adapter.read('video-out-params/w'), 128);
+        expect(await adapter.read('video-out-params/h'), 128);
+        expect(await adapter.read('seeking'), isFalse);
+        expect(await adapter.read('pause'), isTrue);
+        expect(await adapter.read('time-pos'), closeTo(position, 0.001));
 
-      await adapter.setVideoFilters('');
-      expect(await adapter.read('video-out-params/w'), 64);
-      expect(await adapter.read('video-out-params/h'), 64);
-      expect(await adapter.read('pause'), isTrue);
-      expect(await adapter.read('time-pos'), closeTo(position, 0.001));
-    },
-    skip: !available,
-    timeout: const Timeout(Duration(seconds: 10)),
-  );
+        await adapter.setVideoFilters('');
+        expect(await adapter.read('video-out-params/w'), 64);
+        expect(await adapter.read('video-out-params/h'), 64);
+        expect(await adapter.read('pause'), isTrue);
+        expect(await adapter.read('time-pos'), closeTo(position, 0.001));
+      },
+      skip: !available,
+      timeout: const Timeout(Duration(seconds: 20)),
+    );
+  }
 
   test(
     '关闭排空已接受回复，迟到的唤醒不访问已销毁客户端',

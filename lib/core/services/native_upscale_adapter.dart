@@ -335,10 +335,10 @@ class NativeUpscaleAdapter {
     _videoRefresh = refresh;
     try {
       await Future.wait<void>([
-        refresh.result.future.timeout(
-          const Duration(seconds: 3),
-          onTimeout: () => throw TimeoutException('暂停视频滤镜刷新超时'),
-        ),
+        // Observe shutdown errors immediately, including while the native
+        // mutation is pending. Its reply must settle before a timeout can
+        // return control to the caller's filter rollback.
+        refresh.result.future,
         () async {
           await setString('vf', value);
           // Ignore the automatic refresh's restart: only the seek queued after
@@ -348,6 +348,14 @@ class NativeUpscaleAdapter {
             position.toString(),
             'absolute+exact',
           ], refresh: refresh);
+          // A cold AI context can take several seconds to load its engine and
+          // produce the first frame. Start the presentation budget only after
+          // the ordered mutations have replied, so a late reply cannot queue
+          // a seek after this operation has already timed out and rolled back.
+          await refresh.result.future.timeout(
+            const Duration(seconds: 30),
+            onTimeout: () => throw TimeoutException('暂停视频滤镜刷新超时'),
+          );
         }(),
       ], eagerError: true);
     } finally {
