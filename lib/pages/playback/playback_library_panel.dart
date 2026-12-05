@@ -102,7 +102,10 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
       var height = layout == PlaybackEpisodeLayout.list
           ? _rowHeight
           : _cellHeight;
-      if (top >= position.pixels &&
+      var pinnedHeight = playlist.sections.length > 1
+          ? _sectionHeaderHeight
+          : 0.0;
+      if (top >= position.pixels + pinnedHeight &&
           top + height <= position.pixels + position.viewportDimension) {
         return;
       }
@@ -623,54 +626,60 @@ class _PlaybackLibraryPanelState extends ConsumerState<_PlaybackLibraryPanel> {
                           const SliverToBoxAdapter(
                             child: SizedBox(height: _sectionGap),
                           ),
-                        if (sections.length > 1)
-                          SliverToBoxAdapter(
-                            child: SizedBox(
-                              height: _sectionHeaderHeight,
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: Semantics(
-                                  header: true,
-                                  child: Text(
-                                    section.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: BTTypography.caption(
-                                      context,
-                                    ).copyWith(fontWeight: FontWeight.w600),
+                        // 分类标题只在本组范围内吸顶，由下一分类接替。
+                        SliverMainAxisGroup(
+                          slivers: [
+                            if (sections.length > 1)
+                              PinnedHeaderSliver(
+                                child: Container(
+                                  height: _sectionHeaderHeight,
+                                  color: BTColors.surfaceSecondary(context),
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: Semantics(
+                                      header: true,
+                                      child: Text(
+                                        section.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: BTTypography.caption(
+                                          context,
+                                        ).copyWith(fontWeight: FontWeight.w600),
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                          ),
-                        if (list)
-                          SliverList.builder(
-                            itemCount: section.indices.length,
-                            semanticIndexOffset: playlist.positionOf(
-                              section.indices.first,
-                            ),
-                            itemBuilder: (_, index) => _episodeRow(
-                              store,
-                              section.indices[index],
-                              numberWidth,
-                            ),
-                          )
-                        else
-                          SliverGrid.builder(
-                            gridDelegate:
-                                SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: columns,
-                                  mainAxisExtent: _cellHeight,
-                                  mainAxisSpacing: _gap,
-                                  crossAxisSpacing: _gap,
+                            if (list)
+                              SliverList.builder(
+                                itemCount: section.indices.length,
+                                semanticIndexOffset: playlist.positionOf(
+                                  section.indices.first,
                                 ),
-                            itemCount: section.indices.length,
-                            semanticIndexOffset: playlist.positionOf(
-                              section.indices.first,
-                            ),
-                            itemBuilder: (_, index) =>
-                                _episodeCell(store, section.indices[index]),
-                          ),
+                                itemBuilder: (_, index) => _episodeRow(
+                                  store,
+                                  section.indices[index],
+                                  numberWidth,
+                                ),
+                              )
+                            else
+                              SliverGrid.builder(
+                                gridDelegate:
+                                    SliverGridDelegateWithFixedCrossAxisCount(
+                                      crossAxisCount: columns,
+                                      mainAxisExtent: _cellHeight,
+                                      mainAxisSpacing: _gap,
+                                      crossAxisSpacing: _gap,
+                                    ),
+                                itemCount: section.indices.length,
+                                semanticIndexOffset: playlist.positionOf(
+                                  section.indices.first,
+                                ),
+                                itemBuilder: (_, index) =>
+                                    _episodeCell(store, section.indices[index]),
+                              ),
+                          ],
+                        ),
                       ],
                     ],
                   ),
