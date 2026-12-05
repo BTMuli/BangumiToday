@@ -44,7 +44,8 @@ class _PeersTabState extends State<_PeersTab> {
         _ascending = !_ascending;
       } else {
         _sortIndex = index;
-        _ascending = true;
+        // 进度、下载和上传优先展示较大值；文本列按正序排列。
+        _ascending = index < 3;
       }
     });
   }

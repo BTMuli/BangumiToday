@@ -73,7 +73,8 @@ class _FilesTabState extends ConsumerState<_FilesTab> {
         _ascending = !_ascending;
       } else {
         _sortIndex = index;
-        _ascending = true;
+        // 进度、大小和下载速度优先展示较大值；文件名和类型按正序排列。
+        _ascending = index < 2;
       }
     });
   }
