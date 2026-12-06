@@ -10,22 +10,22 @@ import 'package:flutter_acrylic/flutter_acrylic.dart';
 // Project imports:
 import '../services/macos_desktop_service.dart';
 
-/// 判断 Windows 版本是否支持系统 Mica 材质（Windows 11 build 22000+）。
+/// 判断 Windows 版本是否支持 Mica Alt（Windows 11 22H2 build 22621+）。
 ///
 /// [operatingSystemVersion] 用于测试注入；默认读取当前系统版本。
-bool isMicaSupported({String? operatingSystemVersion}) {
+bool isMicaAltSupported({String? operatingSystemVersion}) {
   var version = operatingSystemVersion ?? Platform.operatingSystemVersion;
   var buildMatch = RegExp(
     r'Build (\d+)',
     caseSensitive: false,
   ).firstMatch(version);
   var build = int.tryParse(buildMatch?.group(1) ?? '');
-  if (build != null) return build >= 22000;
+  if (build != null) return build >= 22621;
 
   var legacyMatch = RegExp(r'Windows (\d+)\.(\d+)\.(\d+)').firstMatch(version);
   if (legacyMatch == null) return false;
   var legacyBuild = int.tryParse(legacyMatch.group(3) ?? '');
-  return legacyBuild != null && legacyBuild >= 22000;
+  return legacyBuild != null && legacyBuild >= 22621;
 }
 
 /// 本窗口的材质通道是否已初始化。
@@ -60,9 +60,9 @@ Future<bool> initializeWindowMaterial() async {
   return _materialReady;
 }
 
-/// macOS 使用原生 Liquid Glass / 系统材质；Windows 使用 Mica / Acrylic。
+/// macOS 使用原生 Liquid Glass / 系统材质；Windows 使用 Mica Alt / Acrylic。
 ///
-/// [dark] 控制深浅色模式，Mica 与新版 Acrylic 会同步窗口标题栏。
+/// [dark] 控制深浅色模式，Mica Alt 与新版 Acrylic 会同步窗口标题栏。
 Future<void> applyWindowMaterial({required bool dark}) {
   if (!_materialReady) return Future<void>.value();
   if (Platform.isMacOS) {
@@ -72,7 +72,7 @@ Future<void> applyWindowMaterial({required bool dark}) {
     );
   }
   return Window.setEffect(
-    effect: isMicaSupported() ? WindowEffect.mica : WindowEffect.acrylic,
+    effect: isMicaAltSupported() ? WindowEffect.tabbed : WindowEffect.acrylic,
     dark: dark,
   );
 }
