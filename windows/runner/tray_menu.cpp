@@ -45,6 +45,7 @@ TrayMenu::~TrayMenu() {
 }
 
 bool TrayMenu::Show() {
+  Hide();
   POINT cursor{};
   if (!GetCursorPos(&cursor)) return false;
   const HMONITOR monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
@@ -63,7 +64,7 @@ bool TrayMenu::Show() {
     if (!RegisterClassW(&type) &&
         GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
     // Keep the foreground on a single Composition surface, as in Hasu.
-    // DWM supplies Mica and the frame; Composition draws the icon and controls.
+    // DWM supplies Mica Alt and the frame; Composition draws the controls.
     window_ = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
         kWindowClass, L"BangumiToday", WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN,
@@ -97,7 +98,10 @@ bool TrayMenu::Show() {
   y = std::clamp(y, static_cast<int>(info.rcWork.top),
                  std::max(static_cast<int>(info.rcWork.top),
                             static_cast<int>(info.rcWork.bottom) - height));
+  // Moving to another monitor can synchronously send WM_DPICHANGED.
+  positioning_ = true;
   SetWindowPos(window_, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
+  positioning_ = false;
   for (int i = 0; i < 4; ++i) {
     const auto bounds = ButtonBounds(i, dpi);
     SetWindowPos(buttons_[i], nullptr, bounds.left, bounds.top,
@@ -105,7 +109,10 @@ bool TrayMenu::Show() {
                    SWP_NOZORDER | SWP_NOACTIVATE);
   }
   if (!renderer_->Initialize(window_, dpi) ||
-      !renderer_->Draw(hovered_, pressed_)) return false;
+      !renderer_->Draw(hovered_, pressed_)) {
+    Hide();
+    return false;
+  }
   ShowWindow(window_, SW_SHOWNOACTIVATE);
   if (!SetForegroundWindow(window_)) {
     Hide();
@@ -215,7 +222,7 @@ LRESULT CALLBACK TrayMenu::WindowProc(HWND window, UINT message, WPARAM wparam,
   if (!menu) return DefWindowProcW(window, message, wparam, lparam);
   switch (message) {
     case WM_NCCALCSIZE:
-      // Keep the DWM frame for its Mica/shadow, with no resize border in the UI.
+      // Keep the DWM backdrop/shadow, with no resize border in the UI.
       if (wparam) return 0;
       break;
     case WM_NCHITTEST:
@@ -236,6 +243,10 @@ LRESULT CALLBACK TrayMenu::WindowProc(HWND window, UINT message, WPARAM wparam,
     case WM_ACTIVATE:
       if (LOWORD(wparam) == WA_INACTIVE) menu->Hide();
       return 0;
+    case WM_KEYDOWN:
+      // Native popup shortcut: Esc dismisses; controls remain mouse-only.
+      if (wparam == VK_ESCAPE) menu->Hide();
+      return 0;
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
     case WM_SYSCOLORCHANGE:
@@ -244,9 +255,11 @@ LRESULT CALLBACK TrayMenu::WindowProc(HWND window, UINT message, WPARAM wparam,
       InvalidateRect(window, nullptr, FALSE);
       return 0;
     case WM_CLOSE:
-    case WM_DPICHANGED:
     case WM_DISPLAYCHANGE:
       menu->Hide();
+      return 0;
+    case WM_DPICHANGED:
+      if (!menu->positioning_) menu->Hide();
       return 0;
     case WM_COMMAND: {
       const int action = LOWORD(wparam) - 1;

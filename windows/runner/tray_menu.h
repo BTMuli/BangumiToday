@@ -31,6 +31,7 @@ class TrayMenu {
   std::unique_ptr<TrayMenuRenderer> renderer_;
   bool hovered_[4] = {};
   bool pressed_[4] = {};
+  bool positioning_ = false;
 };
 
 #endif  // RUNNER_TRAY_MENU_H_

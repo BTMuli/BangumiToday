@@ -1,5 +1,5 @@
 // Rendering references Hasu's Composition/D2D surface and WIC icon conversion.
-// The material, geometry and control states follow Fluent Design.
+// Material and control states follow TeyvatGuide's Fluent tray flyout.
 // Native child buttons supply hit testing and accessibility only.
 #include "tray_menu_renderer.h"
 
@@ -10,7 +10,9 @@
 #include <dwrite.h>
 #include <wincodec.h>
 #include <windows.ui.composition.interop.h>
+#include <winreg.h>
 
+#include <cwchar>
 
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Graphics.DirectX.h>
@@ -24,6 +26,13 @@ using namespace TrayMenuLayout;
 using namespace winrt::Windows::Foundation;
 using namespace winrt::Windows::UI::Composition;
 constexpr float kRadius = 8.0f;
+#define TRAY_WIDEN_IMPL(value) L##value
+#define TRAY_WIDEN(value) TRAY_WIDEN_IMPL(value)
+constexpr wchar_t kVersion[] = L"v" TRAY_WIDEN(FLUTTER_VERSION);
+#undef TRAY_WIDEN
+#undef TRAY_WIDEN_IMPL
+constexpr wchar_t kPersonalizeKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 constexpr wchar_t kGlyphs[] = {L'\uE728', L'\uE896', L'\uE80F', L'\uE7E8'};
 constexpr const wchar_t* kLabels[] = {L"BMF", L"\u4e0b\u8f7d",
                                      L"\u4e3b\u7a97\u53e3",
@@ -37,6 +46,15 @@ D2D1_RECT_F ButtonRect(int index) {
   constexpr float width = kWidth / 2.0f;
   const float left = (index - 2) * width;
   return D2D1::RectF(left, kHeader + 2 * kRow, left + width, kHeight);
+}
+
+bool IsDarkTheme() noexcept {
+  DWORD light_theme = 1;
+  DWORD size = sizeof(light_theme);
+  const LSTATUS status = RegGetValueW(
+      HKEY_CURRENT_USER, kPersonalizeKey, L"AppsUseLightTheme", RRF_RT_REG_DWORD,
+      nullptr, &light_theme, &size);
+  return status == ERROR_SUCCESS && light_theme == 0;
 }
 
 }  // namespace
@@ -58,11 +76,13 @@ struct TrayMenuRenderer::Impl {
   winrt::Windows::System::DispatcherQueueController queue{nullptr};
   Compositor compositor{nullptr};
   Desktop::DesktopWindowTarget target{nullptr};
-  bool mica_enabled = false;
+  bool dark_theme = false;
+  bool backdrop_enabled = false;
   CompositionDrawingSurface surface{nullptr};
   winrt::com_ptr<IWICFormatConverter> icon_pixels;
   winrt::com_ptr<ID2D1Bitmap> icon_bitmap;
-  winrt::com_ptr<IDWriteTextFormat> heading, label, footer_label, icon;
+  winrt::com_ptr<IDWriteTextFormat> heading, version_label, label, footer_label,
+      icon;
 
   ~Impl() {
     Reset();
@@ -101,9 +121,15 @@ struct TrayMenuRenderer::Impl {
 
   void Reset() noexcept {
     window = nullptr;
-    mica_enabled = false;
+    dpi = 0;
+    backdrop_enabled = false;
     icon_bitmap = nullptr;
     icon_pixels = nullptr;
+    heading = nullptr;
+    version_label = nullptr;
+    label = nullptr;
+    footer_label = nullptr;
+    icon = nullptr;
     surface = nullptr;
     if (target) {
       try { target.Close(); } catch (const winrt::hresult_error&) {}
@@ -116,24 +142,23 @@ struct TrayMenuRenderer::Impl {
   }
 
   void UpdateMaterial(HWND hwnd) noexcept {
-    const BOOL dark = TRUE;
+    dark_theme = IsDarkTheme();
+    const BOOL dark = dark_theme ? TRUE : FALSE;
     DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
-    // DWMSBT_MAINWINDOW is the native Mica backdrop (Windows 11 22H2+).
+    // Match TeyvatGuide: Mica Alt, then Acrylic, then a solid Fluent surface.
     constexpr DWORD kSystemBackdrop = 38;
-    constexpr int kMica = 2;
-    mica_enabled = SUCCEEDED(DwmSetWindowAttribute(
-        hwnd, kSystemBackdrop, &kMica, sizeof(kMica)));
-    if (!mica_enabled) {
-      // Use the same original Windows 11 Mica attribute as flutter_acrylic.
-      constexpr DWORD kLegacyMica = 1029;
-      const BOOL enable = TRUE;
-      mica_enabled = SUCCEEDED(DwmSetWindowAttribute(
-          hwnd, kLegacyMica, &enable, sizeof(enable)));
+    constexpr int kMicaAlt = 4;  // DWMSBT_TABBEDWINDOW
+    backdrop_enabled = SUCCEEDED(DwmSetWindowAttribute(
+        hwnd, kSystemBackdrop, &kMicaAlt, sizeof(kMicaAlt)));
+    if (!backdrop_enabled) {
+      constexpr int kAcrylic = 3;  // DWMSBT_TRANSIENTWINDOW
+      backdrop_enabled = SUCCEEDED(DwmSetWindowAttribute(
+          hwnd, kSystemBackdrop, &kAcrylic, sizeof(kAcrylic)));
     }
     constexpr DWORD kCornerPreference = 33;
     constexpr DWORD kRound = 2;
     DwmSetWindowAttribute(hwnd, kCornerPreference, &kRound, sizeof(kRound));
-    const COLORREF border = RGB(66, 66, 66);
+    const COLORREF border = dark_theme ? RGB(66, 66, 66) : RGB(225, 223, 221);
     DwmSetWindowAttribute(hwnd, 34, &border, sizeof(border));
     const MARGINS margins{-1, -1, -1, -1};
     DwmExtendFrameIntoClientArea(hwnd, &margins);
@@ -219,16 +244,17 @@ struct TrayMenuRenderer::Impl {
     };
     heading = format(L"Segoe UI Variable Text", DWRITE_FONT_WEIGHT_SEMI_BOLD,
                        14, false);
+    version_label = format(L"Segoe UI Variable Text", DWRITE_FONT_WEIGHT_NORMAL,
+                            11, false);
     label = format(L"Segoe UI Variable Text", DWRITE_FONT_WEIGHT_NORMAL, 13, false);
     footer_label = format(L"Segoe UI Variable Text", DWRITE_FONT_WEIGHT_NORMAL,
                             12, true);
     icon = format(L"Segoe Fluent Icons", DWRITE_FONT_WEIGHT_NORMAL, 16, true);
 
-    // The GDI+ HICON constructor loses 32-bit alpha. Use Hasu's WIC conversion
-    // directly, and keep a premultiplied bitmap for the Composition surface.
-    const int icon_size = MulDiv(24, dpi, 96);
+    // Scale the largest source once, retaining premultiplied alpha.
+    const int icon_size = MulDiv(32, dpi, 96);
     const auto app_icon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),
-        MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, icon_size, icon_size, 0));
+        MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 256, 256, LR_DEFAULTCOLOR));
     if (app_icon) {
       try {
         winrt::com_ptr<IWICImagingFactory> factory;
@@ -236,8 +262,12 @@ struct TrayMenuRenderer::Impl {
             CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.put())));
         winrt::com_ptr<IWICBitmap> bitmap;
         winrt::check_hresult(factory->CreateBitmapFromHICON(app_icon, bitmap.put()));
+        winrt::com_ptr<IWICBitmapScaler> scaled;
+        winrt::check_hresult(factory->CreateBitmapScaler(scaled.put()));
+        winrt::check_hresult(scaled->Initialize(bitmap.get(), icon_size, icon_size,
+            WICBitmapInterpolationModeHighQualityCubic));
         winrt::check_hresult(factory->CreateFormatConverter(icon_pixels.put()));
-        winrt::check_hresult(icon_pixels->Initialize(bitmap.get(),
+        winrt::check_hresult(icon_pixels->Initialize(scaled.get(),
             GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0,
             WICBitmapPaletteTypeCustom));
       } catch (...) {
@@ -273,65 +303,117 @@ void TrayMenuRenderer::Impl::Draw(const bool (&hovered)[4],
         D2D1::ColorF(0xffffff), brush.put()));
     const auto panel = D2D1::RoundedRect(
         D2D1::RectF(0, 0, kWidth, kHeight), kRadius, kRadius);
-    if (!mica_enabled) {
+    if (!backdrop_enabled) {
       // Unsupported systems retain a solid Fluent surface.
-      brush->SetColor(D2D1::ColorF(0x202020));
+      brush->SetColor(dark_theme ? D2D1::ColorF(0x202020)
+                                 : D2D1::ColorF(0xfaf9f8));
       dc->FillRoundedRectangle(panel, brush.get());
     }
 
-    // Match the reference's three full-width bands: header/footer share one
-    // tone, with a darker navigation section and no horizontal separators.
-    // The translucent overlays preserve the system Mica underneath.
-    brush->SetColor(D2D1::ColorF(0xffffff, 0.10f));
+    const float footer_top = kHeader + 2 * kRow;
+    const D2D1_COLOR_F header_tint =
+        dark_theme ? D2D1::ColorF(0xffffff, 0.14f)
+                   : D2D1::ColorF(0xffffff, 0.38f);
+    const D2D1_COLOR_F footer_tint =
+        dark_theme ? D2D1::ColorF(0xffffff, 0.17f)
+                   : D2D1::ColorF(0xffffff, 0.18f);
+    const D2D1_COLOR_F separator =
+        dark_theme ? D2D1::ColorF(0x000000, 0.24f)
+                   : D2D1::ColorF(0x000000, 0.09f);
+    const D2D1_COLOR_F edge_highlight =
+        dark_theme ? D2D1::ColorF(0xffffff, 0.06f)
+                   : D2D1::ColorF(0xffffff, 0.65f);
+    brush->SetColor(header_tint);
     dc->FillRectangle(D2D1::RectF(0, 0, kWidth, kHeader), brush.get());
-    dc->FillRectangle(D2D1::RectF(0, kHeader + 2 * kRow, kWidth, kHeight),
+    brush->SetColor(footer_tint);
+    dc->FillRectangle(D2D1::RectF(0, footer_top, kWidth, kHeight),
                          brush.get());
-    brush->SetColor(D2D1::ColorF(0xffffff, 0.075f));
-    dc->FillRectangle(D2D1::RectF(0, kHeader, kWidth, kHeader + 2 * kRow),
-                         brush.get());
+    brush->SetColor(dark_theme ? D2D1::ColorF(0xffffff, 0.075f)
+                               : D2D1::ColorF(0xffffff, 0.10f));
+    dc->FillRectangle(D2D1::RectF(0, kHeader, kWidth, footer_top), brush.get());
 
+    const D2D1_COLOR_F subtle_hover =
+        dark_theme ? D2D1::ColorF(0xffffff, 0x0f / 255.0f)
+                   : D2D1::ColorF(0x000000, 0x09 / 255.0f);
+    const D2D1_COLOR_F subtle_pressed =
+        dark_theme ? D2D1::ColorF(0xffffff, 0x0a / 255.0f)
+                   : D2D1::ColorF(0x000000, 0x06 / 255.0f);
+    const D2D1_COLOR_F text_primary =
+        dark_theme ? D2D1::ColorF(0xffffff)
+                   : D2D1::ColorF(0x000000, 0xe4 / 255.0f);
+    const D2D1_COLOR_F text_secondary =
+        dark_theme ? D2D1::ColorF(0xffffff, 0xc5 / 255.0f)
+                   : D2D1::ColorF(0x000000, 0x9e / 255.0f);
     const auto text = [&](const wchar_t* value, UINT32 length,
-                           IDWriteTextFormat* format, D2D1_RECT_F bounds) {
-      brush->SetColor(D2D1::ColorF(0xf5f5f5));
+                           IDWriteTextFormat* format, D2D1_RECT_F bounds,
+                           bool subdued = false) {
+      brush->SetColor(subdued ? text_secondary : text_primary);
       dc->DrawText(value, length, format, bounds, brush.get(),
                      D2D1_DRAW_TEXT_OPTIONS_CLIP);
     };
     if (icon_pixels && !icon_bitmap) {
+      const auto properties = D2D1::BitmapProperties(
+          D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                           D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
       winrt::check_hresult(dc->CreateBitmapFromWicBitmap(
-          icon_pixels.get(), nullptr, icon_bitmap.put()));
+          icon_pixels.get(), &properties, icon_bitmap.put()));
     }
     if (icon_bitmap) {
-      dc->DrawBitmap(icon_bitmap.get(), D2D1::RectF(12, 12, 36, 36), 1.0f,
-                       D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+      const float origin = MulDiv(12, dpi, 96) / scale;
+      const auto pixels = icon_bitmap->GetPixelSize();
+      dc->DrawBitmap(icon_bitmap.get(),
+          D2D1::RectF(origin, origin, origin + pixels.width / scale,
+                     origin + pixels.height / scale), 1.0f,
+          D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
     }
     text(L"BangumiToday", 12, heading.get(),
-           D2D1::RectF(icon_bitmap ? 48.0f : 12.0f, 0, kWidth - 12, kHeader));
+           D2D1::RectF(icon_bitmap ? 56.0f : 12.0f, 9, kWidth - 12, 29));
+    text(kVersion, static_cast<UINT32>(wcslen(kVersion)), version_label.get(),
+           D2D1::RectF(icon_bitmap ? 56.0f : 12.0f, 29, kWidth - 12, 47), true);
     for (int i = 0; i < 4; ++i) {
       const auto bounds = ButtonRect(i);
       const int state = pressed[i] ? 2 : hovered[i] ? 1 : 0;
       const bool footer = i >= 2;
       if (state) {
-        brush->SetColor(D2D1::ColorF(0xffffff, state == 2 ? 0.035f : 0.065f));
-        dc->FillRectangle(bounds, brush.get());
+        brush->SetColor(state == 2 ? subtle_pressed : subtle_hover);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(
+            D2D1::RectF(bounds.left + 4, bounds.top + 4,
+                       bounds.right - 4, bounds.bottom - 4), 4, 4), brush.get());
       }
       if (!footer) {
         text(&kGlyphs[i], 1, icon.get(),
-               D2D1::RectF(12, bounds.top, 36, bounds.bottom));
+               D2D1::RectF(12, bounds.top, 36, bounds.bottom), pressed[i]);
         text(kLabels[i], static_cast<UINT32>(wcslen(kLabels[i])), label.get(),
-               D2D1::RectF(40, bounds.top, bounds.right - 8, bounds.bottom));
+               D2D1::RectF(40, bounds.top, bounds.right - 8, bounds.bottom),
+               pressed[i]);
       } else {
         text(&kGlyphs[i], 1, icon.get(), D2D1::RectF(bounds.left, bounds.top + 2,
-               bounds.right, bounds.top + 26));
+               bounds.right, bounds.top + 26), pressed[i]);
         text(kLabels[i], static_cast<UINT32>(wcslen(kLabels[i])), footer_label.get(),
                D2D1::RectF(bounds.left, bounds.top + 26, bounds.right,
-                             bounds.bottom - 2));
+                             bounds.bottom - 2), pressed[i]);
       }
     }
-    // Separate the footer actions with a subtle, inset one-pixel divider.
-    brush->SetColor(D2D1::ColorF(0xffffff, 0.12f));
+    // Theme-aware section edges and highlights, aligned to physical pixels.
+    const float pixel = 1.0f / scale;
+    for (const float boundary : {static_cast<float>(kHeader), footer_top}) {
+      brush->SetColor(separator);
+      dc->FillRectangle(D2D1::RectF(0, boundary - pixel, kWidth, boundary),
+                         brush.get());
+      brush->SetColor(edge_highlight);
+      dc->FillRectangle(D2D1::RectF(0, boundary, kWidth, boundary + pixel),
+                         brush.get());
+    }
+    brush->SetColor(dark_theme ? D2D1::ColorF(0xffffff, 0.12f)
+                               : D2D1::ColorF(0x000000, 0.12f));
     const float divider_x = kWidth / 2.0f;
     dc->FillRectangle(D2D1::RectF(divider_x, kHeader + 2 * kRow + 8,
-        divider_x + 1.0f / scale, kHeight - 8), brush.get());
+        divider_x + pixel, kHeight - 8), brush.get());
+    const float inset = pixel / 2.0f;
+    brush->SetColor(edge_highlight);
+    dc->DrawRoundedRectangle(D2D1::RoundedRect(
+        D2D1::RectF(inset, inset, kWidth - inset, kHeight - inset),
+        kRadius - inset, kRadius - inset), brush.get(), pixel);
   } catch (...) {
     painter->EndDraw();
     throw;

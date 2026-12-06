@@ -6,10 +6,10 @@
 #include <memory>
 
 // Compact Fluent flyout: full-width heading/navigation/footer surface bands.
-// DWM supplies the Mica background, outside shadow and window border.
+// DWM supplies Mica Alt, outside shadow and a theme-aware window border.
 namespace TrayMenuLayout {
 constexpr int kWidth = 216;
-constexpr int kHeader = 48;
+constexpr int kHeader = 56;
 constexpr int kRow = 36;
 constexpr int kFooter = 56;
 constexpr int kHeight = kHeader + 2 * kRow + kFooter;
