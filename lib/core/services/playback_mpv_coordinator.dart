@@ -68,7 +68,7 @@ class PlaybackMpvCoordinator {
     required this.writeCompleted,
     required this.writeError,
     required this.readLoudnessActive,
-    required this.readAudio,
+    required this.readHiRes,
     required this.readAspectRatio,
     required this.readVideoSize,
     required this.writeGeometry,
@@ -107,7 +107,7 @@ class PlaybackMpvCoordinator {
   final void Function(bool value) writeCompleted;
   final void Function(String value) writeError;
   final bool Function() readLoudnessActive;
-  final PlaybackAudioState Function() readAudio;
+  final PlaybackHiResState Function() readHiRes;
   final double? Function() readAspectRatio;
   final Size? Function() readVideoSize;
   final void Function(double? ratio, Size? size) writeGeometry;
@@ -218,16 +218,16 @@ class PlaybackMpvCoordinator {
       created,
       context: () {
         var rect = video?.rect.value;
-        var audioState = readAudio();
+        var hiRes = readHiRes();
         return {
           'file': readSession().current?.filePath,
           'loading': readSession().loading,
           'upscale': upscale.preferredMode.name,
           'loudness': readLoudnessActive(),
-          'hires_source': audioState.isHiResSource,
-          'audio_output_mode': audio.audioOutputMode.name,
+          'hires_requested': audio.hiResEnabled,
+          'audio_exclusive_requested': audio.audioExclusiveEnabled,
           'audio_exclusive_configured': audio.exclusiveConfigured,
-          'audio_output_status': audioState.status,
+          'hires_status': hiRes.status,
           'texture': rect == null ? null : '${rect.width}x${rect.height}',
           'upscale_configured': upscaler?.configuredMode?.name,
         };

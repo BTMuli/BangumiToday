@@ -10,9 +10,8 @@ import 'native_upscale_adapter.dart';
 import 'playback_audio_metadata.dart';
 
 abstract final class PlaybackAudio {
-  static const outputModeSettingKey = 'playbackAudioOutputMode';
-  static const legacyHiResSettingKey = 'playbackHiResEnabled';
-  static const legacyExclusiveSettingKey = 'playbackAudioExclusiveEnabled';
+  static const settingKey = 'playbackHiResEnabled';
+  static const exclusiveSettingKey = 'playbackAudioExclusiveEnabled';
   static bool get supported => Platform.isWindows || Platform.isMacOS;
 
   static Future<({PlaybackAudioSource? source, PlaybackAudioOutput? output})>

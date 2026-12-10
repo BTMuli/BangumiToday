@@ -118,30 +118,6 @@ MenuFlyoutItemBase _playbackUpscaleItem(
   ),
 );
 
-List<MenuFlyoutItemBase> _playbackAudioOutputItems(
-  PlaybackStore store,
-  Future<void> Function(Future<void> Function()) run,
-) => [
-  for (var mode in PlaybackAudioOutputMode.values)
-    MenuFlyoutItemBuilder(
-      builder: (_) => ListenableBuilder(
-        listenable: store,
-        builder: (context, _) => ToggleMenuFlyoutItem(
-          text: _PlaybackMenuLabel(
-            mode.label,
-            description: mode == PlaybackAudioOutputMode.exclusive
-                ? '会影响其他应用声音'
-                : null,
-          ),
-          value: store.audioOutputMode == mode,
-          onChanged: store.canSetAudioOutputMode
-              ? (_) => unawaited(run(() => store.setAudioOutputMode(mode)))
-              : null,
-        ).build(context),
-      ),
-    ),
-];
-
 List<MenuFlyoutItemBase> _playbackSettingsItems(
   Player player,
   PlaybackStore store,
@@ -181,24 +157,27 @@ List<MenuFlyoutItemBase> _playbackSettingsItems(
           ToggleMenuFlyoutItem(
             text: _PlaybackMenuLabel(
               '响度均衡',
-              description: store.loudnessPausedForExclusive ? '独占输出下暂停' : null,
+              description: store.loudnessPausedForHiRes ? 'HiRes 输出下暂停' : null,
             ),
             value: store.loudnessEnabled,
-            onChanged: store.loudnessPausedForExclusive
+            onChanged: store.loudnessPausedForHiRes
                 ? null
                 : (enabled) =>
                       unawaited(run(() => store.setLoudnessEnabled(enabled))),
           ),
-        MenuFlyoutSubItem(
-          text: ListenableBuilder(
-            listenable: store,
-            builder: (_, _) => _PlaybackMenuLabel(
-              '输出模式',
-              description: store.audioOutputMode.label,
-            ),
+        ToggleMenuFlyoutItem(
+          text: _PlaybackMenuLabel(
+            '独占输出',
+            description: store.canEnableAudioExclusive
+                ? '保持源格式，会影响其他应用声音'
+                : '开启 HiRes 后可用',
           ),
-          showBehavior: SubItemShowAction.press,
-          items: (_) => _playbackAudioOutputItems(store, run),
+          value: store.audioExclusiveEnabled,
+          onChanged: store.canEnableAudioExclusive
+              ? (enabled) => unawaited(
+                  run(() => store.setAudioExclusiveEnabled(enabled)),
+                )
+              : null,
         ),
       ],
     ),

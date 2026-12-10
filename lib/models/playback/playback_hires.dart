@@ -47,12 +47,12 @@ class PlaybackAudioSource {
           ? 24
           : null);
 
-  /// Selected lossless decoders use s32 only for > 16 bits. An s16 container
-  /// may hold fewer than 16 encoded bits and establishes no lower bound.
+  /// These decoders select s16 for <= 16 bits and s32 for > 16 bits.
   /// s32 does not establish the exact encoded depth (e.g. FLAC 24 vs 32).
   int get minimumBits =>
       bits ??
       switch (format) {
+        's16' || 's16p' => 16,
         // FFmpeg's TrueHD parser always assigns 24, even for a 16-bit
         // recording. Its s32 output alone cannot prove a HiRes source.
         's32' || 's32p' when codec == 'truehd' => 0,
@@ -63,10 +63,7 @@ class PlaybackAudioSource {
       };
 
   bool get hiRes =>
-      lossless &&
-      sampleRate >= 44100 &&
-      minimumBits >= 16 &&
-      (sampleRate > 48000 || minimumBits > 16);
+      lossless && sampleRate > 0 && (sampleRate > 48000 || minimumBits > 16);
 
   // For unknown encoded depth, preserve the full decoder precision.
   int get requiredPrecision => bits == null
@@ -166,24 +163,13 @@ String playbackAudioRate(int rate) => rate <= 0
     ? '采样率未知'
     : '${rate / 1000 == rate ~/ 1000 ? rate ~/ 1000 : rate / 1000} kHz';
 
-enum PlaybackAudioOutputMode {
-  shared('共享输出'),
-  exclusive('独占输出');
-
-  const PlaybackAudioOutputMode(this.label);
-
-  final String label;
-
-  static PlaybackAudioOutputMode parse(String? value) =>
-      value == exclusive.name ? exclusive : shared;
-}
-
-class PlaybackAudioState {
-  const PlaybackAudioState({
+class PlaybackHiResState {
+  const PlaybackHiResState({
     this.source,
     this.output,
-    this.outputMode = PlaybackAudioOutputMode.shared,
+    this.requested = false,
     this.configured = false,
+    this.exclusiveRequested = false,
     this.supported = true,
     this.rate = 1,
     this.failure,
@@ -191,32 +177,14 @@ class PlaybackAudioState {
 
   final PlaybackAudioSource? source;
   final PlaybackAudioOutput? output;
-  final PlaybackAudioOutputMode outputMode;
+  final bool requested;
   final bool configured;
+  final bool exclusiveRequested;
   final bool supported;
   final double rate;
   final String? failure;
 
-  bool get exclusiveRequested =>
-      outputMode == PlaybackAudioOutputMode.exclusive;
-
-  bool get isHiResSource => source?.hiRes ?? false;
-
-  String get sourceStatus {
-    var input = source;
-    if (input == null) return '等待当前音轨参数';
-    if (input.hiRes) return 'Hi-Res 无损音源';
-    if (!input.lossless) {
-      return input.lossy ? '有损音源' : '音源无损属性无法确认';
-    }
-    if (input.sampleRate <= 0 || input.minimumBits == 0) {
-      return '音源解析度无法确认';
-    }
-    return '普通解析度无损音源';
-  }
-
-  String get sourceTooltip =>
-      '音源：${source?.description ?? '等待检测'}\n$sourceStatus';
+  bool get available => supported && (source?.hiRes ?? false);
 
   /// Device failures must still recover while playing at a different rate.
   String? get deviceMismatch {
@@ -225,21 +193,12 @@ class PlaybackAudioState {
     if (input == null || actual == null || actual.sampleRate <= 0) {
       return '等待输出设备参数';
     }
-    if (!const {
-      'wasapi',
-      'coreaudio',
-      'coreaudio_exclusive',
-    }.contains(actual.driver)) {
-      return '当前输出设备不支持此输出模式';
+    if (!const {'wasapi', 'coreaudio'}.contains(actual.driver)) {
+      return '当前输出设备不支持此 HiRes 模式';
     }
-    var exclusive = switch (actual.driver) {
-      'wasapi' => actual.exclusive,
-      'coreaudio_exclusive' => true,
-      _ => false,
-    };
-    if (exclusive != exclusiveRequested) {
+    if (actual.driver == 'wasapi' && actual.exclusive != exclusiveRequested) {
       var mode = exclusiveRequested ? '独占' : '共享';
-      return exclusive == null ? '等待设备$mode格式确认' : '设备未进入$mode输出';
+      return actual.exclusive == null ? '等待设备$mode格式确认' : '设备未进入$mode输出';
     }
     // A shared device uses the system mix format. Conversion is reported as
     // a fidelity limitation, not a device failure requiring audio recovery.
@@ -250,12 +209,12 @@ class PlaybackAudioState {
     var input = source;
     var actual = output;
     if (input == null || actual == null) return null;
-    if (actual.sampleRate != input.sampleRate) return '输出未保持源采样率';
+    if (actual.sampleRate != input.sampleRate) return '设备未保持源采样率';
     if (input.requiredPrecision == 0 ||
         actual.precision < input.requiredPrecision) {
-      return '输出精度不足或无法确认';
+      return '设备输出精度不足或无法确认';
     }
-    if (actual.channels != input.channels) return '输出未保持源声道数';
+    if (actual.channels != input.channels) return '设备未保持源声道数';
     return null;
   }
 
@@ -263,26 +222,31 @@ class PlaybackAudioState {
       deviceMismatch ?? _formatMismatch ?? (rate == 1 ? null : '倍速播放中');
 
   bool get active =>
-      supported &&
-      (!exclusiveRequested || configured) &&
+      requested &&
+      configured &&
+      available &&
       failure == null &&
       outputMismatch == null;
 
   String get status {
-    if (!supported) return '当前平台不支持切换音频输出模式';
-    if (failure != null) return '${outputMode.label}失败：$failure';
-    var mode = outputMode.label;
-    if (source == null) return '$mode · 等待当前音轨参数';
-    if (exclusiveRequested && !configured) return '正在切换$mode';
+    if (!supported) return '当前平台不支持 HiRes 输出';
+    if (source == null) return '等待当前音轨参数';
+    if (!source!.lossless) return '当前音轨未确认为 HiRes 无损音源';
+    if (!source!.hiRes) {
+      return source!.minimumBits == 0 ? '源精度无法确认' : '当前音源为普通解析度';
+    }
+    if (!requested) return 'HiRes 音源 · 点击启用 HiRes';
+    if (failure != null) return 'HiRes 输出失败：$failure';
+    var mode = exclusiveRequested ? '独占输出' : '共享输出';
+    if (!configured) return '正在切换 HiRes $mode';
     var mismatch = outputMismatch;
     return mismatch == null
-        ? exclusiveRequested
-              ? '$mode · 播放器输出格式与音源一致'
-              : '$mode · 使用系统混音'
-        : '$mode · $mismatch';
+        ? 'HiRes 已启用 · $mode · 保持源采样率和精度'
+        : 'HiRes $mode · $mismatch';
   }
 
   String get tooltip =>
       '音源：${source?.description ?? '等待检测'}\n'
-      '输出：${output?.description ?? '等待设备参数'}\n$status';
+      '输出：${output?.description ?? '等待设备参数'}\n$status'
+      '${requested ? '\n点击关闭 HiRes' : ''}';
 }
