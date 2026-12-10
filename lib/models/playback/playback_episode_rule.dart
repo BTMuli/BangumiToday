@@ -33,13 +33,17 @@ class PlaybackEpisodeRule {
 
   bool appliesTo(String file) => expression.hasMatch(filename(file));
 
+  /// The stored chapter type 0 is the main series; other types may start at 0.
+  static bool isValidTargetNumber(double number, {required int type}) =>
+      number.isFinite && (type == 0 ? number > 0 : number >= 0);
+
   double? numberFor(String file) {
     var matches = expression.allMatches(filename(file)).toList();
     if (matches.length != 1 || matches.single.groupCount < 1) return null;
     var number = double.tryParse(matches.single[1] ?? '');
     if (number == null) return null;
     var result = number + offset;
-    return result.isFinite && result > 0 ? result : null;
+    return isValidTargetNumber(result, type: type) ? result : null;
   }
 
   factory PlaybackEpisodeRule.fromJson(Map<String, dynamic> value) =>

@@ -119,6 +119,46 @@ void main() {
       );
     });
 
+    test('OAD01 可以用负偏移映射到特别篇 0，且不匹配正篇文件', () {
+      const file =
+          r'D:\Bangumi\补\山田君与7个魔女\[Snow-Raws] 山田くんと7人の魔女\'
+          '[Snow-Raws] 山田くんと7人の魔女 OAD01 '
+          '(DVD 1280x720 HEVC-YUV420P10 FLAC).mkv';
+      var number = episodeRuleNumbers(file).singleWhere((n) => n.text == '01');
+      var rule = PlaybackEpisodeRule(
+        id: 'yamada-oad',
+        subject: 1,
+        pattern: generateEpisodeRulePattern(file, number),
+        offset: 0 - number.number,
+        type: 1,
+        exampleFile: file,
+      );
+
+      expect(rule.offset, -1);
+      expect(rule.numberFor(file), 0);
+      expect(rule.numberFor(file.replaceFirst('OAD01', 'OAD02')), 1);
+      expect(rule.numberFor(file.replaceFirst('OAD01', 'OAD00')), isNull);
+      expect(rule.appliesTo(file.replaceFirst('OAD01', '- 01')), isFalse);
+    });
+
+    test('正篇规则仍不匹配映射到 0 的文件', () {
+      const file = 'Anime - 01.mkv';
+      var rule = PlaybackEpisodeRule(
+        id: 'main',
+        subject: 1,
+        pattern: generateEpisodeRulePattern(
+          file,
+          episodeRuleNumbers(file).single,
+        ),
+        offset: -1,
+        type: 0,
+        exampleFile: file,
+      );
+
+      expect(rule.numberFor(file), isNull);
+      expect(rule.numberFor('Anime - 02.mkv'), 1);
+    });
+
     test('小数集数后的分辨率不会影响规则及集数偏移', () {
       const file = 'Anime.S02E13.5.1080p.WEB-DL.mkv';
       var number = episodeRuleNumbers(

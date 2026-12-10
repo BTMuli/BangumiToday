@@ -112,8 +112,7 @@ class _SubjectEpisodeRulesDialogState
       var target = double.tryParse(_target.text.trim());
       if (_number == null ||
           target == null ||
-          !target.isFinite ||
-          target <= 0) {
+          !PlaybackEpisodeRule.isValidTargetNumber(target, type: _type.value)) {
         _error = '请输入目标集数，并选择文件名中表示集数的数字。';
         return;
       }
