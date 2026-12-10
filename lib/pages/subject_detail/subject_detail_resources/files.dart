@@ -1,5 +1,23 @@
 part of '../subject_detail_resources.dart';
 
+extension on SubjectLocalFileFilter {
+  String get label => switch (this) {
+    SubjectLocalFileFilter.all => '全部',
+    SubjectLocalFileFilter.video => '视频',
+    SubjectLocalFileFilter.subtitle => '字幕',
+    SubjectLocalFileFilter.image => '图像',
+    SubjectLocalFileFilter.other => '其他',
+  };
+
+  IconData get icon => switch (this) {
+    SubjectLocalFileFilter.all => MdiIcons.fileMultipleOutline,
+    SubjectLocalFileFilter.video => MdiIcons.fileVideoOutline,
+    SubjectLocalFileFilter.subtitle => MdiIcons.subtitlesOutline,
+    SubjectLocalFileFilter.image => MdiIcons.imageOutline,
+    SubjectLocalFileFilter.other => MdiIcons.fileOutline,
+  };
+}
+
 extension _ResourceFiles on _SubjectDetailResourcesState {
   void _applyFiles(SubjectLocalFiles snapshot) {
     _files = snapshot.files;
@@ -52,6 +70,7 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
         label: '选择目录',
       );
     }
+    var visibleFiles = _files.where(_fileFilter.includes).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -63,10 +82,22 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
               SelectableText(directory, style: BTTypography.caption(context)),
               const SizedBox(height: 8),
               Wrap(
-                spacing: 8,
+                spacing: 6,
                 runSpacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
+                  BTIconToggleGroup<SubjectLocalFileFilter>(
+                    value: _fileFilter,
+                    options: [
+                      for (var filter in SubjectLocalFileFilter.values)
+                        BTIconToggleOption(
+                          value: filter,
+                          label: filter.label,
+                          icon: filter.icon,
+                        ),
+                    ],
+                    onChanged: (filter) => _update(() => _fileFilter = filter),
+                  ),
                   _iconAction(
                     '刷新文件',
                     FluentIcons.refresh,
@@ -105,16 +136,20 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
               ? _emptyState(_fileError!, action: _refreshFiles, label: '重试')
               : _files.isEmpty
               ? _emptyState(_refreshingFiles ? '正在读取下载目录…' : '下载目录中暂无文件')
+              : visibleFiles.isEmpty
+              ? _emptyState('没有${_fileFilter.label}文件')
               : ListView.separated(
-                  key: PageStorageKey(
-                    'subject-${widget.subjectId}-files-$directory',
-                  ),
+                  key: PageStorageKey((
+                    widget.subjectId,
+                    directory,
+                    _fileFilter,
+                  )),
                   primary: false,
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                  itemCount: _files.length,
+                  itemCount: visibleFiles.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 8),
                   itemBuilder: (_, index) =>
-                      _buildFile(directory, _files[index]),
+                      _buildFile(directory, visibleFiles[index]),
                 ),
         ),
       ],
