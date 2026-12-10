@@ -2,6 +2,9 @@
 import 'dart:async';
 import 'dart:io';
 
+// Flutter imports:
+import 'package:flutter/services.dart';
+
 // Package imports:
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
@@ -66,6 +69,11 @@ class _Repository extends Fake implements BTBangumiRepository {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+  var messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
   late Directory tempRoot;
   late Directory cacheDirectory;
   late _Repository repository;
@@ -77,8 +85,19 @@ void main() {
     );
     await tempRoot.create(recursive: true);
     cacheDirectory = await tempRoot.createTemp('cache-');
+    messenger.setMockMethodCallHandler(pathProvider, (call) async {
+      expect(call.method, 'getApplicationCacheDirectory');
+      return cacheDirectory.path;
+    });
     Hive.init(cacheDirectory.path);
     await BTCacheManager.instance.init();
+    expect(
+      path.isWithin(
+        cacheDirectory.absolute.path,
+        Hive.box<dynamic>('app_cache').path!,
+      ),
+      isTrue,
+    );
   });
 
   setUp(() async {
@@ -89,6 +108,7 @@ void main() {
 
   tearDownAll(() async {
     await Hive.close();
+    messenger.setMockMethodCallHandler(pathProvider, null);
     if (!path.isWithin(tempRoot.absolute.path, cacheDirectory.absolute.path)) {
       throw StateError('test cache must remain inside its temporary directory');
     }
