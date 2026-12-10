@@ -1,3 +1,6 @@
 [submodule "repos/bt_download"]
 	path = repos/bt_download
 	url = git@github.com:BTMuli/bt_download.git
+[submodule "repos/bt_lan"]
+	path = repos/bt_lan
+	url = https://github.com/BTMuli/bt_lan.git
