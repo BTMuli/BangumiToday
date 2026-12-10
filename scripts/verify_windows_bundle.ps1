@@ -43,6 +43,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $bundleRoot 'bangumi_today.exe') -Pa
     throw "BangumiToday executable is missing from the Windows bundle: $bundleRoot"
 }
 
+if (-not (Test-Path -LiteralPath (Join-Path $bundleRoot 'bt_lan/bt_lan.exe') -PathType Leaf)) {
+    throw "Bundled bt_lan service is missing from: $bundleRoot"
+}
+
 $engineRoot = Join-Path $bundleRoot 'bt_download'
 $engineRoot = Resolve-ExistingDirectory -Path $engineRoot -Description 'Bundled bt_download runtime'
 

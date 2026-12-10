@@ -90,6 +90,7 @@ set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
 # The AnimeJaNai shim and its inference package install next to the executable,
 # so this include has to follow the bundle directory definitions above.
 include(cmake/playback_inference.cmake)
+include(cmake/bt_lan.cmake)
 
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
         COMPONENT Runtime)

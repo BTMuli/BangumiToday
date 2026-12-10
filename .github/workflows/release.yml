@@ -28,6 +28,12 @@ jobs:
       - name: 初始化 MSVC 环境
         uses: ilammy/msvc-dev-cmd@v1
 
+      - name: 初始化 Go 环境
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: repos/bt_lan/go.mod
+          cache: false
+
       - name: 初始化 Flutter 环境
         # 固定旧版引擎，规避 Windows ANGLE 多引擎渲染竞争。
         # https://github.com/flutter/flutter/issues/197347
