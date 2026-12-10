@@ -78,12 +78,14 @@ framework hashes must not be compared directly to already-signed binary hashes.
 vf=@bt-janai:bt_animejanai=slot=1:conf=<mpv-quoted absolute config>:fps=0:rate=1
 ```
 
-The UTF-8 config has exactly these absolute paths and a lowercase manifest hash:
+The UTF-8 config has exactly these absolute paths, a lowercase manifest hash,
+and a nonzero unsigned decimal prepared-model token:
 
 ```ini
 lib=/path/to/libbt_animejanai.dylib
 cache=/writable/model-cache
 manifest_sha256=<64 lowercase hex digits>
+prepared_model=<reserved process-local token after preparation completes>
 model_slot1_720=/path/to/performance-720.mlmodelc
 model_slot1_1080=/path/to/performance-1080.mlmodelc
 model_slot2_720=/path/to/balanced-720.mlmodelc
@@ -104,9 +106,40 @@ Hardware contexts describe the output geometry and retain the decoder device.
 Pixel buffers are released through FFmpeg reference counting, so outstanding
 output frames may safely outlive the filter/model instance.
 
+Before starting its background worker, Dart calls `bt_aji_macos_reserve_prepared`
+to reserve a process-local token. The worker calls `bt_aji_macos_prepare_reserved`
+to load a FastPrediction / Infrequent model and warm one prediction with a
+defined zero input, then fills that reserved slot. Current playback continues
+during this work; the first preparation can take tens of seconds. The filter
+is installed only after preparation completes. The required
+`prepared_model` token refers to that live model in the same process and cannot
+be reused by another process. The filter calls only `bt_aji_macos_create_prepared`,
+which validates the model path, manifest, feature names and dimensions, then
+allocates per-filter frame resources without reloading or specializing the
+model. Missing, released or mismatched tokens fail explicitly. A pending slot
+is checked with `try_lock` and fails immediately instead of blocking the playback
+thread on model preparation. `bt_aji_macos_prepare` remains a synchronous
+reserve-and-prepare convenience entry point. The separate
+`bt_aji_macos_create` entry point retains the default optimization strategy for
+standalone probes; the production filter does not fall back to it.
+
+The native registry and active contexts retain the shared model independently.
+Releasing its token removes the registry reference without invalidating an
+existing context. Contexts sharing a model serialize model calls, while keeping
+their tensors, output backings and output pools separate. Each Player retains
+one prepared model across AI off/on toggles; replacing the model or closing the
+Player releases its token. Cancelling pending preparation or closing the Player
+immediately calls `bt_aji_macos_release_prepared` to remove its reserved slot,
+without waiting for Core ML or the worker result. A running worker holds its own
+`shared_ptr` to that slot until specialization finishes; it can fill only that
+slot and cannot register a cancelled token again. Its eventual model is then
+destroyed even if the Flutter engine has shut down and the result callback can
+no longer run.
+
 `fps` is retained frames per wall-clock second; effective media sampling
-frequency is `fps / rate`. Rates at or below 1 keep every frame. A zero FPS with
-a rate above 1 uses frame-index sampling while source cadence is unknown. A
+frequency is `fps / rate`. A positive FPS selects frames even at normal or slow
+playback speed. Zero FPS keeps every frame at rates at or below 1, and uses
+frame-index sampling at rates above 1 while source cadence is unknown. A
 discarded frame produces no output; raw and 2× frames are never interleaved.
 `vf-command bt-janai frame-rate '<fps>,<rate>'` updates sampling without replacing
 the model; mpv's original `vf.params` is not rewritten by runtime commands.
@@ -119,3 +152,22 @@ Metal conversion stages only. `predictionMs` is Core ML prediction wall time;
 `processingMs` is the complete synchronous shim call. They must not be labelled
 as GPU inference time. Core ML can copy tensors internally; the bridge never
 claims end-to-end zero-copy.
+
+The Core ML coordinator first adapts pre-inference sampling to complete
+`processingMs`. Two fresh over-budget samples lower the retained wall cadence
+with 15% headroom, selecting an integer divisor of source FPS times playback
+speed. For example, 24-FPS input with 50 / 90-ms processing selects 12 / 8 FPS
+at normal speed. Two consecutive windows with excessive VO drops also lower
+one divisor before considering fallback, even when inference meets its budget.
+Successful `frame-rate` updates start a four-second recovery grace period so
+queued frames and A/V catch-up do not count as a new performance failure.
+Eight consecutive good samples without presentation pressure and with 30%
+headroom at the next rate recover one divisor at a time. Changes use the existing
+`frame-rate` command without reloading the model, modifying timestamps or changing audio
+speed. Unknown source FPS is not guessed; Windows keeps its existing policy.
+
+The lowest adaptive rate stays at or above 4 wall FPS. If no lower rate remains,
+three consecutive windows still over budget or with excessive VO drops use
+the existing fallback to ordinary playback; severe stalls retain that protection.
+Pause, buffering, preparation, seek resets, long sample gaps and the recovery grace period keep
+inactive samples out of this decision. Model/media replacement clears capacity.

@@ -1,7 +1,7 @@
 # macOS AnimeJaNai 帧桥
 
-独立的 arm64 `libbt_animejanai.dylib`，仅通过 `aji_macos.h` 中的 C ABI
-与自编 mpv 滤镜连接。项目与库均要求 macOS 15.0 或更高版本，固定模型使用
+独立的 arm64 `libbt_animejanai.dylib`，通过 `aji_macos.h` 中的 C ABI
+连接 Dart 后台 worker 与自编 mpv 滤镜。项目与库均要求 macOS 15.0 或更高版本，固定模型使用
 Core ML specification 9；创建推理上下文时也会检查系统版本。
 
 输入限 IOSurface 承载的 1280×720 / 1920×1080、BT.709 SDR、video-range
@@ -21,7 +21,7 @@ CVPixelBuffer YUV → Metal BT.709 转换 → IOSurface FP16 NCHW
 `AVFrame` 元数据也应标记 center。没有帧时序修改，flush 由 `reset` 清理缓存。
 
 张量采用 `OneComponent16Half` pixel buffer，NCHW 通道映射为 `W×3H` 纹理。
-Metal 与 Core ML 共享 IOSurface，正常路径不访问张量的 CPU 指针；检查实际
+Metal 与 Core ML 共享 IOSurface，正常帧处理不访问张量的 CPU 指针；检查实际
 row pitch 与 `MLMultiArray.strides`，避免将有行填充的存储当成紧密排列。
 
 Core ML 可以忽略 `outputBackings`；此时按返回张量的实际 strides 拷贝到
@@ -30,15 +30,66 @@ Core ML 可以忽略 `outputBackings`；此时按返回张量的实际 strides �
 `output_backing_used`、GPU 转换时间和预测时间用于观察，不替代持续吞吐测量。
 输出池分配阈值限制当前格式的在途 buffer，耗尽时明确返回错误，不等待下游释放。
 
-模型准备阶段将锁定图两端的多步重排替换为原生 `pixel_unshuffle(2)` /
+离线转换阶段将锁定图两端的多步重排替换为原生 `pixel_unshuffle(2)` /
 `pixel_shuffle(4)`，净放大仍为 2×，CRD 通道顺序及学习权重不变。
-运行时保持 `MLComputeUnitsAll` 和原有累加精度。FastPrediction 的 M2 热态吞吐
-更好，但首次 specialization 曾耗时 6–32 秒；在后台准备接入前保留默认策略，
-避免超过播放器的 3 秒输出确认窗口。
+运行时保持 `MLComputeUnitsAll` 和原有累加精度。生产链路先调用
+`bt_aji_macos_reserve_prepared` 预留进程内 token，再由后台 worker 调用
+`bt_aji_macos_prepare_reserved`，使用 FastPrediction / Infrequent 加载模型并执行
+一次预测预热。预热以 CPU 清零新分配的输入张量，完成后才将模型填入预留 slot；
+首次准备可能持续数十秒，期间继续当前播放，模型准备完成后才安装 AI 滤镜。
+`bt_aji_macos_prepare` 则提供同步预留并准备的组合入口。
+
+滤镜配置的必需字段 `prepared_model` 是上述 token 的无符号十进制表示，不能跨进程
+复用。生产滤镜只调用 `bt_aji_macos_create_prepared`，检查模型路径、清单摘要、
+特征名称及尺寸与 token 一致，分配独立帧资源，但不重新加载或特化模型；缺失、
+已释放或不匹配的 token 明确失败。尚在准备的 slot 使用 `try_lock` 检查并立即失败，
+不阻塞播放线程等待后台模型。`bt_aji_macos_create` 保留默认优化策略，供独立
+探针使用，不作为生产滤镜的回退路径。
+
+注册表和活动 context 各自保留共享模型的引用。`bt_aji_macos_release_prepared`
+移除注册表引用后，已有 context 仍可继续预测；最后一个引用释放后才销毁模型。
+使用同一模型的 context 串行调用模型，输出 backing、张量和输出池各自独立。
+每个播放器保留一个已准备模型，关闭 AI 后再次开启可复用；替换模型或关闭播放器时
+释放其 token。取消后台准备或关闭播放器时，立即调用
+`bt_aji_macos_release_prepared` 移除预留 slot，无需等待 Core ML 完成或 worker
+返回结果。已开始的 worker 自持 slot 的 `shared_ptr`，无法中断的特化完成后
+自然释放最终模型，且不能重新注册已取消的 token；即使 Flutter engine 已关闭、
+结果回调无法送达，也不依赖回调清理模型。
 
 调用方检查所有返回值，任何模型、GPU、色彩或预算错误都应保留普通播放。
 同一 context 的操作内部串行化；`close` 必须由调用方安排在所有操作结束之后。
 不允许把输入的 HDR、非方形像素、旋转或隔行元数据伪标为 BT.709 SDR。
+播放器按完整 `processingMs` 自动调整推理前的选帧：两个新样本连续超预算时，
+以 15% 余量估算能力，并按源帧率及播放速度的整数分频降低保留帧率；
+24 FPS、50 / 90 ms 的例子分别降为 12 / 8 FPS。正常 1× 同样适用，
+通过原生 `frame-rate` 命令原位调整，保留输入 PTS，不重载模型或改变音频速度。
+渲染端 VO 掉帧连续两个窗口超过阈值时，同样先按整数分频降低一档，
+不因旧的 1% 掉帧阈值直接关闭 AI。原位改档命令成功后，留出 4 秒恢复期，
+让既有队列和音画同步追赶完成；恢复期后的新窗口才参与判定。
+恢复需要八个连续好样本，渲染端也不能有掉帧压力；新档保留 30% 余量，
+每次只升一档。最低自动抽帧档不低于 4 个 wall FPS；无法继续降档时仍
+连续三个窗口不满足预算或渲染要求，或严重停顿时，才恢复普通播放。
+暂停、缓冲、准备期、跳转与长采样间隔不积累旧证据；模型及媒体替换清空已测能力，
+未知源帧率时不推断采样频率。Windows 保持原有倍速抽帧策略。
+
+## 无界面测量（2026-12-10）
+
+Apple M2 上使用同一合成高频 NV12 帧，原策略与后台预热 FastPrediction
+串行对比；每组额外预热 5 帧、测量 45 帧，每次释放输出。耗时包括两次
+Metal 转换、Core ML 预测及同步等待，不含解码、字幕、mpv / Flutter 渲染。
+
+| 输入 / 模型 | 默认 → FastPrediction P50 | 帧桥吞吐 |
+| --- | ---: | ---: |
+| 720p Performance | 40.8 → 24.8 ms | 25.3 → 40.8 FPS |
+| 1080p Performance | 72.5 → 50.3 ms | 13.7 → 20.1 FPS |
+| 720p Balanced | 59.8 → 38.1 ms | 16.7 → 25.8 FPS |
+| 1080p Balanced | 131.9 → 87.9 ms | 7.5 → 11.3 FPS |
+
+四组各检查 NV12 / P010，共八组输出与默认策略逐像素一致，均采用输出 backing，
+正常帧路径显式 CPU 复制为零。首次试跑模型准备约 4.8–22.4 秒；复用已预热模型
+创建 context 约 0.5–6.1 ms。已验证跨线程准备、共享模型并发 context、释放 token
+后活动 context 继续预测、未完成准备的即时取消及 Dart worker 事件循环响应。
+这些是短时合成帧结果，受系统缓存、后台负载和温度影响，不代表端到端实时帧率。
 
 独立构建（不构建或启动应用）：
 
