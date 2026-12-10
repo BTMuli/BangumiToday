@@ -14,8 +14,11 @@ import 'package:url_launcher/url_launcher.dart';
 // Project imports:
 import '../../core/services/bt_lan/lan_service.dart';
 import '../../core/services/bt_lan/lan_share.dart';
+import '../../core/theme/bt_theme.dart';
 import '../../database/app/app_config.dart';
 import '../../ui/bt_infobar.dart';
+import '../../widgets/common/bt_animations.dart';
+import '../../widgets/common/bt_buttons.dart';
 import '../../widgets/common/bt_setting_section.dart';
 
 class AppConfigLanWidget extends StatefulWidget {
@@ -35,6 +38,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
   bool _loaded = false;
   bool _scanned = false;
   bool _choosing = false;
+  int _role = 0;
 
   @override
   void initState() {
@@ -188,120 +192,271 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: 12,
               children: [
-                Row(
-                  children: [
-                    const Expanded(child: Text('发送端')),
-                    Text(_service.publishing ? '正在发布' : '未发布'),
-                    const SizedBox(width: 8),
-                    _action(
-                      label: _service.changingPublisher
-                          ? '正在更新发布状态'
-                          : _service.publishing
-                          ? '停止发布'
-                          : '开始发布',
-                      icon: _service.publishing
-                          ? FluentIcons.stop
-                          : FluentIcons.play,
-                      loading: _service.changingPublisher,
-                      onPressed:
-                          !_loaded || _choosing || _service.changingPublisher
-                          ? null
-                          : _togglePublishing,
-                    ),
-                  ],
-                ),
-                const Text(
-                  '请先在系统中为目录配置 SMB 共享与权限。'
-                  '停止发布只停止设备发现，不会关闭系统共享。',
-                ),
-                _field('设备名称', _name, editable),
-                InfoLabel(
-                  label: '本地共享目录',
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextBox(controller: _directory, readOnly: true),
-                      ),
-                      const SizedBox(width: 8),
-                      _action(
-                        label: '选择已配置 SMB 共享的目录',
-                        icon: FluentIcons.folder_open,
-                        loading: _choosing,
-                        onPressed: editable ? _chooseDirectory : null,
-                      ),
-                    ],
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: BTSegmentedControl(
+                    selectedIndex: _role,
+                    options: const ['我是发送端', '我是接收端'],
+                    onChanged: (value) => setState(() => _role = value),
                   ),
                 ),
-                _field('系统中的 SMB 共享名', _share, editable),
-                ToggleSwitch(
-                  checked: _writable,
-                  content: const Text('声明为可写（实际权限由 SMB 决定）'),
-                  onChanged: editable
-                      ? (value) => setState(() => _writable = value)
-                      : null,
-                ),
-                if (_service.publisherError case var error?)
-                  InfoBar(title: Text(error), severity: InfoBarSeverity.error),
-                const Divider(),
-                const Text('接收端'),
-                InfoLabel(
-                  label: '发送端 IPv4 地址（留空自动发现）',
-                  child: Row(
+                if (_role == 0) ...[
+                  Row(
                     children: [
                       Expanded(
-                        child: TextBox(
-                          controller: _host,
-                          enabled: !_service.scanning,
-                          onSubmitted: _service.scanning
-                              ? null
-                              : (_) => _discover(),
+                        child: Wrap(
+                          spacing: 16,
+                          runSpacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (_service.publishing) ...[
+                              const _PublishingStatus(),
+                              const _PublisherAddresses(),
+                            ] else
+                              const Text('未发布'),
+                          ],
                         ),
                       ),
                       const SizedBox(width: 8),
                       _action(
-                        label: _service.scanning ? '正在查找共享' : '查找共享',
-                        icon: FluentIcons.search,
-                        loading: _service.scanning,
-                        onPressed: _service.scanning ? null : _discover,
+                        label: _service.changingPublisher
+                            ? '正在更新发布状态'
+                            : _service.publishing
+                            ? '停止发布'
+                            : '开始发布',
+                        icon: _service.publishing
+                            ? FluentIcons.stop
+                            : FluentIcons.play,
+                        loading: _service.changingPublisher,
+                        onPressed:
+                            !_loaded || _choosing || _service.changingPublisher
+                            ? null
+                            : _togglePublishing,
                       ),
                     ],
                   ),
-                ),
-                for (var peer in _service.peers)
-                  ListTile(
-                    title: Text('${peer.deviceName} · ${peer.shareName}'),
-                    subtitle: Text(
-                      '${peer.address} · '
-                      '${peer.writable ? '声明可写' : '声明只读'}',
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
+                  const Text(
+                    '请先在系统中为目录配置 SMB 共享与权限。'
+                    '停止发布只停止设备发现，不会关闭系统共享。',
+                  ),
+                  _field('设备名称', _name, editable),
+                  InfoLabel(
+                    label: '本地共享目录',
+                    child: Row(
                       children: [
-                        _action(
-                          label: '打开 SMB 共享（由系统验证访问权限）',
-                          icon: FluentIcons.open_folder_horizontal,
-                          onPressed: () => _open(peer),
+                        Expanded(
+                          child: TextBox(
+                            controller: _directory,
+                            readOnly: true,
+                          ),
                         ),
+                        const SizedBox(width: 8),
                         _action(
-                          label: '复制共享地址',
-                          icon: FluentIcons.copy,
-                          onPressed: () => _copy(peer),
+                          label: '选择已配置 SMB 共享的目录',
+                          icon: FluentIcons.folder_open,
+                          loading: _choosing,
+                          onPressed: editable ? _chooseDirectory : null,
                         ),
                       ],
                     ),
                   ),
-                if (_scanned && _service.peers.isEmpty)
-                  const Text(
-                    '未发现共享。可输入发送端 IP 重试，'
-                    '并检查两端网络与 UDP 45839 防火墙规则。',
+                  _field('系统中的 SMB 共享名', _share, editable),
+                  ToggleSwitch(
+                    checked: _writable,
+                    content: const Text('声明为可写（实际权限由 SMB 决定）'),
+                    onChanged: editable
+                        ? (value) => setState(() => _writable = value)
+                        : null,
                   ),
-                const Text(
-                  '登录并挂载共享后，可在现有目录选择器中选择网络盘目录。'
-                  '发现结果不代表已获得访问权限。',
-                ),
+                  if (_service.publisherError case var error?)
+                    InfoBar(
+                      title: Text(error),
+                      severity: InfoBarSeverity.error,
+                    ),
+                ] else ...[
+                  InfoLabel(
+                    label: '发送端 IPv4 地址（留空自动发现）',
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: TextBox(
+                            controller: _host,
+                            enabled: !_service.scanning,
+                            onSubmitted: _service.scanning
+                                ? null
+                                : (_) => _discover(),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _action(
+                          label: _service.scanning ? '正在查找共享' : '查找共享',
+                          icon: FluentIcons.search,
+                          loading: _service.scanning,
+                          onPressed: _service.scanning ? null : _discover,
+                        ),
+                      ],
+                    ),
+                  ),
+                  for (var peer in _service.peers)
+                    ListTile(
+                      title: Text('${peer.deviceName} · ${peer.shareName}'),
+                      subtitle: Text(
+                        '${peer.address} · '
+                        '${peer.writable ? '声明可写' : '声明只读'}',
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _action(
+                            label: '打开 SMB 共享（由系统验证访问权限）',
+                            icon: FluentIcons.open_folder_horizontal,
+                            onPressed: () => _open(peer),
+                          ),
+                          _action(
+                            label: '复制共享地址',
+                            icon: FluentIcons.copy,
+                            onPressed: () => _copy(peer),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (_scanned && _service.peers.isEmpty)
+                    const Text(
+                      '未发现共享。可输入发送端 IP 重试，'
+                      '并检查两端网络与 UDP 45839 防火墙规则。',
+                    ),
+                  const Text(
+                    '登录并挂载共享后，可在现有目录选择器中选择网络盘目录。'
+                    '发现结果不代表已获得访问权限。',
+                  ),
+                ],
               ],
             ),
           ),
+        ],
+      );
+    },
+  );
+}
+
+class _PublishingStatus extends StatelessWidget {
+  const _PublishingStatus();
+
+  @override
+  Widget build(BuildContext context) {
+    var color = BTColors.successLight(context);
+    var dot = SizedBox.square(
+      dimension: 8,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: color,
+          shape: BoxShape.circle,
+          boxShadow: [
+            BoxShadow(
+              color: color.withValues(alpha: 0.4),
+              blurRadius: 6,
+              spreadRadius: 1,
+            ),
+          ],
+        ),
+      ),
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      spacing: 8,
+      children: [
+        if (MediaQuery.disableAnimationsOf(context))
+          dot
+        else
+          RepaintBoundary(
+            child: BTPulseAnimation(minScale: 0.8, maxScale: 1.2, child: dot),
+          ),
+        Text(
+          '正在发布',
+          style: TextStyle(color: color, fontWeight: FontWeight.w600),
+        ),
+      ],
+    );
+  }
+}
+
+class _PublisherAddresses extends StatefulWidget {
+  const _PublisherAddresses();
+
+  @override
+  State<_PublisherAddresses> createState() => _PublisherAddressesState();
+}
+
+class _PublisherAddressesState extends State<_PublisherAddresses> {
+  late Future<List<NetworkInterface>> _interfaces = _readInterfaces();
+
+  Future<List<NetworkInterface>> _readInterfaces() =>
+      NetworkInterface.list(type: InternetAddressType.IPv4);
+
+  Future<void> _copyAddress(String address) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: address));
+      if (mounted) await BtInfobar.success(context, '已复制，可在接收端粘贴查找');
+    } catch (error) {
+      if (mounted) await BtInfobar.error(context, '复制发送端地址失败：$error');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<List<NetworkInterface>>(
+    future: _interfaces,
+    builder: (context, snapshot) {
+      var addresses = <String, String>{
+        for (var interface in snapshot.data ?? <NetworkInterface>[])
+          for (var address in interface.addresses)
+            if (!address.isLoopback && isLanAddress(address.address))
+              address.address: interface.name,
+      };
+      var loading = snapshot.connectionState != ConnectionState.done;
+      return Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 8,
+        children: [
+          for (var address in addresses.entries)
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 4,
+              children: [
+                Tooltip(
+                  message: address.value,
+                  child: SelectableText(address.key),
+                ),
+                Tooltip(
+                  message:
+                      '复制 ${address.key}（${address.value}），'
+                      '在接收端粘贴查找',
+                  child: IconButton(
+                    onPressed: () => _copyAddress(address.key),
+                    icon: const Icon(FluentIcons.copy, size: 18),
+                  ),
+                ),
+              ],
+            ),
+          if (addresses.isEmpty)
+            Tooltip(
+              message: loading
+                  ? '正在获取本机地址'
+                  : snapshot.hasError
+                  ? '读取本机地址失败，点击重试'
+                  : '未找到局域网 IPv4 地址，检查网络连接后点击重试',
+              child: IconButton(
+                onPressed: loading
+                    ? null
+                    : () => setState(() => _interfaces = _readInterfaces()),
+                icon: SizedBox.square(
+                  dimension: 18,
+                  child: loading
+                      ? const ProgressRing(strokeWidth: 2)
+                      : const Icon(FluentIcons.refresh, size: 18),
+                ),
+              ),
+            ),
         ],
       );
     },

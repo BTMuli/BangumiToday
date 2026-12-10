@@ -324,12 +324,19 @@ class _SettingPageState extends ConsumerState<SettingPage>
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
-                var list = ListView.separated(
+                var list = CustomScrollView(
+                  key: const PageStorageKey('app-settings'),
                   // 右侧留出滚动条槽位，避免滚动条压在设置卡片边缘
-                  padding: EdgeInsets.only(right: 12),
-                  itemBuilder: (_, int idx) => configList[idx],
-                  separatorBuilder: (_, _) => SizedBox(height: 12),
-                  itemCount: configList.length,
+                  slivers: [
+                    for (var i = 0; i < configList.length; i++)
+                      SliverPadding(
+                        padding: EdgeInsets.only(
+                          right: 12,
+                          bottom: i == configList.length - 1 ? 0 : 12,
+                        ),
+                        sliver: configList[i],
+                      ),
+                  ],
                 );
                 // 窗口较窄时隐藏右侧应用徽章，避免挤压设置列表
                 if (constraints.maxWidth < 800) return list;

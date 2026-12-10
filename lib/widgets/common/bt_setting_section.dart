@@ -3,11 +3,10 @@ import 'package:fluent_ui/fluent_ui.dart';
 
 // Project imports:
 import '../../core/theme/bt_theme.dart';
-import 'bt_card.dart';
 
-/// 设置页分区卡片
+/// 设置页分区 Sliver，须放在 CustomScrollView 的 slivers 中。
 ///
-/// 统一设置页各分区的视觉样式：圆角卡片 + 强调色图标 + 可折叠内容。
+/// 展开时标题吸顶，并在分区末尾随内容退出，避免遮挡下一个分区。
 class BTSettingSection extends StatefulWidget {
   /// 分区图标
   final IconData icon;
@@ -42,14 +41,9 @@ class BTSettingSection extends StatefulWidget {
   State<BTSettingSection> createState() => _BTSettingSectionState();
 }
 
-class _BTSettingSectionState extends State<BTSettingSection>
-    with AutomaticKeepAliveClientMixin {
+class _BTSettingSectionState extends State<BTSettingSection> {
   late bool _expanded = widget.initiallyExpanded;
   bool _hovered = false;
-
-  /// 保持展开状态，滚动出可视区域再回来时不重置
-  @override
-  bool get wantKeepAlive => true;
 
   void _toggle() {
     setState(() => _expanded = !_expanded);
@@ -57,7 +51,6 @@ class _BTSettingSectionState extends State<BTSettingSection>
 
   @override
   Widget build(BuildContext context) {
-    super.build(context);
     var accent = FluentTheme.of(context).accentColor;
     var isDark = FluentTheme.of(context).brightness == Brightness.dark;
     var reduceMotion = MediaQuery.disableAnimationsOf(context);
@@ -68,165 +61,171 @@ class _BTSettingSectionState extends State<BTSettingSection>
         ? Duration.zero
         : BTTheme.animationDurationNormal;
 
-    return BTCard(
-      useAcrylic: true,
-      // 深色模式用略亮深灰、浅色模式用近白半透明底，确保与页面背景保持区分
-      backgroundColor: isDark
-          ? const Color(0xFF3C3C3C).withValues(alpha: 0.8)
-          : Colors.white.withValues(alpha: 0.95),
-      borderColor: isDark ? null : Colors.black.withValues(alpha: 0.12),
-      useShadow: true,
-      shadowLevel: BTShadowLevel.subtle,
-      padding: EdgeInsets.zero,
-      borderRadius: BTRadius.large,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          MouseRegion(
-            onEnter: (_) => setState(() => _hovered = true),
-            onExit: (_) => setState(() => _hovered = false),
-            child: Stack(
-              children: [
-                // HoverButton 会合并其子树语义，因此右侧操作单独放在上层。
-                Positioned.fill(
-                  child: Semantics(
-                    button: true,
-                    expanded: _expanded,
-                    label: widget.title,
-                    value: widget.subtitle,
-                    child: HoverButton(
-                      cursor: SystemMouseCursors.click,
-                      onPressed: _toggle,
-                      builder: (context, states) => FocusBorder(
-                        focused: states.isFocused,
-                        child: AnimatedContainer(
-                          duration: fastDuration,
-                          curve: BTTheme.animationCurve,
-                          decoration: BoxDecoration(
-                            color: _hovered || states.isFocused
-                                ? accent.withValues(alpha: 0.05)
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.vertical(
-                              top: Radius.circular(BTRadius.large),
-                            ),
+    var background = isDark ? const Color(0xFF3C3C3C) : Colors.white;
+    var borderColor = isDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : Colors.black.withValues(alpha: 0.12);
+    var headerRadius = BorderRadius.vertical(
+      top: Radius.circular(BTRadius.large),
+      bottom: Radius.circular(_expanded ? 0 : BTRadius.large),
+    );
+    // 不透明背景防止滚动内容透过吸顶标题，标题高度随文字缩放自然变化。
+    var header = DecoratedBox(
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: headerRadius,
+        border: Border.all(color: borderColor),
+      ),
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Stack(
+          children: [
+            // HoverButton 会合并其子树语义，因此右侧操作单独放在上层。
+            Positioned.fill(
+              child: Semantics(
+                button: true,
+                expanded: _expanded,
+                label: widget.title,
+                value: widget.subtitle,
+                child: HoverButton(
+                  cursor: SystemMouseCursors.click,
+                  onPressed: _toggle,
+                  builder: (context, states) => AnimatedContainer(
+                    duration: fastDuration,
+                    curve: BTTheme.animationCurve,
+                    decoration: BoxDecoration(
+                      color: _hovered
+                          ? accent.withValues(alpha: 0.05)
+                          : Colors.transparent,
+                      borderRadius: headerRadius,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              child: Row(
+                children: [
+                  IgnorePointer(
+                    child: ExcludeSemantics(
+                      child: AnimatedContainer(
+                        duration: fastDuration,
+                        curve: BTTheme.animationCurve,
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [
+                              _hovered ? accent.lighter : accent,
+                              accent.darker,
+                            ],
                           ),
+                          borderRadius: BTRadius.mediumBR,
+                          boxShadow: [
+                            BoxShadow(
+                              color: accent.withValues(alpha: 0.25),
+                              blurRadius: 8,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        child: Icon(widget.icon, size: 19, color: Colors.white),
+                      ),
+                    ),
+                  ),
+                  SizedBox(width: 12),
+                  Expanded(
+                    child: IgnorePointer(
+                      child: ExcludeSemantics(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              widget.title,
+                              style: BTTypography.bodyStrong(
+                                context,
+                              ).copyWith(fontSize: 15),
+                            ),
+                            if (widget.subtitle != null) ...[
+                              SizedBox(height: 2),
+                              Text(
+                                widget.subtitle!,
+                                style: BTTypography.caption(context),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                     ),
                   ),
-                ),
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                  child: Row(
-                    children: [
-                      IgnorePointer(
-                        child: ExcludeSemantics(
-                          child: AnimatedContainer(
-                            duration: fastDuration,
-                            curve: BTTheme.animationCurve,
-                            width: 38,
-                            height: 38,
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                                colors: [
-                                  _hovered ? accent.lighter : accent,
-                                  accent.darker,
-                                ],
-                              ),
-                              borderRadius: BTRadius.mediumBR,
-                              boxShadow: [
-                                BoxShadow(
-                                  color: accent.withValues(alpha: 0.25),
-                                  blurRadius: 8,
-                                  offset: const Offset(0, 2),
-                                ),
-                              ],
-                            ),
-                            child: Icon(
-                              widget.icon,
-                              size: 19,
-                              color: Colors.white,
-                            ),
-                          ),
+                  if (widget.trailing != null) ...[
+                    widget.trailing!,
+                    SizedBox(width: 8),
+                  ],
+                  IgnorePointer(
+                    child: ExcludeSemantics(
+                      child: AnimatedRotation(
+                        turns: _expanded ? 0.5 : 0,
+                        duration: fastDuration,
+                        curve: BTTheme.animationCurve,
+                        child: Icon(
+                          FluentIcons.chevron_down,
+                          size: 16,
+                          color: _hovered
+                              ? accent
+                              : BTColors.textSecondary(context),
                         ),
                       ),
-                      SizedBox(width: 12),
-                      Expanded(
-                        child: IgnorePointer(
-                          child: ExcludeSemantics(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  widget.title,
-                                  style: BTTypography.bodyStrong(
-                                    context,
-                                  ).copyWith(fontSize: 15),
-                                ),
-                                if (widget.subtitle != null) ...[
-                                  SizedBox(height: 2),
-                                  Text(
-                                    widget.subtitle!,
-                                    style: BTTypography.caption(context),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      if (widget.trailing != null) ...[
-                        widget.trailing!,
-                        SizedBox(width: 8),
-                      ],
-                      IgnorePointer(
-                        child: ExcludeSemantics(
-                          child: AnimatedRotation(
-                            turns: _expanded ? 0.5 : 0,
-                            duration: fastDuration,
-                            curve: BTTheme.animationCurve,
-                            child: Icon(
-                              FluentIcons.chevron_down,
-                              size: 16,
-                              color: _hovered
-                                  ? accent
-                                  : BTColors.textSecondary(context),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    // 裁切整个分组，避免吸顶时正文和卡片底色从标题两侧圆角露出。
+    return SliverClipRRect(
+      borderRadius: BTRadius.largeBR,
+      sliver: DecoratedSliver(
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BTRadius.largeBR,
+          border: Border.all(color: borderColor),
+          boxShadow: BTTheme.shadow(context, level: BTShadowLevel.subtle),
+        ),
+        sliver: SliverMainAxisGroup(
+          slivers: [
+            if (_expanded)
+              PinnedHeaderSliver(child: header)
+            else
+              SliverToBoxAdapter(child: header),
+            SliverToBoxAdapter(
+              child: ClipRect(
+                child: AnimatedSize(
+                  duration: normalDuration,
+                  curve: BTTheme.animationCurve,
+                  alignment: Alignment.topCenter,
+                  child: _expanded
+                      ? Padding(
+                          padding: EdgeInsets.fromLTRB(16, 6, 16, 16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            mainAxisSize: MainAxisSize.min,
+                            children: widget.children,
+                          ),
+                        )
+                      : const SizedBox(width: double.infinity),
                 ),
-              ],
+              ),
             ),
-          ),
-          ClipRect(
-            child: AnimatedSize(
-              duration: normalDuration,
-              curve: BTTheme.animationCurve,
-              alignment: Alignment.topCenter,
-              child: _expanded
-                  ? Container(
-                      padding: EdgeInsets.fromLTRB(16, 6, 16, 16),
-                      decoration: BoxDecoration(
-                        border: Border(
-                          top: BorderSide(color: BTColors.divider(context)),
-                        ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        mainAxisSize: MainAxisSize.min,
-                        children: widget.children,
-                      ),
-                    )
-                  : const SizedBox(width: double.infinity),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
