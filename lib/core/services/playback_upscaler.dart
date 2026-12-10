@@ -182,6 +182,7 @@ class PlaybackUpscaler {
   bool _playing = false;
   bool _buffering = false;
   final _dropMonitor = PlaybackFrameDropMonitor();
+  final _adaptiveFrameRate = PlaybackJanaiAdaptiveFrameRate();
   final _dropClock = Stopwatch()..start();
   double? _performanceFailureRate;
   int _dropEpoch = 0;
@@ -285,6 +286,7 @@ class PlaybackUpscaler {
 
   void playbackRate(double value) {
     if (_closed || !_dropMonitor.speed(value, _dropClock.elapsed)) return;
+    _adaptiveFrameRate.suspend();
     _dropEpoch++;
     _trace('playback rate=$value reset_drop_windows');
     _refreshJanaiFrameRate();
@@ -304,6 +306,7 @@ class PlaybackUpscaler {
     if (_closed || (_playing == playing && _buffering == buffering)) return;
     _playing = playing;
     _buffering = buffering;
+    _adaptiveFrameRate.suspend();
     _dropMonitor.restart(_dropClock.elapsed);
     _dropEpoch++;
     _trace('playback playing=$playing buffering=$buffering reset_drop_windows');
@@ -358,6 +361,7 @@ class PlaybackUpscaler {
     _timer?.cancel();
     _pending = null;
     _pendingReady = false;
+    _adaptiveFrameRate.suspend();
     _dropMonitor.reset();
     _dropEpoch++;
     _trace('viewport_transition begin');
@@ -376,6 +380,7 @@ class PlaybackUpscaler {
     } else {
       _viewport = latest;
     }
+    _adaptiveFrameRate.suspend();
     _dropMonitor.reset();
     _dropEpoch++;
     _schedule(immediate: true);
@@ -824,6 +829,10 @@ class PlaybackUpscaler {
             );
             _appliedFrameRate = frameRate;
             if (!_current(generation)) continue;
+            if (backend.janaiBackendName == 'coreml') {
+              // Begin settling only after native sampling really changed.
+              _dropMonitor.restart(_dropClock.elapsed);
+            }
             var filters = await backend.filterList();
             if (!_current(generation)) continue;
             if (!_janaiChainInstalled(
@@ -1084,6 +1093,7 @@ class PlaybackUpscaler {
     _displayFramesPerSecond = 60;
     _dropTimer?.cancel();
     _dropTimer = null;
+    _adaptiveFrameRate.reset();
     _dropMonitor.reset();
     _dropEpoch++;
   }
@@ -1092,6 +1102,12 @@ class PlaybackUpscaler {
     sourceFramesPerSecond: _sourceFramesPerSecond,
     playbackRate: _dropMonitor.rate,
     displayFramesPerSecond: _displayFramesPerSecond,
+    inferenceFramesPerSecondLimit: backend.janaiBackendName == 'coreml'
+        ? _adaptiveFrameRate.limitFor(
+            sourceFramesPerSecond: _sourceFramesPerSecond,
+            playbackRate: _dropMonitor.rate,
+          )
+        : null,
   );
 
   bool _refreshJanaiFrameRate() {
@@ -1171,6 +1187,7 @@ class PlaybackUpscaler {
           _buffering) {
         // Keep polling build progress while paused, but never carry inactive
         // samples or decoder warmup into the performance fallback decision.
+        _adaptiveFrameRate.suspend();
         _dropMonitor.restart(_dropClock.elapsed);
         return;
       }
@@ -1212,22 +1229,54 @@ class PlaybackUpscaler {
           values[2] != false ||
           values[3] != false ||
           values[4] != false) {
+        _adaptiveFrameRate.suspend();
         _dropMonitor.restart(_dropClock.elapsed);
         return;
       }
-      if (!_dropMonitor.observe(
+      var fallback = _dropMonitor.observe(
         dropped: dropped,
-        // The native count includes only retained/inferred frames. Planned
-        // selection is never a VO drop and cannot dilute its drop-rate ratio.
+        // Planned pre-inference selection is separate from actual VO drops.
         frame: status.frames,
         position: position,
         elapsed: _dropClock.elapsed,
         expectedFramesPerSecond:
             _desiredFrameRate?.framesPerSecond ??
-            status.sourceFramesPerSecond * _dropMonitor.rate,
-      )) {
+            _sourceFramesPerSecond * _dropMonitor.rate,
+        processingMilliseconds: status.backend == 'coreml'
+            ? status.processingMilliseconds
+            : null,
+      );
+      var window = _dropMonitor.lastWindow;
+      var renderPressure =
+          window != null &&
+          (window['drop_fraction']! as num) >
+              (window['drop_threshold']! as num);
+      if (status.backend == 'coreml' &&
+          _adaptiveFrameRate.observe(
+            frame: status.frames,
+            position: position.toDouble(),
+            elapsed: _dropClock.elapsed,
+            sourceFramesPerSecond: _sourceFramesPerSecond,
+            playbackRate: _dropMonitor.rate,
+            processingMilliseconds: status.processingMilliseconds,
+            displayFramesPerSecond: _displayFramesPerSecond,
+            allowRecovery: window != null && !renderPressure,
+          ) &&
+          _refreshJanaiFrameRate()) {
         return;
       }
+      if (status.backend == 'coreml' &&
+          renderPressure &&
+          (window['consecutive_bad_windows']! as num) >= 2 &&
+          _adaptiveFrameRate.reduceForPlaybackPressure(
+            sourceFramesPerSecond: _sourceFramesPerSecond,
+            playbackRate: _dropMonitor.rate,
+            displayFramesPerSecond: _displayFramesPerSecond,
+          )) {
+        _trace('sampling render_pressure $window');
+        if (_refreshJanaiFrameRate()) return;
+      }
+      if (!fallback) return;
       _trace('performance fallback ${_dropMonitor.lastWindow}');
       _lastFailure = StateError('AI 超分持续掉帧或输出速度不足');
       _performanceFailureRate = _dropMonitor.rate;
@@ -1237,6 +1286,7 @@ class PlaybackUpscaler {
       _schedule(immediate: true);
     } catch (error) {
       if (epoch != _dropEpoch || _closed) return;
+      _adaptiveFrameRate.suspend();
       _dropMonitor.reset();
       _trace('drop_monitor unavailable error=$error');
     } finally {

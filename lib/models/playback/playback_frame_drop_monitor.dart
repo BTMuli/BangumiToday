@@ -35,6 +35,7 @@ class PlaybackFrameDropMonitor {
     required num position,
     required Duration elapsed,
     double? expectedFramesPerSecond,
+    double? processingMilliseconds,
   }) {
     if (elapsed < _eligibleAt ||
         !dropped.isFinite ||
@@ -88,7 +89,18 @@ class PlaybackFrameDropMonitor {
     if (minimum > 5) minimum = 5;
     var starved =
         expected.isFinite && expected > 0 && frames / wallSeconds < minimum;
-    _windows = fraction > 0.01 || starved ? _windows + 1 : 0;
+    var budget = expected.isFinite && expected > 0 ? 1000 / expected : 0.0;
+    // Core ML reports complete synchronous frame processing time. Its output
+    // can remain above the starvation floor while still missing every frame's
+    // deadline, without mpv reporting a VO drop. Count only fresh frame samples
+    // so a stale snapshot cannot carry an old slow frame across idle windows.
+    var overBudget =
+        frames > 0 &&
+        budget > 0 &&
+        processingMilliseconds != null &&
+        processingMilliseconds.isFinite &&
+        processingMilliseconds > budget;
+    _windows = fraction > 0.01 || starved || overBudget ? _windows + 1 : 0;
     lastWindow = {
       'wall_seconds': wallSeconds,
       'inferred_frames': frames,
@@ -99,6 +111,9 @@ class PlaybackFrameDropMonitor {
       'drop_threshold': 0.01,
       'minimum_fps': minimum,
       'starved': starved,
+      'frame_budget_ms': budget,
+      'processing_ms': processingMilliseconds,
+      'processing_over_budget': overBudget,
       'consecutive_bad_windows': _windows,
       'required_bad_windows': 3,
     };

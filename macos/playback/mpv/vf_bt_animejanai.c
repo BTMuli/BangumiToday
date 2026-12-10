@@ -261,7 +261,9 @@ static void reset_selection(struct priv *p)
 static bool select_frame(struct priv *p, double pts)
 {
     uint64_t index = p->index++;
-    if (p->opts->rate <= 1)
+    // A positive FPS can also cap inference at normal or slow playback speed.
+    // Selection precedes context/GPU work and retains the original frame PTS.
+    if (p->opts->rate <= 1 && p->opts->fps <= 0)
         return true;
     if (p->opts->fps <= 0) {
         return index == 0 || floor(index / p->opts->rate) >
