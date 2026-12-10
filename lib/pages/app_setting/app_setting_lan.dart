@@ -18,7 +18,7 @@ import '../../core/theme/bt_theme.dart';
 import '../../database/app/app_config.dart';
 import '../../ui/bt_infobar.dart';
 import '../../widgets/common/bt_animations.dart';
-import '../../widgets/common/bt_buttons.dart';
+import '../../widgets/common/bt_icon_toggle_group.dart';
 import '../../widgets/common/bt_setting_section.dart';
 import 'lan_files_dialog.dart';
 
@@ -208,11 +208,72 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
           !_choosing &&
           !_service.publishing &&
           !_service.changingPublisher;
+      var roleLocked =
+          _service.publishing ||
+          _service.changingPublisher ||
+          _service.scanning;
+      var roleHint = _service.publishing || _service.changingPublisher
+          ? '请先停止发布再切换角色'
+          : _service.scanning
+          ? '查找完成后可切换角色'
+          : null;
+      var transportHint = !_loaded
+          ? '正在读取共享配置'
+          : _service.publishing || _service.changingPublisher
+          ? '请先停止发布再切换共享方式'
+          : _choosing
+          ? '目录选择完成后可切换共享方式'
+          : null;
+      String toggleLabel(String label, String? reason) =>
+          reason == null ? label : '$label：$reason';
       return BTSettingSection(
         icon: FluentIcons.network_tower,
         title: '局域网共享',
         subtitle: '在设备间共享目录',
         initiallyExpanded: false,
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 8,
+          children: [
+            BTIconToggleGroup<int>(
+              value: _role,
+              options: [
+                BTIconToggleOption(
+                  value: 0,
+                  label: toggleLabel('我是发送端', roleHint),
+                  icon: FluentIcons.upload,
+                ),
+                BTIconToggleOption(
+                  value: 1,
+                  label: toggleLabel('我是接收端', roleHint),
+                  icon: FluentIcons.download,
+                ),
+              ],
+              onChanged: roleLocked
+                  ? null
+                  : (value) => setState(() => _role = value),
+            ),
+            if (_role == 0)
+              BTIconToggleGroup<String>(
+                value: _transport,
+                options: [
+                  BTIconToggleOption(
+                    value: 'app',
+                    label: toggleLabel('应用配对', transportHint),
+                    icon: FluentIcons.link,
+                  ),
+                  BTIconToggleOption(
+                    value: 'smb',
+                    label: toggleLabel('SMB 网络共享', transportHint),
+                    icon: FluentIcons.open_folder_horizontal,
+                  ),
+                ],
+                onChanged: editable
+                    ? (value) => setState(() => _transport = value)
+                    : null,
+              ),
+          ],
+        ),
         children: [
           Padding(
             padding: const EdgeInsets.all(16),
@@ -220,39 +281,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: 12,
               children: [
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Tooltip(
-                    message: _service.publishing || _service.changingPublisher
-                        ? '请先停止发布再切换角色'
-                        : _service.scanning
-                        ? '查找完成后可切换角色'
-                        : '选择当前设备的角色',
-                    child: BTSegmentedControl(
-                      selectedIndex: _role,
-                      options: const ['我是发送端', '我是接收端'],
-                      onChanged:
-                          _service.publishing ||
-                              _service.changingPublisher ||
-                              _service.scanning
-                          ? null
-                          : (value) => setState(() => _role = value),
-                    ),
-                  ),
-                ),
                 if (_role == 0) ...[
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: BTSegmentedControl(
-                      selectedIndex: _transport == 'app' ? 0 : 1,
-                      options: const ['应用配对', 'SMB 网络共享'],
-                      onChanged: editable
-                          ? (value) => setState(
-                              () => _transport = value == 0 ? 'app' : 'smb',
-                            )
-                          : null,
-                    ),
-                  ),
                   Row(
                     children: [
                       Expanded(
