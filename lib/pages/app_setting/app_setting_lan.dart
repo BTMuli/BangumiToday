@@ -20,6 +20,7 @@ import '../../ui/bt_infobar.dart';
 import '../../widgets/common/bt_animations.dart';
 import '../../widgets/common/bt_buttons.dart';
 import '../../widgets/common/bt_setting_section.dart';
+import 'lan_files_dialog.dart';
 
 class AppConfigLanWidget extends StatefulWidget {
   const AppConfigLanWidget({super.key});
@@ -39,6 +40,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
   bool _scanned = false;
   bool _choosing = false;
   int _role = 0;
+  String _transport = 'app';
   (String, String)? _opening;
 
   @override
@@ -57,6 +59,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
         _share.text = saved['shareName'] as String;
         _name.text = saved['deviceName'] as String;
         _writable = saved['writable'] as bool;
+        _transport = saved['transport'] as String? ?? 'smb';
       }
     } catch (error) {
       if (mounted) await BtInfobar.error(context, '读取局域网配置失败：$error');
@@ -96,6 +99,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
           shareName: _share.text.trim(),
           deviceName: _name.text.trim(),
           writable: _writable,
+          transport: _transport,
         );
       }
     } catch (error) {
@@ -117,6 +121,10 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
     if (_opening != null) return;
     setState(() => _opening = peer.key);
     try {
+      if (peer.transport == 'app') {
+        await showLanFilesDialog(context, peer);
+        return;
+      }
       await _service.checkSmbConnection(peer);
       if (!mounted) return;
       // 由 Explorer / Finder 执行 SMB 登录，不接收或保存系统凭据。
@@ -141,12 +149,25 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
     try {
       await Clipboard.setData(
         ClipboardData(
-          text: Platform.isWindows ? peer.windowsPath : peer.smbUri.toString(),
+          text: peer.transport == 'app'
+              ? peer.address
+              : Platform.isWindows
+              ? peer.windowsPath
+              : peer.smbUri.toString(),
         ),
       );
       if (mounted) await BtInfobar.success(context, '已复制共享地址');
     } catch (error) {
       if (mounted) await BtInfobar.error(context, '复制共享地址失败：$error');
+    }
+  }
+
+  Future<void> _copyText(String value) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: value));
+      if (mounted) await BtInfobar.success(context, '已复制');
+    } catch (error) {
+      if (mounted) await BtInfobar.error(context, '复制失败：$error');
     }
   }
 
@@ -190,7 +211,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
       return BTSettingSection(
         icon: FluentIcons.network_tower,
         title: '局域网共享',
-        subtitle: '发布和发现已配置的 SMB 共享',
+        subtitle: '在设备间共享目录',
         initiallyExpanded: false,
         children: [
           Padding(
@@ -201,13 +222,37 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
               children: [
                 Align(
                   alignment: Alignment.centerLeft,
-                  child: BTSegmentedControl(
-                    selectedIndex: _role,
-                    options: const ['我是发送端', '我是接收端'],
-                    onChanged: (value) => setState(() => _role = value),
+                  child: Tooltip(
+                    message: _service.publishing || _service.changingPublisher
+                        ? '请先停止发布再切换角色'
+                        : _service.scanning
+                        ? '查找完成后可切换角色'
+                        : '选择当前设备的角色',
+                    child: BTSegmentedControl(
+                      selectedIndex: _role,
+                      options: const ['我是发送端', '我是接收端'],
+                      onChanged:
+                          _service.publishing ||
+                              _service.changingPublisher ||
+                              _service.scanning
+                          ? null
+                          : (value) => setState(() => _role = value),
+                    ),
                   ),
                 ),
                 if (_role == 0) ...[
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: BTSegmentedControl(
+                      selectedIndex: _transport == 'app' ? 0 : 1,
+                      options: const ['应用配对', 'SMB 网络共享'],
+                      onChanged: editable
+                          ? (value) => setState(
+                              () => _transport = value == 0 ? 'app' : 'smb',
+                            )
+                          : null,
+                    ),
+                  ),
                   Row(
                     children: [
                       Expanded(
@@ -219,6 +264,40 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                             if (_service.publishing) ...[
                               const _PublishingStatus(),
                               const _PublisherAddresses(),
+                              if (_transport == 'app' &&
+                                  _service.pairingCode != null)
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    SelectableText(
+                                      '配对码 ${_service.pairingCode}',
+                                    ),
+                                    _action(
+                                      label: '复制配对码（10 分钟有效，重新发布可刷新）',
+                                      icon: FluentIcons.copy,
+                                      onPressed: () => unawaited(
+                                        _copyText(_service.pairingCode!),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              if (_transport == 'smb' &&
+                                  _service.publisherAccount?.isNotEmpty == true)
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    SelectableText(
+                                      '账户 ${_service.publisherAccount}',
+                                    ),
+                                    _action(
+                                      label: '复制 SMB 登录账户（使用账户密码，不是 PIN）',
+                                      icon: FluentIcons.copy,
+                                      onPressed: () => unawaited(
+                                        _copyText(_service.publisherAccount!),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                             ] else
                               const Text('未发布'),
                           ],
@@ -243,7 +322,10 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                     ],
                   ),
                   Text(
-                    Platform.isWindows
+                    _transport == 'app'
+                        ? '接收端输入配对码后即可浏览和传输文件。'
+                              '只读共享不允许上传；停止发布会断开所有配对连接。'
+                        : Platform.isWindows
                         ? '发布时自动检查并配置 SMB 共享，缺失时请求管理员授权。'
                               '接收端使用当前 Windows 账户及登录密码连接。'
                               '停止发布不会关闭系统共享。'
@@ -271,7 +353,11 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                       ],
                     ),
                   ),
-                  _field('SMB 共享名', _share, editable),
+                  _field(
+                    _transport == 'smb' ? 'SMB 共享名' : '共享名称',
+                    _share,
+                    editable,
+                  ),
                   ToggleSwitch(
                     checked: _writable,
                     content: const Text('允许写入共享目录'),
@@ -286,7 +372,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                     ),
                 ] else ...[
                   InfoLabel(
-                    label: '发送端 IPv4 地址（留空自动发现）',
+                    label: '发送端 IPv4 地址（留空搜索当前网段）',
                     child: Row(
                       children: [
                         Expanded(
@@ -313,14 +399,17 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                       title: Text('${peer.deviceName} · ${peer.shareName}'),
                       subtitle: Text(
                         '${peer.address} · '
-                        '${peer.writable ? '声明可写' : '声明只读'}',
+                        '${peer.transport == 'app' ? '应用配对' : 'SMB'} · '
+                        '${peer.writable ? '可写' : '只读'}',
                       ),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           _action(
                             label: _opening == peer.key
-                                ? '正在连接 SMB 共享'
+                                ? '正在连接共享'
+                                : peer.transport == 'app'
+                                ? '配对并浏览文件'
                                 : '打开 SMB 共享（由系统验证访问权限）',
                             icon: FluentIcons.open_folder_horizontal,
                             loading: _opening == peer.key,
@@ -329,7 +418,9 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                                 : null,
                           ),
                           _action(
-                            label: '复制共享地址',
+                            label: peer.transport == 'app'
+                                ? '复制设备地址'
+                                : '复制共享地址',
                             icon: FluentIcons.copy,
                             onPressed: () => _copy(peer),
                           ),
@@ -338,13 +429,9 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                     ),
                   if (_scanned && _service.peers.isEmpty)
                     const Text(
-                      '未发现共享。可输入发送端 IP 重试，'
-                      '并检查两端网络与 UDP 45839 防火墙规则。',
+                      '未发现共享。跨网段请填写发送端 IP；'
+                      '同网段请检查网络与 UDP 45839 防火墙规则。',
                     ),
-                  const Text(
-                    '登录并挂载共享后，可在现有目录选择器中选择网络盘目录。'
-                    '发现结果不代表已获得访问权限。',
-                  ),
                 ],
               ],
             ),

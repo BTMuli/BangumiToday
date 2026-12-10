@@ -11,9 +11,32 @@ Map<String, dynamic> announcement() => {
   'shareName': '番剧 #1',
   'mode': 'ro',
   'address': '192.168.1.10',
+  'transport': 'smb',
+  'apiPort': 0,
+  'fingerprint': '',
 };
 
 void main() {
+  test('application discovery requires its port and certificate identity', () {
+    var app = {
+      ...announcement(),
+      'transport': 'app',
+      'apiPort': 45840,
+      'fingerprint': 'a' * 64,
+    };
+    var share = LanShare.fromJson(app);
+    expect(share.transport, 'app');
+    expect(share.apiPort, 45840);
+    for (var invalid in [
+      {...app, 'apiPort': 0},
+      {...app, 'fingerprint': ''},
+      {...app, 'fingerprint': 'A' * 64},
+      {...app, 'transport': 'unknown'},
+      {...announcement(), 'apiPort': 45840},
+    ]) {
+      expect(() => LanShare.fromJson(invalid), throwsFormatException);
+    }
+  });
   test(
     'discovery preserves identity and encodes the SMB share as one segment',
     () {

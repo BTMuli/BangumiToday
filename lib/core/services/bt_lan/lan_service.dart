@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 
 // Project imports:
 import '../../../database/app/app_config.dart';
+import 'lan_connection.dart';
 import 'lan_share.dart';
 
 /// 应用托管的 bt_lan 子进程；离开设置页后继续发布，应用退出时停止。
@@ -27,6 +28,9 @@ class BTLanService extends ChangeNotifier {
   bool scanning = false;
   String? publisherError;
   String? publisherStatus;
+  String? pairingCode;
+  String? publisherAccount;
+  final _connections = <LanConnection>[];
   List<LanShare> peers = const [];
 
   String get executable =>
@@ -55,6 +59,7 @@ class BTLanService extends ChangeNotifier {
     required String shareName,
     required String deviceName,
     required bool writable,
+    String transport = 'app',
   }) async {
     if (_closing || changingPublisher || _publisher != null) {
       throw StateError('请先停止当前发布');
@@ -86,6 +91,8 @@ class BTLanService extends ChangeNotifier {
       process = await _start([
         'serve',
         '--configure',
+        '--transport',
+        transport,
         '--parent-stdin',
         '--directory',
         directory,
@@ -117,9 +124,9 @@ class BTLanService extends ChangeNotifier {
               var event = jsonDecode(line) as Map<String, dynamic>;
               if (event['event'] == 'status') {
                 publisherStatus = switch (event['stage'] as String) {
-                  'checking' => '正在检查 SMB 共享与防火墙',
+                  'checking' => '正在检查共享服务与防火墙',
                   'authorizing' => '等待系统管理员授权并配置共享',
-                  'verifying' => '正在复核 SMB 共享与防火墙',
+                  'verifying' => '正在复核共享服务与防火墙',
                   'accountRequired' => '请在系统设置中启用账户的 SMB 共享',
                   _ => throw const FormatException('无效的共享配置阶段'),
                 };
@@ -128,6 +135,15 @@ class BTLanService extends ChangeNotifier {
               }
               if (event['event'] != 'ready' || event['port'] != 45839) {
                 throw const FormatException('无效的 bt_lan 启动响应');
+              }
+              if (event['transport'] != transport) {
+                throw const FormatException('共享方式与启动请求不一致');
+              }
+              pairingCode = event['pairingCode'] as String;
+              publisherAccount = event['account'] as String;
+              if (transport == 'app' &&
+                  !RegExp(r'^\d{6}$').hasMatch(pairingCode!)) {
+                throw const FormatException('无效的设备配对码');
               }
               ready.complete();
             } catch (error, stack) {
@@ -153,6 +169,8 @@ class BTLanService extends ChangeNotifier {
         if (_publisher == running) {
           _publisher = null;
           publishing = false;
+          pairingCode = null;
+          publisherAccount = null;
           publisherError =
               'bt_lan 已退出 ($code)'
               '${reason.isEmpty ? '' : '：$reason'}';
@@ -171,6 +189,7 @@ class BTLanService extends ChangeNotifier {
           'shareName': shareName,
           'deviceName': deviceName,
           'writable': writable,
+          'transport': transport,
         }),
       );
       if (_closing || _publisher != process) {
@@ -181,6 +200,8 @@ class BTLanService extends ChangeNotifier {
       if (_publisher == process) _publisher = null;
       if (process != null) await _terminate(process);
       publishing = false;
+      pairingCode = null;
+      publisherAccount = null;
       publisherError = error.toString();
       rethrow;
     } finally {
@@ -203,6 +224,8 @@ class BTLanService extends ChangeNotifier {
       if (process != null) await _terminate(process);
       publishing = false;
       publisherError = null;
+      pairingCode = null;
+      publisherAccount = null;
     } finally {
       changingPublisher = false;
       _publisherSettled!.complete();
@@ -250,6 +273,8 @@ class BTLanService extends ChangeNotifier {
 
   Future<void> shutdown() async {
     _closing = true;
+    await Future.wait(_connections.map((connection) => connection.close()));
+    _connections.clear();
     // 授权尚未完成时也要终止服务，让 bt_lan 取消等待系统配置的子进程。
     var settled = _publisherSettled?.future;
     var publisher = _publisher;
@@ -273,6 +298,9 @@ class BTLanService extends ChangeNotifier {
   }
 
   Future<String> rootFor(LanShare share) async {
+    if (share.transport != 'smb') {
+      throw StateError('应用共享需通过配对文件接口访问，不能作为系统目录');
+    }
     String? directory;
     if (Platform.isWindows) {
       directory = share.uncPath;
@@ -306,6 +334,36 @@ class BTLanService extends ChangeNotifier {
         '以及两端网络或跨网段路由是否互通。',
       );
     }
+  }
+
+  Future<LanConnection> connect(LanShare peer, String code) async {
+    var config = BtsAppConfig();
+    var id = await config.read('lanDeviceId');
+    if (id == null || !validLanId(id)) {
+      var random = Random.secure();
+      id = List.generate(
+        16,
+        (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      ).join();
+      await config.write('lanDeviceId', id);
+    }
+    var connection = await LanConnection.connect(
+      executable: executable,
+      peer: peer,
+      code: code,
+      clientId: id,
+    );
+    if (_closing) {
+      await connection.close();
+      throw StateError('应用正在退出');
+    }
+    _connections.add(connection);
+    return connection;
+  }
+
+  Future<void> disconnect(LanConnection connection) async {
+    _connections.remove(connection);
+    await connection.close();
   }
 
   Future<String> validateDirectory(

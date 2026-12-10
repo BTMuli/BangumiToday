@@ -1,4 +1,4 @@
-# Build the dependency-free Go sidecar, or bundle an explicitly supplied binary.
+# Build the Go sidecar, or bundle an explicitly supplied binary.
 set(BT_LAN_EXECUTABLE "" CACHE FILEPATH "Prebuilt Windows x64 bt_lan executable")
 if (DEFINED ENV{BT_LAN_EXECUTABLE} AND NOT "$ENV{BT_LAN_EXECUTABLE}" STREQUAL "")
     file(TO_CMAKE_PATH "$ENV{BT_LAN_EXECUTABLE}" BT_LAN_EXECUTABLE)
@@ -9,7 +9,7 @@ if (NOT BT_LAN_EXECUTABLE)
             HINTS "$ENV{GOROOT}/bin" "$ENV{ProgramFiles}/Go/bin")
     if (NOT BT_LAN_GO_EXECUTABLE)
         message(FATAL_ERROR
-                "Go 1.23+ is required to build bt_lan. Add Go to PATH, "
+                "Go 1.25+ is required to build bt_lan. Add Go to PATH, "
                 "or set BT_LAN_EXECUTABLE to a prebuilt Windows x64 binary.")
     endif ()
     get_filename_component(BT_LAN_SOURCE_DIR
@@ -19,8 +19,9 @@ if (NOT BT_LAN_EXECUTABLE)
     endif ()
     file(GLOB_RECURSE BT_LAN_INPUTS CONFIGURE_DEPENDS
             "${BT_LAN_SOURCE_DIR}/cmd/*.go"
-            "${BT_LAN_SOURCE_DIR}/internal/*.go")
-    list(APPEND BT_LAN_INPUTS "${BT_LAN_SOURCE_DIR}/go.mod")
+            "${BT_LAN_SOURCE_DIR}/internal/*.go"
+            "${BT_LAN_SOURCE_DIR}/internal/*.ps1")
+    list(APPEND BT_LAN_INPUTS "${BT_LAN_SOURCE_DIR}/go.mod" "${BT_LAN_SOURCE_DIR}/go.sum")
     set(BT_LAN_EXECUTABLE "${CMAKE_CURRENT_BINARY_DIR}/bt_lan/bt_lan.exe")
     add_custom_command(
             OUTPUT "${BT_LAN_EXECUTABLE}"

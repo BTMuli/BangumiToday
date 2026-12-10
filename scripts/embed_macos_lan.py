@@ -28,7 +28,7 @@ def embed():
                 if candidate.is_file():
                     go = str(candidate)
             if not go:
-                raise ValueError("Install Go 1.23+ or set BT_LAN_EXECUTABLE")
+                raise ValueError("Install Go 1.25+ or set BT_LAN_EXECUTABLE")
             environment = dict(os.environ, CGO_ENABLED="0", GOOS="darwin", GOARCH="arm64")
             subprocess.run(
                 [go, "build", "-trimpath", "-o", str(binary), "./cmd/bt_lan"],
