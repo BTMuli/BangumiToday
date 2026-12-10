@@ -44,6 +44,71 @@ void main() {
     ]);
   });
 
+  test('Core ML 慢推理优先原位抽帧，抽帧后不重新准备或回退', () async {
+    var backend = _Backend()
+      ..coreMl = true
+      ..processingMilliseconds = 50;
+    var upscaler = _createUpscaler(backend);
+    await _enableQuality(upscaler, backend);
+    upscaler.playbackState(playing: true, buffering: false);
+    expect(backend._frameRate, isNull);
+    await Future<void>.delayed(const Duration(milliseconds: 6500));
+    expect(backend._frameRate?.framesPerSecond, 12);
+    expect(backend.frameRateUpdates, 1);
+    expect(backend.preparations, hasLength(1));
+    expect(backend.installs, [2]);
+    await Future<void>.delayed(const Duration(milliseconds: 6500));
+    expect(upscaler.configuredMode, PlaybackUpscaleMode.janaiQuality);
+    expect(upscaler.warning, isNull);
+    expect(backend.frameRateUpdates, 1);
+    expect(backend.preparations, hasLength(1));
+    expect(backend.installs, [2]);
+  });
+
+  test('Core ML 推理满足抽后预算但 VO 持续掉帧时继续降档保留 AI', () async {
+    var backend = _Backend()
+      ..coreMl = true
+      ..sourceFramesPerSecond = 24000 / 1001
+      ..processingMilliseconds = 101.513
+      ..framesPerSnapshot = 31
+      ..voDropsPerSnapshot = 9
+      ..stopVoDropsAtFramesPerSecond = 6;
+    var upscaler = _createUpscaler(backend);
+    await _enableQuality(upscaler, backend);
+    upscaler.playbackState(playing: true, buffering: false);
+    await Future<void>.delayed(const Duration(milliseconds: 6500));
+    expect(backend._frameRate?.framesPerSecond, closeTo(7.992, 0.001));
+    expect(backend.frameRateUpdates, 1);
+    // The newly applied cadence starts a four-second settling grace. Old VO
+    // counters must not cause a second reduction or a terminal fallback here.
+    await Future<void>.delayed(const Duration(milliseconds: 4000));
+    expect(backend.frameRateUpdates, 1);
+    expect(upscaler.warning, isNull);
+    // Periodic callbacks slightly under two seconds accumulate a four-second
+    // monitor window. Await two actual windows rather than an exact timer tick.
+    var deadline = Stopwatch()..start();
+    while (backend.frameRateUpdates < 2 &&
+        deadline.elapsed < const Duration(seconds: 16)) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    expect(
+      backend._frameRate?.framesPerSecond,
+      closeTo(5.994, 0.001),
+      reason: backend.diagnostics.join('\n'),
+    );
+    expect(backend.frameRateUpdates, 2);
+    await Future<void>.delayed(const Duration(milliseconds: 6500));
+    expect(upscaler.configuredMode, PlaybackUpscaleMode.janaiQuality);
+    expect(upscaler.warning, isNull);
+    expect(backend.preparations, hasLength(1));
+    expect(backend.installs, [2]);
+    expect(backend.frameRateUpdates, 2);
+    expect(
+      backend.diagnostics.where((line) => line.contains('render_pressure')),
+      hasLength(1),
+    );
+  }, timeout: const Timeout(Duration(seconds: 40)));
+
   test('本次准备写入引擎后，同尺寸切集复用已准备记录', () async {
     var backend = _Backend()..publishEngineOnPrepare = true;
     var upscaler = _createUpscaler(backend);
@@ -223,6 +288,7 @@ PlaybackUpscaler _createUpscaler(_Backend backend) {
     loadShaders: (_) async => const [],
     onChanged: () {},
     onError: (_) {},
+    onDiagnostics: backend.diagnostics.add,
     debounce: Duration.zero,
   );
   backend.upscaler = upscaler;
@@ -269,6 +335,16 @@ class _Backend extends PlaybackUpscaleBackend {
   @override
   bool get pollsJanaiPreparation => !coreMl;
   PlaybackJanaiStatus? reportedStatus;
+  double? processingMilliseconds;
+  double sourceFramesPerSecond = 24;
+  int framesPerSnapshot = 20;
+  int voDropsPerSnapshot = 0;
+  double? stopVoDropsAtFramesPerSecond;
+  int _voDrops = 0;
+  int _frames = 0;
+  double _position = 0;
+  int frameRateUpdates = 0;
+  final diagnostics = <String>[];
   final commands = <List<String>>[];
   late final PlaybackUpscaler upscaler;
   final preparations = <Completer<void>>[];
@@ -304,7 +380,12 @@ class _Backend extends PlaybackUpscaleBackend {
 
   @override
   Future<Object?> read(String property) async => switch (property) {
-    'current-tracks/video/demux-fps' => 24,
+    'current-tracks/video/demux-fps' => sourceFramesPerSecond,
+    'frame-drop-count' when processingMilliseconds != null => _voDrops,
+    'time-pos' when processingMilliseconds != null => _position,
+    'pause' ||
+    'seeking' ||
+    'paused-for-cache' when processingMilliseconds != null => false,
     _ => null,
   };
 
@@ -329,11 +410,31 @@ class _Backend extends PlaybackUpscaleBackend {
 
   @override
   Future<void> janaiFrameRate(PlaybackJanaiFrameRate? value) async {
+    frameRateUpdates++;
     _frameRate = value;
   }
 
   @override
-  Future<PlaybackJanaiStatus?> janaiStatus() async => reportedStatus;
+  Future<PlaybackJanaiStatus?> janaiStatus() async {
+    var processing = processingMilliseconds;
+    if (processing == null) return reportedStatus;
+    _frames += framesPerSnapshot;
+    _position += 2;
+    var cadence = _frameRate?.framesPerSecond ?? sourceFramesPerSecond;
+    if (cadence > (stopVoDropsAtFramesPerSecond ?? 0)) {
+      _voDrops += voDropsPerSnapshot;
+    }
+    return PlaybackJanaiStatus(
+      phase: 'active',
+      backend: janaiBackendName,
+      reason: '',
+      backendReason: '',
+      frames: _frames,
+      gpuMilliseconds: 0,
+      sourceFramesPerSecond: sourceFramesPerSecond,
+      processingMilliseconds: processing,
+    );
+  }
 
   @override
   Future<List<Map<Object?, Object?>>> filterList() async => [

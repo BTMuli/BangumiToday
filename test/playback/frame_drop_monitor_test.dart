@@ -41,6 +41,9 @@ void main() {
       'drop_threshold': 0.01,
       'minimum_fps': 5.0,
       'starved': false,
+      'frame_budget_ms': 1000 / 24,
+      'processing_ms': null,
+      'processing_over_budget': false,
       'consecutive_bad_windows': 3,
       'required_bad_windows': 3,
     });
@@ -74,5 +77,133 @@ void main() {
       isFalse,
     );
     expect(monitor.lastWindow, isNull);
+  });
+
+  test('Core ML 持续超出帧预算时无需 VO 掉帧即可降级', () {
+    var monitor = PlaybackFrameDropMonitor();
+    for (var i = 0; i <= 3; i++) {
+      expect(
+        monitor.observe(
+          dropped: 0,
+          frame: 27 * i,
+          position: 2 * i,
+          elapsed: Duration(seconds: 2 * i),
+          expectedFramesPerSecond: 24,
+          processingMilliseconds: 74,
+        ),
+        i == 3,
+      );
+    }
+    expect(monitor.lastWindow!['starved'], isFalse);
+    expect(monitor.lastWindow!['processing_over_budget'], isTrue);
+    expect(monitor.lastWindow!['frame_budget_ms'], 1000 / 24);
+  });
+
+  test('单次慢帧及无效耗时不会积累持续超预算窗口', () {
+    var monitor = PlaybackFrameDropMonitor();
+    var times = [74.0, 74.0, 30.0, 74.0, 74.0, double.nan, 74.0, 74.0];
+    for (var i = 0; i < times.length; i++) {
+      expect(
+        monitor.observe(
+          dropped: 0,
+          frame: 27 * i,
+          position: 2 * i,
+          elapsed: Duration(seconds: 2 * i),
+          expectedFramesPerSecond: 24,
+          processingMilliseconds: times[i],
+        ),
+        isFalse,
+      );
+    }
+  });
+
+  test('恢复宽限及跳转清空旧的超预算窗口', () {
+    var monitor = PlaybackFrameDropMonitor();
+    for (var i = 0; i <= 2; i++) {
+      expect(
+        monitor.observe(
+          dropped: 0,
+          frame: 27 * i,
+          position: 2 * i,
+          elapsed: Duration(seconds: 2 * i),
+          expectedFramesPerSecond: 24,
+          processingMilliseconds: 74,
+        ),
+        isFalse,
+      );
+    }
+    monitor.restart(const Duration(seconds: 4));
+    for (var i = 3; i <= 6; i++) {
+      expect(
+        monitor.observe(
+          dropped: 0,
+          frame: 27 * i,
+          position: 2 * i,
+          elapsed: Duration(seconds: 2 * i),
+          expectedFramesPerSecond: 24,
+          processingMilliseconds: 74,
+        ),
+        isFalse,
+      );
+    }
+    expect(monitor.lastWindow!['consecutive_bad_windows'], 2);
+    expect(
+      monitor.observe(
+        dropped: 0,
+        frame: 189,
+        position: 100,
+        elapsed: const Duration(seconds: 14),
+        expectedFramesPerSecond: 24,
+        processingMilliseconds: 74,
+      ),
+      isFalse,
+    );
+    for (var i = 1; i <= 3; i++) {
+      expect(
+        monitor.observe(
+          dropped: 0,
+          frame: 189 + 27 * i,
+          position: 100 + 2 * i,
+          elapsed: Duration(seconds: 14 + 2 * i),
+          expectedFramesPerSecond: 24,
+          processingMilliseconds: 74,
+        ),
+        i == 3,
+      );
+    }
+  });
+
+  test('处理预算遵循倍速抽帧后的目标帧率和慢速播放帧率', () {
+    var monitor = PlaybackFrameDropMonitor();
+    monitor.speed(2, Duration.zero);
+    for (var i = 2; i <= 5; i++) {
+      expect(
+        monitor.observe(
+          dropped: 0,
+          frame: 48 * i,
+          position: 4 * i,
+          elapsed: Duration(seconds: 2 * i),
+          expectedFramesPerSecond: 24,
+          processingMilliseconds: 35,
+        ),
+        isFalse,
+      );
+    }
+    monitor.speed(0.5, const Duration(seconds: 10));
+    for (var i = 7; i <= 10; i++) {
+      expect(
+        monitor.observe(
+          dropped: 0,
+          frame: 240 + 24 * (i - 5),
+          position: 20 + i - 5,
+          elapsed: Duration(seconds: 2 * i),
+          expectedFramesPerSecond: 12,
+          processingMilliseconds: 74,
+        ),
+        isFalse,
+      );
+    }
+    expect(monitor.lastWindow!['frame_budget_ms'], 1000 / 12);
+    expect(monitor.lastWindow!['processing_over_budget'], isFalse);
   });
 }
