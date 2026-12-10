@@ -113,6 +113,10 @@ class PlaybackWindowDataHost {
           playbackString(body, 'filePath'),
           subject: playbackSubject(body),
         );
+      case 'library.subtitleEpisodeNumbers':
+        return library.subtitleEpisodeNumbers(
+          (body['items'] as List).map(decodePlaybackItem).toList(),
+        );
       case 'library.prepareNextEpisode':
         await library.prepareNextEpisode(
           (body['items'] as List).map(decodePlaybackItem).toList(),

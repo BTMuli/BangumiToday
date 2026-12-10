@@ -13,6 +13,12 @@ abstract class PlaybackLibrary {
   /// 扫描目录下的可播放文件，优先按季号、集数排序，同集按文件名自然排序。
   Future<List<PlaybackItem>> discover(String dir, {int? subject});
 
+  /// Broadcast and subject-relative numbers after manual links and rules.
+  /// A present null blocks episode guessing; absent keys use filename numbers.
+  Future<Map<String, List<double>?>> subtitleEpisodeNumbers(
+    List<PlaybackItem> items,
+  );
+
   /// Load chapter metadata during playback, without blocking media operations.
   /// Reuse metadata across selections; read links and rules when advancing.
   Future<void> prepareNextEpisode(List<PlaybackItem> items, int currentIndex);

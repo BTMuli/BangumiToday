@@ -25,7 +25,8 @@ class PlaybackEpisodeNumber {
 
   static final _batch = RegExp(
     r'(?<![A-Za-z0-9])(?:BATCH|COMPLETE)(?:\d+)?(?![A-Za-z0-9])|合集|全集|'
-    r'\d{1,4}(?:\.\d+)?(?:v\d+)?[-+~～至]\s*\d{1,4}',
+    r'(?<![A-Za-z0-9])\d{1,4}(?:\.\d+)?(?:v\d+)?'
+    r'[-+~～至]\s*\d{1,4}(?:\.\d+)?(?:v\d+)?(?![A-Za-z0-9]|\.\d)',
     caseSensitive: false,
   );
   static final _seasonOnly = RegExp(

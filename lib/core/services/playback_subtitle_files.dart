@@ -20,6 +20,16 @@ class PlaybackSubtitleImport {
   int get matchedFiles =>
       matches.values.fold(0, (sum, files) => sum + files.length);
   int get unmatchedFiles => files.length - matchedFiles;
+
+  List<String> get unmatchedPaths {
+    var matched = matches.values
+        .expand((files) => files)
+        .map(PlaybackItem.pathKey)
+        .toSet();
+    return files
+        .where((file) => !matched.contains(PlaybackItem.pathKey(file)))
+        .toList();
+  }
 }
 
 /// External subtitle associations survive episode changes and player windows.
@@ -48,7 +58,8 @@ class PlaybackSubtitleFiles {
   Future<PlaybackSubtitleImport> importDirectories(
     List<String> directories,
     List<PlaybackItem> items, {
-    bool matchByEpisode = false,
+    bool matchByEpisode = true,
+    Map<String, List<double>?> episodeNumbers = const {},
   }) async {
     var files = <String>[];
     for (var directory in directories) {
@@ -59,25 +70,39 @@ class PlaybackSubtitleFiles {
       }
     }
     files.sort();
-    var result = match(files, items, matchByEpisode: matchByEpisode);
+    var result = match(
+      files,
+      items,
+      matchByEpisode: matchByEpisode,
+      episodeNumbers: episodeNumbers,
+    );
+    await saveMatches(result.matches, items);
+    return result;
+  }
+
+  /// Explicit choices may associate files whose names cannot be parsed.
+  Future<void> saveMatches(
+    Map<String, List<String>> matches,
+    List<PlaybackItem> items,
+  ) async {
     for (var item in items) {
-      var matched = result.matches[item.key];
-      if (matched == null) continue;
+      var matched = matches[item.key];
+      if (matched == null || matched.isEmpty) continue;
       var combined = <String, String>{
         for (var file in [...await read(item), ...matched])
           PlaybackItem.pathKey(file): file,
       };
       await settings.write(_key(item), jsonEncode(combined.values.toList()));
     }
-    return result;
   }
 
   /// Prefer complete basenames. Numbers must identify exactly one video.
-  /// Ignoring different titles requires explicit confirmation by the caller.
+  /// Different release titles may fall back to a unique episode number.
   static PlaybackSubtitleImport match(
     Iterable<String> files,
     List<PlaybackItem> items, {
-    bool matchByEpisode = false,
+    bool matchByEpisode = true,
+    Map<String, List<double>?> episodeNumbers = const {},
   }) {
     var subtitles = <String, String>{
       for (var file in files.where(isSubtitle))
@@ -108,20 +133,21 @@ class PlaybackSubtitleFiles {
         var title = _title(stem, episode);
         var numbered = videos.where((item) {
           var number = PlaybackEpisodeNumber.fromPath(item.filePath);
-          if (number == null || number.number != episode.number) return false;
-          if (number.season != null &&
+          var matchesNumber = episodeNumbers.containsKey(item.key)
+              ? episodeNumbers[item.key]?.contains(episode.number) ?? false
+              : number?.number == episode.number;
+          if (!matchesNumber) return false;
+          if (number?.season != null &&
               episode.season != null &&
-              number.season != episode.season) {
+              number!.season != episode.season) {
             return false;
           }
           return true;
         }).toList();
         candidates = numbered.where((item) {
           var video = path.basenameWithoutExtension(item.filePath);
-          var videoTitle = _title(
-            video,
-            PlaybackEpisodeNumber.fromPath(item.filePath)!,
-          );
+          var number = PlaybackEpisodeNumber.fromPath(item.filePath);
+          var videoTitle = number == null ? '' : _title(video, number);
           return title.isEmpty || videoTitle.isEmpty || title == videoTitle;
         }).toList();
         if (candidates.isEmpty && matchByEpisode) candidates = numbered;

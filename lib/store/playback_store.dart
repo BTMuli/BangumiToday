@@ -710,25 +710,63 @@ class PlaybackStore extends ChangeNotifier {
 
   Future<PlaybackSubtitleImport?> importSubtitleDirectories(
     List<String> directories, {
-    bool matchByEpisode = false,
+    bool matchByEpisode = true,
   }) async {
     var items = playlist;
     PlaybackSubtitleImport? result;
     await _serial(() async {
       if (!identical(playlist, items)) return;
+      BTLogTool.info(
+        '字幕目录导入：目录=$directories，'
+        '视频=${items.map((item) => path.basename(item.filePath)).toList()}',
+      );
+      Map<String, List<double>?> episodeNumbers;
+      try {
+        episodeNumbers = await library.subtitleEpisodeNumbers(items);
+      } catch (error) {
+        // Exact names still work; ambiguous files remain available manually.
+        BTLogTool.warn('读取字幕匹配章节失败：$error');
+        episodeNumbers = {for (var item in items) item.key: null};
+      }
+      BTLogTool.info('字幕匹配使用章节集号：$episodeNumbers');
       result = await _subtitleFiles.importDirectories(
         directories,
         items,
         matchByEpisode: matchByEpisode,
+        episodeNumbers: episodeNumbers,
       );
-      if (_closed || current == null) return;
-      if (!result!.matches.containsKey(current!.key)) return;
-      _manualSubtitles = false;
-      await _loadImportedSubtitles();
-      await _autoSelectSubtitle();
-      _notify();
+      BTLogTool.info(
+        '字幕目录匹配：共 ${result!.files.length} 个，'
+        '匹配 ${result!.matchedFiles} 个，'
+        '未匹配=${result!.unmatchedPaths}',
+      );
+      await _refreshImportedSubtitles(result!.matches);
     });
     return result;
+  }
+
+  Future<void> importSubtitleMatches(Map<String, List<String>> matches) {
+    var items = playlist;
+    return _serial(() async {
+      if (!identical(playlist, items)) {
+        throw const PlaybackUnavailable('播放列表已切换，请重新导入字幕目录');
+      }
+      await _subtitleFiles.saveMatches(matches, items);
+      BTLogTool.info('手动关联字幕：$matches');
+      await _refreshImportedSubtitles(matches);
+    });
+  }
+
+  Future<void> _refreshImportedSubtitles(
+    Map<String, List<String>> matches,
+  ) async {
+    if (_closed || current == null || !matches.containsKey(current!.key)) {
+      return;
+    }
+    _manualSubtitles = false;
+    await _loadImportedSubtitles();
+    await _autoSelectSubtitle();
+    _notify();
   }
 
   Future<void> _loadImportedSubtitles() async {

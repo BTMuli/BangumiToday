@@ -56,6 +56,58 @@ class PlaybackLibraryImpl implements PlaybackLibrary {
   }
 
   @override
+  Future<Map<String, List<double>?>> subtitleEpisodeNumbers(
+    List<PlaybackItem> items,
+  ) async {
+    var manual = await links.readAll();
+    var rules = await links.readRules();
+    var groups = <int, List<PlaybackItem>>{};
+    for (var item in items) {
+      var subject = item.subject ?? manual[item.key]?.subject;
+      if (subject != null) groups.putIfAbsent(subject, () => []).add(item);
+    }
+    var result = <String, List<double>?>{};
+    for (var entry in groups.entries) {
+      var chapters = await _chapters(entry.key);
+      var resolved = resolvePlaybackEpisodeFiles(
+        subject: entry.key,
+        files: entry.value.map((item) => item.filePath),
+        episodes: chapters,
+        manualLinks: manual,
+        rules: rules,
+      );
+      var byId = {for (var chapter in chapters) chapter.id: chapter};
+      for (var item in entry.value) {
+        var chapter = byId[resolved[item.key]?.episode];
+        var corrected =
+            manual.containsKey(item.key) ||
+            rules.any(
+              (rule) =>
+                  rule.subject == entry.key && rule.appliesTo(item.filePath),
+            );
+        if (chapter == null && !corrected) continue;
+        // Integer specials must not collide with normal episode numbers.
+        var withinSubject = chapter?.withinSubject;
+        result[item.key] =
+            chapter != null &&
+                (chapter.type == 0 ||
+                    (chapter.type == 1 &&
+                        chapter.sort != chapter.sort.truncateToDouble()))
+            ? {
+                chapter.sort,
+                if (chapter.type == 0 &&
+                    withinSubject != null &&
+                    withinSubject.isFinite &&
+                    withinSubject > 0)
+                  withinSubject,
+              }.toList()
+            : null;
+      }
+    }
+    return result;
+  }
+
+  @override
   Future<void> prepareNextEpisode(
     List<PlaybackItem> items,
     int currentIndex,

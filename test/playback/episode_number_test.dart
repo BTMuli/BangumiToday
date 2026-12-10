@@ -6,6 +6,34 @@ import 'package:bangumi_today/core/utils/episode_num_extractor.dart';
 import 'package:bangumi_today/core/utils/playback_episode_number.dart';
 
 void main() {
+  group('编码参数与集数范围', () {
+    for (var codec in [
+      'x265-10Bit',
+      'x264-8bit',
+      'H.265-10Bit',
+      'HEVC-10bit',
+    ]) {
+      test('$codec 不会被误判为合集', () {
+        var number = PlaybackEpisodeNumber.fromPath(
+          '[Moozzi2] Val x Love - 01 (BD 1920x1080 $codec FLACx2).mkv',
+        );
+        expect(number?.number, 1);
+      });
+    }
+    for (var range in [
+      '01-02',
+      '01+02',
+      '01~02',
+      '01～02',
+      '01至02',
+      '01-02.5',
+    ]) {
+      test('真实集数范围 $range 仍需手动选择', () {
+        expect(PlaybackEpisodeNumber.parse('Show - $range'), isNull);
+      });
+    }
+  });
+
   group('显式特别篇编号', () {
     for (var (file, expected) in [
       ('Show SP01.mkv', 1.0),

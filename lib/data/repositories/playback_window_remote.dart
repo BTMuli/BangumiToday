@@ -33,6 +33,25 @@ class RemotePlaybackLibrary implements PlaybackLibrary {
   }
 
   @override
+  Future<Map<String, List<double>?>> subtitleEpisodeNumbers(
+    List<PlaybackItem> items,
+  ) async {
+    var result = playbackMap(
+      await call('library.subtitleEpisodeNumbers', {
+        'items': [for (var item in items) item.toRow()],
+      }),
+    );
+    return result.map(
+      (key, value) => MapEntry(
+        key,
+        value == null
+            ? null
+            : [for (var number in value as List) (number as num).toDouble()],
+      ),
+    );
+  }
+
+  @override
   Future<void> prepareNextEpisode(
     List<PlaybackItem> items,
     int currentIndex,

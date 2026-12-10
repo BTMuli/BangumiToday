@@ -14,12 +14,17 @@ import 'package:bangumi_today/core/services/playback_subtitle_files.dart';
 import 'package:bangumi_today/core/services/playback_window_data_host.dart';
 import 'package:bangumi_today/core/services/playback_window_protocol.dart';
 import 'package:bangumi_today/core/utils/playback_paths.dart';
+import 'package:bangumi_today/data/repositories/playback_library_impl.dart';
 import 'package:bangumi_today/data/repositories/playback_window_remote.dart';
+import 'package:bangumi_today/domain/repositories/episode_mark_gateway.dart';
 import 'package:bangumi_today/domain/repositories/playback_cover.dart';
+import 'package:bangumi_today/domain/repositories/playback_episode_links.dart';
 import 'package:bangumi_today/domain/repositories/playback_history.dart';
 import 'package:bangumi_today/domain/repositories/playback_library.dart';
 import 'package:bangumi_today/domain/repositories/playback_settings.dart';
 import 'package:bangumi_today/domain/repositories/playback_subjects.dart';
+import 'package:bangumi_today/models/playback/playback_episode_link.dart';
+import 'package:bangumi_today/models/playback/playback_episode_rule.dart';
 import 'package:bangumi_today/models/playback/playback_item.dart';
 import 'package:bangumi_today/models/playback/playback_subtitle.dart';
 
@@ -43,13 +48,30 @@ class _UnusedPlaybackData extends Fake
         PlaybackSubjectResolver,
         PlaybackCoverResolver {}
 
-RemotePlaybackSettings _remoteSettings(PlaybackSettingsStore settings) {
+class _Links extends Fake implements PlaybackEpisodeLinks {
+  final values = <String, PlaybackEpisodeLink>{};
+  final rules = <PlaybackEpisodeRule>[];
+
+  @override
+  Future<Map<String, PlaybackEpisodeLink>> readAll() async => Map.of(values);
+
+  @override
+  Future<List<PlaybackEpisodeRule>> readRules() async => List.of(rules);
+}
+
+RemotePlaybackSettings _remoteSettings(PlaybackSettingsStore settings) =>
+    RemotePlaybackSettings(_remoteCall(settings));
+
+PlaybackWindowCall _remoteCall(
+  PlaybackSettingsStore settings, {
+  PlaybackLibrary? library,
+}) {
   const identity = PlaybackWindowIdentity('subtitle-settings-test');
   const codec = StandardMessageCodec();
   var unused = _UnusedPlaybackData();
   var host = PlaybackWindowDataHost(
     identity: identity,
-    library: unused,
+    library: library ?? unused,
     history: unused,
     settings: settings,
     subjects: unused,
@@ -59,13 +81,13 @@ RemotePlaybackSettings _remoteSettings(PlaybackSettingsStore settings) {
   );
   addTearDown(host.close);
   var sequence = 0;
-  return RemotePlaybackSettings((method, body) async {
+  return (method, body) async {
     var request = codec.decodeMessage(
       codec.encodeMessage(identity.request(++sequence, body)),
     );
     var reply = await host.handle(method, request);
     return codec.decodeMessage(codec.encodeMessage(reply));
-  });
+  };
 }
 
 void main() {
@@ -119,7 +141,7 @@ void main() {
     expect(result.matches[second.key], [files.last]);
   });
 
-  test('ANK 罗马字字幕经确认后可按集数匹配 Snow 日文视频的全部 12 集', () {
+  test('ANK 罗马字字幕默认按集数匹配 Snow 日文视频的全部 12 集', () {
     var videos = <PlaybackItem>[];
     var files = <String>[];
     for (var episode = 1; episode <= 12; episode++) {
@@ -135,17 +157,56 @@ void main() {
         '(BDrip 1920x1080 x264 FLAC Hi10P).SC-OL.ass',
       );
     }
-    expect(PlaybackSubtitleFiles.match(files, videos).matches, isEmpty);
-    var result = PlaybackSubtitleFiles.match(
-      files,
-      videos.reversed.toList(),
-      matchByEpisode: true,
+    expect(
+      PlaybackSubtitleFiles.match(files, videos, matchByEpisode: false).matches,
+      isEmpty,
     );
+    var result = PlaybackSubtitleFiles.match(files, videos.reversed.toList());
     for (var index = 0; index < videos.length; index++) {
       expect(result.matches[videos[index].key], [files[index]]);
     }
     expect(result.matchedFiles, 12);
     expect(result.unmatchedFiles, 0);
+  });
+
+  test('日志中的战×恋 x265-10Bit 视频匹配 MMSUB 全部 12 集字幕', () {
+    var videos = <PlaybackItem>[];
+    var files = <String>[];
+    for (var episode = 1; episode <= 12; episode++) {
+      var number = episode.toString().padLeft(2, '0');
+      var end = episode == 12 ? ' END' : '';
+      videos.add(
+        _video(
+          '[Moozzi2] Val x Love - $number$end '
+          '(BD 1920x1080 x265-10Bit FLACx2).mkv',
+        ),
+      );
+      files.add(
+        'subs/[MMSUB] Val x Love - $number '
+        '[WebRip 1080p AVC-8bit AAC ASSx2].SC.ass',
+      );
+    }
+    var result = PlaybackSubtitleFiles.match(files, videos.reversed.toList());
+    for (var index = 0; index < videos.length; index++) {
+      expect(result.matches[videos[index].key], [files[index]]);
+    }
+    expect(result.unmatchedPaths, isEmpty);
+  });
+
+  test('日志中的鹡鸰女神支持 DmzJ 与 HKG 简繁字幕', () {
+    var video = _video(
+      '[VCB-Studio] Sekirei - Pure Engagement '
+      '[02][Ma10p_1080p][x265_flac].mkv',
+    );
+    var files = [
+      'subs/[DmzJ][Sekirei_～Pure Engagement～][02]'
+          '[x264_AAC][BDrip][FULL-HD][1582CEAE].ass',
+      'subs/[Sekirei_Pure_Engagement][02][BDRIP][720P].HKG-sc.ass',
+      'subs/[Sekirei_Pure_Engagement][02][BDRIP][720P].HKG-tc.ass',
+    ];
+    expect(PlaybackSubtitleFiles.match(files, [video]).matches, {
+      video.key: files,
+    });
   });
 
   test('按集数导入仍跳过重复集号、季数冲突、范围和特典', () {
@@ -219,7 +280,7 @@ void main() {
     expect(result.unmatchedFiles, 1);
   });
 
-  test('不同番剧、范围字幕和特典不会仅因集号相同而匹配', () {
+  test('唯一集号支持不同片名，范围字幕、特典和不同集号仍需手动选择', () {
     var video = _video('Show - 01.mkv');
     var files = [
       'subs/Another Show - 01.chs.ass',
@@ -228,8 +289,111 @@ void main() {
       'subs/Show - 010.chs.ass',
     ];
     var result = PlaybackSubtitleFiles.match(files, [video]);
-    expect(result.matches, isEmpty);
-    expect(result.unmatchedFiles, files.length);
+    expect(result.matches, {
+      video.key: [files.first],
+    });
+    expect(result.unmatchedFiles, files.length - 1);
+    expect(result.unmatchedPaths, files.skip(1));
+  });
+
+  test('部分匹配成功后仍保留无法解析及歧义字幕供手动关联', () {
+    var video = _video('Show - 02.mkv');
+    var files = ['subs/02.chs.ass', 'subs/字幕.ass', 'subs/03.chs.ass'];
+    var result = PlaybackSubtitleFiles.match(files, [video]);
+    expect(result.matches, {
+      video.key: [files.first],
+    });
+    expect(result.unmatchedPaths, files.skip(1));
+  });
+
+  for (var remote in [false, true]) {
+    test('${remote ? '独立窗口' : '主窗口'}按最新规则和手动章节关联匹配字幕', () async {
+      var links = _Links();
+      var video = PlaybackItem(
+        filePath: path.absolute('videos/Release - 27.mkv'),
+        title: 'Release - 27',
+        subject: 42,
+      );
+      var library = PlaybackLibraryImpl(
+        tasks: () => [],
+        taskFiles: (_, _) => throw StateError('unexpected file lookup'),
+        links: links,
+        episodes: (_) async => [
+          for (var number = 1; number <= 2; number++)
+            EpisodeMarkEpisode(
+              id: 100 + number,
+              type: 0,
+              sort: (number + 12).toDouble(),
+              withinSubject: number.toDouble(),
+              name: 'episode $number',
+            ),
+        ],
+      );
+      PlaybackLibrary reader = remote
+          ? RemotePlaybackLibrary(_remoteCall(_Settings(), library: library))
+          : library;
+      var files = [
+        'subs/01.chs.ass',
+        'subs/02.chs.ass',
+        'subs/13.chs.ass',
+        'subs/14.chs.ass',
+        'subs/27.chs.ass',
+      ];
+      Future<PlaybackSubtitleImport> match() async =>
+          PlaybackSubtitleFiles.match(files, [
+            video,
+          ], episodeNumbers: await reader.subtitleEpisodeNumbers([video]));
+      links.rules.add(
+        PlaybackEpisodeRule(
+          id: 'release',
+          subject: 42,
+          pattern: r'^Release - (\d+)$',
+          offset: -14,
+          type: 0,
+          exampleFile: video.filePath,
+        ),
+      );
+      expect((await match()).matches, {
+        video.key: [files[0], files[2]],
+      });
+      links.values[video.key] = PlaybackEpisodeLink(
+        filePath: video.filePath,
+        subject: 42,
+        episode: 102,
+      );
+      expect((await match()).matches, {
+        video.key: [files[1], files[3]],
+      });
+      links.values[video.key] = PlaybackEpisodeLink(
+        filePath: video.filePath,
+        subject: 42,
+        episode: null,
+      );
+      expect((await match()).matches, isEmpty);
+      links.values.clear();
+      links.rules.clear();
+      expect((await match()).matches, {
+        video.key: [files[4]],
+      });
+    });
+  }
+
+  test('播出编号和条目集号不同视频撞号时保留手动匹配', () {
+    var first = _video('Show - 13.mkv');
+    var second = _video('Show - 25.mkv');
+    var files = ['subs/13.chs.ass', 'subs/01.chs.ass'];
+    var result = PlaybackSubtitleFiles.match(
+      files,
+      [first, second],
+      episodeNumbers: {
+        first.key: [13, 1],
+        second.key: [25, 13],
+      },
+    );
+    expect(result.matches, {
+      first.key: [files.last],
+    });
+    expect(result.unmatchedPaths, [files.first]);
   });
 
   test('电影与特典支持同名字幕，语言词片名优先完整匹配', () {
@@ -442,7 +606,7 @@ void main() {
         expect(settings.values, isEmpty);
       });
 
-      test('不同片名字幕在确认按集数导入后保存关联，重复导入去重', () async {
+      test('不同片名字幕默认按集数保存关联，重复导入去重', () async {
         var video = _video('作品 第01話.mkv');
         var settings = _Settings();
         var subtitles = PlaybackSubtitleFiles(
@@ -457,6 +621,7 @@ void main() {
         var unmatched = await subtitles.importDirectories(
           [directory.path],
           [video],
+          matchByEpisode: false,
         );
         expect(unmatched.matches, isEmpty);
         expect(settings.values, isEmpty);
@@ -464,11 +629,39 @@ void main() {
           var result = await subtitles.importDirectories(
             [directory.path],
             [video],
-            matchByEpisode: true,
           );
           expect(result.matchedFiles, 1);
           expect(await subtitles.read(video), [file.path]);
         }
+      });
+
+      test('手动关联不限制文件名和集号，重开后保留且合并去重', () async {
+        var video = _video('Show - 01.mkv');
+        var other = _video('Show - 02.mkv');
+        var settings = _Settings();
+        var storage = remote ? _remoteSettings(settings) : settings;
+        var subtitles = PlaybackSubtitleFiles(storage);
+        var automatic = path.join(directory.path, '01.chs.ass');
+        var manual = path.join(directory.path, '无集号字幕.cht.ass');
+        await File(automatic).writeAsString('');
+        await File(manual).writeAsString('');
+        var result = await subtitles.importDirectories(
+          [directory.path],
+          [video, other],
+        );
+        expect(result.unmatchedPaths, [manual]);
+        for (var attempt = 0; attempt < 2; attempt++) {
+          await subtitles.saveMatches(
+            {
+              video.key: [manual, manual],
+              other.key: [manual],
+            },
+            [video, other],
+          );
+        }
+        var reopened = PlaybackSubtitleFiles(storage);
+        expect(await reopened.read(video), [automatic, manual]);
+        expect(await reopened.read(other), [manual]);
       });
     });
   }
