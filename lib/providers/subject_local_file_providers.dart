@@ -7,6 +7,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as path;
 
 // Project imports:
+import '../core/services/bt_lan/lan_service.dart';
+import '../core/services/bt_lan/lan_share.dart';
+import '../core/services/bt_lan/smb_download_progress.dart';
 import '../core/services/subject_file_monitor.dart';
 import '../data/repositories/subject_local_files.dart';
 import '../database/app/app_playback.dart';
@@ -95,6 +98,23 @@ class SubjectLocalFilesNotifier extends AsyncNotifier<SubjectLocalFiles> {
     var directory = model?.download;
     if (directory?.isEmpty == true) directory = null;
     var root = directory == null ? null : PlaybackItem.pathKey(directory);
+    var localDirectory = directory;
+    var smb = false;
+    if (localDirectory != null) {
+      try {
+        var roots = await BTLanService.instance.progressRoots();
+        smb = roots.any(
+          (root) => lanDirectoryIsWithin(
+            root,
+            localDirectory,
+            windows: Platform.isWindows,
+          ),
+        );
+      } on Exception {
+        // Local file and engine state still work if SMB lookup is unavailable.
+      }
+    }
+    if (!ref.mounted || generation != _generation) return _last;
     bool relevant(String savePath) {
       var taskRoot = PlaybackItem.pathKey(savePath);
       return (root != null &&
@@ -132,6 +152,23 @@ class SubjectLocalFilesNotifier extends AsyncNotifier<SubjectLocalFiles> {
       directory: directory,
       files: extraFiles,
       onChange: (event) {
+        // Sidecars have their own polling interval; do not rescan on every
+        // temporary file write and rename.
+        if (event is FileSystemMoveEvent &&
+            event.destination != null &&
+            isSmbProgressArtifact(event.destination!)) {
+          if (!smb && !_last.hasSmbProgress) schedule();
+          return;
+        }
+        if (isSmbProgressArtifact(event.path)) {
+          if (!smb &&
+              !_last.hasSmbProgress &&
+              event is FileSystemCreateEvent &&
+              event.path.endsWith('.json')) {
+            schedule();
+          }
+          return;
+        }
         // Engine writes are checked in batches, not once per disk write.
         if (event is FileSystemModifyEvent &&
             downloading.any((task) {
@@ -153,6 +190,7 @@ class SubjectLocalFilesNotifier extends AsyncNotifier<SubjectLocalFiles> {
     await monitor.start();
     if (!ref.mounted || generation != _generation) return _last;
     var downloads = ref.read(btDownloadStoreProvider.notifier);
+    var hasSidecars = false;
     try {
       var result = await loadSubjectLocalFiles(
         subject: subject,
@@ -162,11 +200,19 @@ class SubjectLocalFilesNotifier extends AsyncNotifier<SubjectLocalFiles> {
         taskFiles: (id, offset) => downloads.taskFiles(id, offset: offset),
         links: links,
       );
+      hasSidecars = result.hasSmbProgress;
       if (ref.mounted && generation == _generation) _last = result;
       return result;
     } finally {
-      if (ref.mounted && generation == _generation && downloading.isNotEmpty) {
-        poll = Timer(const Duration(seconds: 10), ref.invalidateSelf);
+      if (ref.mounted &&
+          generation == _generation &&
+          (smb || hasSidecars || downloading.isNotEmpty)) {
+        poll = Timer(
+          smb || hasSidecars
+              ? smbProgressInterval
+              : const Duration(seconds: 10),
+          ref.invalidateSelf,
+        );
       }
     }
   }

@@ -311,6 +311,53 @@ class BTLanService extends ChangeNotifier {
         .toList(growable: false);
   }
 
+  /// Lists configured SMB paths without trying to connect or change settings.
+  Future<List<String>> progressRoots({bool writing = false}) async {
+    var config = BtsAppConfig();
+    var enabled = await config.read('lanPublisher');
+    var peers = await savedShares();
+    var result = <String>[];
+    if (enabled != null && enabled.isNotEmpty && (!writing || publishing)) {
+      var publisher = jsonDecode(enabled);
+      if (publisher is Map<String, dynamic> &&
+          publisher['directory'] is String) {
+        result.add(publisher['directory'] as String);
+      }
+    }
+    if (Platform.isWindows) {
+      result.addAll([
+        for (var peer in peers)
+          if (!writing || peer.writable) peer.uncPath,
+      ]);
+    } else if (Platform.isMacOS && peers.isNotEmpty) {
+      var mounts = await Process.run(
+        '/sbin/mount',
+        const <String>[],
+      ).timeout(const Duration(seconds: 4));
+      if (mounts.exitCode == 0) {
+        for (var peer in peers) {
+          if (writing && !peer.writable) continue;
+          var mounted = macLanMountPoint(mounts.stdout as String, peer);
+          if (mounted != null) result.add(mounted);
+        }
+      }
+    }
+    return result;
+  }
+
+  Future<String> progressWriterId() async {
+    var config = BtsAppConfig();
+    var stored = await config.read('lanProgressWriterId');
+    if (stored != null && validLanId(stored)) return stored;
+    var random = Random.secure();
+    var id = List.generate(
+      16,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    await config.write('lanProgressWriterId', id);
+    return id;
+  }
+
   Future<String> rootFor(LanShare share) async {
     String? directory;
     if (Platform.isWindows) {

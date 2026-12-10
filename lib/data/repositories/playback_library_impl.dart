@@ -10,6 +10,7 @@ import '../../core/errors/playback_unavailable.dart';
 import '../../core/services/bt_engine/protocol.dart';
 import '../../core/utils/episode_num_extractor.dart';
 import '../../core/utils/playback_episode_files.dart';
+import '../../core/services/bt_lan/smb_download_progress.dart';
 import '../../core/utils/playback_paths.dart';
 import '../../domain/repositories/episode_mark_gateway.dart';
 import '../../domain/repositories/playback_episode_links.dart';
@@ -170,6 +171,19 @@ class PlaybackLibraryImpl implements PlaybackLibrary {
 
   @override
   Future<void> ensureReady(String filePath) async {
+    var parent = path.dirname(path.absolute(filePath));
+    if (await Directory(parent).exists()) {
+      var markers = await Directory(parent)
+          .list(followLinks: false)
+          .where((file) => file is File && isSmbProgressArtifact(file.path))
+          .map((file) => path.basename(file.path))
+          .take(256)
+          .toList();
+      var states = await readSmbProgress(parent, markers);
+      if (remoteFileIncomplete(states, path.basename(filePath))) {
+        throw const PlaybackUnavailable('远端下载文件尚未确认完成');
+      }
+    }
     await _ensureReady(filePath, {});
   }
 

@@ -118,7 +118,7 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
                     _busy ? null : () => _run(_removeDirectory),
                   ),
                   if (_dirState?.hasIncompleteFiles == true)
-                    _badge('${_dirState!.incompleteFileCount} 个文件下载中'),
+                    _badge('${_dirState!.incompleteFileCount} 个文件未完成'),
                   if (_dirState?.hasActiveTasks == true)
                     _badge('${_dirState!.activeTaskCount} 个未完成任务'),
                   if (_refreshingFiles)

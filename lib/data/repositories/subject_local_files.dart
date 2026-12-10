@@ -5,6 +5,7 @@ import 'dart:io';
 import '../../core/errors/playback_unavailable.dart';
 import '../../core/logging/log_tool.dart';
 import '../../core/services/bt_engine/protocol.dart';
+import '../../core/services/bt_lan/smb_download_progress.dart';
 import '../../core/services/file_service.dart';
 import '../../core/utils/playback_paths.dart';
 import '../../domain/repositories/playback_episode_links.dart';
@@ -20,6 +21,7 @@ class SubjectLocalFiles {
     this.sizes = const {},
     this.downloadState,
     this.stateUnknown = false,
+    this.hasSmbProgress = false,
     this.playable = const [],
   });
 
@@ -28,6 +30,7 @@ class SubjectLocalFiles {
   final Map<String, int> sizes;
   final BtDirDownloadState? downloadState;
   final bool stateUnknown;
+  final bool hasSmbProgress;
   final List<PlaybackItem> playable;
 }
 
@@ -42,6 +45,11 @@ Future<SubjectLocalFiles> loadSubjectLocalFiles({
   var files = directory == null
       ? <String>[]
       : await BTFileTool().getFileNames(directory, recursive: true);
+  var sidecars = files.where(isSmbProgressArtifact).toList();
+  files.removeWhere(isSmbProgressArtifact);
+  var remote = directory == null || sidecars.isEmpty
+      ? <String, BtFileDownloadState>{}
+      : await readSmbProgress(directory, sidecars);
   files.sort(PlaybackPaths.naturalCompare);
   var sizes = <String, int>{};
   for (var file in files) {
@@ -87,8 +95,13 @@ Future<SubjectLocalFiles> loadSubjectLocalFiles({
   );
   var playable = await library.discoverFiles(
     [
-      for (var file in files) PlaybackPaths.resolveTaskPath(directory!, file),
-      ...extraFiles,
+      for (var file in files)
+        if (!remoteFileIncomplete(remote, file))
+          PlaybackPaths.resolveTaskPath(directory!, file),
+      for (var file in extraFiles)
+        if (directory == null ||
+            !remoteFileIncomplete(remote, relativeSmbFile(directory, file)))
+          file,
     ],
     subject: subject,
     taskFiles: details,
@@ -100,12 +113,17 @@ Future<SubjectLocalFiles> loadSubjectLocalFiles({
     sizes: sizes,
     downloadState: directory == null
         ? null
-        : computeDirDownloadState(
-            dir: directory,
-            tasks: tasks,
-            fileDetailsByTaskId: details,
-            dirFileNames: files,
+        : withSmbProgress(
+            computeDirDownloadState(
+              dir: directory,
+              tasks: tasks,
+              fileDetailsByTaskId: details,
+              dirFileNames: files,
+            ),
+            remote,
+            files,
           ),
+    hasSmbProgress: sidecars.isNotEmpty,
     stateUnknown: tasks.any(
       (task) =>
           PlaybackItem.pathKey(task.savePath) == root &&

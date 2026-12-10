@@ -15,6 +15,8 @@ import '../core/logging/log_tool.dart';
 import '../core/network/system_proxy.dart';
 import '../core/platform_capabilities.dart';
 import '../core/services/bt_engine_client.dart';
+import '../core/services/bt_lan/lan_service.dart';
+import '../core/services/bt_lan/smb_download_progress.dart';
 import '../core/services/download_playback.dart';
 import '../core/services/file_service.dart';
 import '../core/services/notification_service.dart';
@@ -243,6 +245,7 @@ class BtDownloadStore extends Notifier<BtDownloadState> {
   late BtEngineClientState _engineState;
   String? _lastStoreError;
   bool _refreshing = false;
+  SmbProgressPublisher? _smbProgress;
   Future<void>? _proxyInit;
   static _BtDownloadStoreBindings? _bindings;
 
@@ -294,7 +297,19 @@ class BtDownloadStore extends Notifier<BtDownloadState> {
     _updateTaskBaseStates(initialTasks);
     _taskSubscription = _client.taskSnapshots.listen(_onTaskSnapshots);
     _stateSubscription = _client.states.listen(_onEngineState);
-    if (!_injected) _proxyInit = _initProxySetting();
+    if (!_injected) {
+      _proxyInit = _initProxySetting();
+      var lan = BTLanService.instance;
+      var progress = _smbProgress = SmbProgressPublisher(
+        roots: () => lan.progressRoots(writing: true),
+        writerId: lan.progressWriterId,
+        taskFiles: (id, offset) => _client.taskFiles(id, offset: offset),
+      );
+      var timer = Timer.periodic(smbProgressInterval, (_) {
+        if (_client.isReady) unawaited(progress.publish(_client.tasks));
+      });
+      ref.onDispose(timer.cancel);
+    }
     // build 尚未发布初始状态，不能读取 Notifier.state。
     return _buildState(const BtDownloadState(), initialTasks);
   }
@@ -402,6 +417,13 @@ class BtDownloadStore extends Notifier<BtDownloadState> {
     _updateTaskBaseStates(tasks);
     _notifyNewCompletions(tasks);
     if (unchanged) return;
+    var progress = _smbProgress;
+    if (progress != null &&
+        _client.isReady &&
+        tasks.any((task) => state.tasksById[task.id]?.state != task.state)) {
+      // Publish before the next heartbeat when a task starts, pauses or ends.
+      unawaited(progress.publish(tasks));
+    }
     _publish(List.of(tasks));
   }
 
