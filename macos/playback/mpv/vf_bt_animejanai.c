@@ -42,7 +42,8 @@ struct opts {
 };
 
 struct shim_api {
-    int (*create)(const bt_aji_macos_config *, bt_aji_macos_context **);
+    int (*create_prepared)(const bt_aji_macos_config *, uint64_t,
+                           bt_aji_macos_context **);
     int (*process)(bt_aji_macos_context *, CVPixelBufferRef, CVPixelBufferRef *);
     int (*reset)(bt_aji_macos_context *);
     int (*get_status)(bt_aji_macos_context *, bt_aji_macos_status *);
@@ -52,7 +53,8 @@ struct shim_api {
 
 struct priv {
     struct opts *opts;
-    char *lib, *cache, *manifest, *models[2][2], *stats;
+    char *lib, *cache, *manifest, *models[2][2], *stats, *prepared_model_text;
+    uint64_t prepared_model;
     void *library;
     struct shim_api api;
     bt_aji_macos_context *context;
@@ -163,6 +165,7 @@ static bool read_configuration(struct mp_filter *f)
     struct { const char *key; char **value; } entries[] = {
         {"lib", &p->lib}, {"cache", &p->cache},
         {"manifest_sha256", &p->manifest}, {"stats", &p->stats},
+        {"prepared_model", &p->prepared_model_text},
         {"model_slot1_720", &p->models[0][0]},
         {"model_slot1_1080", &p->models[0][1]},
         {"model_slot2_720", &p->models[1][0]},
@@ -209,12 +212,23 @@ static bool read_configuration(struct mp_filter *f)
     fclose(file);
     for (size_t i = 0; i < MP_ARRAY_SIZE(entries); i++) {
         if (entries[i].value != &p->manifest &&
+            entries[i].value != &p->prepared_model_text &&
             !absolute_path(*entries[i].value))
             ok = false;
     }
     if (!p->manifest || strlen(p->manifest) != 64 ||
         strspn(p->manifest, "0123456789abcdef") != 64)
         ok = false;
+    if (!p->prepared_model_text || !p->prepared_model_text[0] ||
+        strspn(p->prepared_model_text, "0123456789") !=
+            strlen(p->prepared_model_text)) {
+        ok = false;
+    } else {
+        errno = 0;
+        p->prepared_model = strtoull(p->prepared_model_text, NULL, 10);
+        if (errno == ERANGE || !p->prepared_model)
+            ok = false;
+    }
     return ok;
 }
 
@@ -228,7 +242,7 @@ static bool load_shim(struct mp_filter *f)
     *(void **)(&p->api.member) = dlsym(p->library, "bt_aji_macos_" #member); \
     if (!p->api.member) return false; \
 } while (0)
-    RESOLVE(create);
+    RESOLVE(create_prepared);
     RESOLVE(process);
     RESOLVE(reset);
     RESOLVE(get_status);
@@ -364,7 +378,10 @@ static bool configure_context(struct mp_filter *f, struct mp_image *image)
         .input_width = image->w, .input_height = image->h,
         .output_pool_limit = 6,
     };
-    int result = p->api.create(&config, &p->context);
+    // Preparation and prediction warmup have already completed on Dart's
+    // background worker. This only allocates the per-filter frame resources;
+    // it never compiles, loads or specializes a model on the playback thread.
+    int result = p->api.create_prepared(&config, p->prepared_model, &p->context);
     if (result != BT_AJI_MACOS_OK || !p->context) {
         p->api.last_error(p->error, sizeof(p->error));
         // last_error is external data; fail() normalizes it before publishing.

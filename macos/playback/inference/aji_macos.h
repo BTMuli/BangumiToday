@@ -75,6 +75,24 @@ typedef struct bt_aji_macos_status {
 BT_AJI_MACOS_API int bt_aji_macos_create(
     const bt_aji_macos_config* config, bt_aji_macos_context** context);
 
+// Load and warm a FastPrediction model on a background worker before installing
+// the video filter. The opaque process-local ID owns the loaded model until
+// release_prepared; active contexts retain it independently. This can take tens
+// of seconds and must never be called on a playback or UI thread. The output ID
+// is set to zero on error; the function returns a bt_aji_macos_result code.
+BT_AJI_MACOS_API int bt_aji_macos_prepare(
+    const bt_aji_macos_config* config, uint64_t* prepared_model);
+// Async callers reserve ownership before starting their worker. Releasing that
+// ID while prepare_reserved is running removes registry ownership immediately;
+// the worker will dispose its eventual model even if the caller/engine is gone.
+BT_AJI_MACOS_API int bt_aji_macos_reserve_prepared(uint64_t* prepared_model);
+BT_AJI_MACOS_API int bt_aji_macos_prepare_reserved(
+    const bt_aji_macos_config* config, uint64_t prepared_model);
+BT_AJI_MACOS_API int bt_aji_macos_create_prepared(
+    const bt_aji_macos_config* config, uint64_t prepared_model,
+    bt_aji_macos_context** context);
+BT_AJI_MACOS_API void bt_aji_macos_release_prepared(uint64_t prepared_model);
+
 // Input is borrowed. Success returns a +1 retained IOSurface CVPixelBuffer;
 // caller releases it using CVPixelBufferRelease. Output is NULL on failure.
 // Accepts video-range NV12/P010, BT.709 SDR, with the configured dimensions.

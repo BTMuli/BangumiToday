@@ -14,6 +14,8 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <unordered_map>
 #include <sys/file.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -190,6 +192,46 @@ double ElapsedMs(std::chrono::steady_clock::time_point begin) {
       std::chrono::steady_clock::now() - begin).count();
 }
 
+struct PreparedModel {
+  std::mutex mutex;
+  MLModel* model;
+  std::string path, manifest, input_name, output_name;
+  uint32_t width = 0, height = 0;
+
+  bool Matches(const bt_aji_macos_config& config) const {
+    return path == config.model_path && manifest == config.manifest_sha256 &&
+        input_name == (config.input_name ?: "input") &&
+        output_name == (config.output_name ?: "output") &&
+        width == config.input_width && height == config.input_height;
+  }
+};
+
+std::mutex g_prepared_mutex;
+struct PreparationSlot {
+  std::mutex mutex;
+  std::shared_ptr<PreparedModel> model;
+};
+std::unordered_map<uint64_t, std::shared_ptr<PreparationSlot>> g_prepared;
+uint64_t g_next_prepared_id = 0;
+
+int ValidateConfig(const bt_aji_macos_config* config) {
+  if (!config || config->struct_size != sizeof(*config) ||
+      config->abi_version != BT_AJI_MACOS_ABI_VERSION ||
+      !config->model_path || !ValidHash(config->manifest_sha256) ||
+      config->reserved != 0 || config->output_pool_limit > 12 ||
+      !((config->input_width == 1280 && config->input_height == 720) ||
+        (config->input_width == 1920 && config->input_height == 1080))) {
+    CopyError(@"Invalid AnimeJaNai macOS ABI configuration or input size");
+    return BT_AJI_MACOS_INVALID_ARGUMENT;
+  }
+  if (![NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:
+          (NSOperatingSystemVersion){15, 0, 0}]) {
+    CopyError(@"The pinned AnimeJaNai Core ML models require macOS 15 or later");
+    return BT_AJI_MACOS_UNSUPPORTED;
+  }
+  return BT_AJI_MACOS_OK;
+}
+
 }  // namespace
 
 struct bt_aji_macos_context {
@@ -217,7 +259,7 @@ struct bt_aji_macos_context {
   MLMultiArray* output_array;
   MLDictionaryFeatureProvider* features;
   MLPredictionOptions* prediction_options;
-  MLModel* model;
+  std::shared_ptr<PreparedModel> prepared;
   NSString* input_name;
   NSString* output_name;
   CFHandle<CVMetalTextureCacheRef> texture_cache;
@@ -230,7 +272,9 @@ struct bt_aji_macos_context {
     return result;
   }
 
-  int Initialize(const bt_aji_macos_config& config) {
+  int Initialize(const bt_aji_macos_config& config,
+                 std::shared_ptr<PreparedModel> reuse = nullptr,
+                 bool fast_prediction = false) {
     status.struct_size = sizeof(status);
     width = config.input_width;
     height = config.input_height;
@@ -304,24 +348,39 @@ struct bt_aji_macos_context {
         !ShapeMatches(output_array.strides,
                       TensorStrides(output_tensor.get(), height * 2)))
       return Fail(BT_AJI_MACOS_MODEL_ERROR, @"Invalid IOSurface FP16 tensor layout");
-    NSString* failure = nil;
-    NSURL* url = CompiledModelURL(config, &failure);
-    if (!url) return Fail(BT_AJI_MACOS_MODEL_ERROR, failure);
-    MLModelConfiguration* model_config = [MLModelConfiguration new];
-    model_config.computeUnits = MLComputeUnitsAll;
-    model_config.preferredMetalDevice = device;
-    // Match the verified conversion/ORT baseline. Any lower-precision
-    // accumulation optimization needs a separate numerical comparison first.
-    model_config.allowLowPrecisionAccumulationOnGPU = NO;
-    // FastPrediction improved warm throughput in the M2 probe, but its cold
-    // specialization exceeded the player's output confirmation deadline.
-    // Keep the default strategy until preparation can happen off the frame path.
-    model_config.modelDisplayName = @"BangumiToday AnimeJaNai";
-    model = [MLModel modelWithContentsOfURL:url configuration:model_config error:&error];
-    if (!model)
-      return Fail(BT_AJI_MACOS_MODEL_ERROR,
-                  ErrorText(error, @"Cannot load the Core ML model"));
-    MLModelDescription* description = model.modelDescription;
+    prepared = std::move(reuse);
+    if (!prepared) {
+      NSString* failure = nil;
+      NSURL* url = CompiledModelURL(config, &failure);
+      if (!url) return Fail(BT_AJI_MACOS_MODEL_ERROR, failure);
+      MLModelConfiguration* model_config = [MLModelConfiguration new];
+      model_config.computeUnits = MLComputeUnitsAll;
+      model_config.preferredMetalDevice = device;
+      // Keep the verified numerical precision and device selection.
+      model_config.allowLowPrecisionAccumulationOnGPU = NO;
+      if (fast_prediction) {
+        model_config.optimizationHints.specializationStrategy =
+            MLSpecializationStrategyFastPrediction;
+        model_config.optimizationHints.reshapeFrequency =
+            MLReshapeFrequencyHintInfrequent;
+      }
+      model_config.modelDisplayName = @"BangumiToday AnimeJaNai";
+      prepared = std::make_shared<PreparedModel>();
+      prepared->model = [MLModel modelWithContentsOfURL:url
+          configuration:model_config error:&error];
+      if (!prepared->model)
+        return Fail(BT_AJI_MACOS_MODEL_ERROR,
+                    ErrorText(error, @"Cannot load the Core ML model"));
+      prepared->path = config.model_path;
+      prepared->manifest = config.manifest_sha256;
+      prepared->input_name = input_name.UTF8String;
+      prepared->output_name = output_name.UTF8String;
+      prepared->width = width;
+      prepared->height = height;
+    }
+    // MLModel is used on one thread at a time, including description access.
+    std::lock_guard<std::mutex> model_lock(prepared->mutex);
+    MLModelDescription* description = prepared->model.modelDescription;
     MLFeatureDescription* input = description.inputDescriptionsByName[input_name];
     MLFeatureDescription* output = description.outputDescriptionsByName[output_name];
     if (description.inputDescriptionsByName.count != 1 ||
@@ -525,9 +584,10 @@ struct bt_aji_macos_context {
   }
 
   int Predict() {
+    std::lock_guard<std::mutex> model_lock(prepared->mutex);
     NSError* error = nil;
     auto begin = std::chrono::steady_clock::now();
-    id<MLFeatureProvider> prediction = [model predictionFromFeatures:features
+    id<MLFeatureProvider> prediction = [prepared->model predictionFromFeatures:features
         options:prediction_options error:&error];
     status.last_prediction_ms = ElapsedMs(begin);
     MLMultiArray* result = [prediction featureValueForName:output_name].multiArrayValue;
@@ -582,6 +642,20 @@ struct bt_aji_macos_context {
     return BT_AJI_MACOS_OK;
   }
 
+  int Warmup() {
+    // Only background preparation touches the tensor's CPU address. The real
+    // frame path still uses Metal/IOSurface exclusively. A defined zero tensor
+    // avoids warming prediction with uninitialized or non-finite FP16 values.
+    if (CVPixelBufferLockBaseAddress(input_tensor.get(), 0) != kCVReturnSuccess)
+      return Fail(BT_AJI_MACOS_RESOURCE_LIMIT, @"Cannot initialize warmup tensor");
+    void* bytes = CVPixelBufferGetBaseAddress(input_tensor.get());
+    if (bytes) std::memset(bytes, 0, CVPixelBufferGetDataSize(input_tensor.get()));
+    CVPixelBufferUnlockBaseAddress(input_tensor.get(), 0);
+    if (!bytes)
+      return Fail(BT_AJI_MACOS_RESOURCE_LIMIT, @"Warmup tensor has no storage");
+    return Predict();
+  }
+
   int Process(CVPixelBufferRef input, CVPixelBufferRef* output) {
     FrameParams params = {};
     int code = Validate(input, &params);
@@ -605,44 +679,166 @@ struct bt_aji_macos_context {
   }
 };
 
-extern "C" {
+namespace {
 
-int bt_aji_macos_create(const bt_aji_macos_config* config,
-                        bt_aji_macos_context** context) {
-  if (context) *context = nullptr;
+template <typename Operation>
+int GuardModelOperation(Operation operation) {
   @autoreleasepool {
     @try {
       try {
-        if (!config || !context || config->struct_size != sizeof(*config) ||
-            config->abi_version != BT_AJI_MACOS_ABI_VERSION ||
-            !config->model_path || !ValidHash(config->manifest_sha256) ||
-            config->reserved != 0 || config->output_pool_limit > 12 ||
-            !((config->input_width == 1280 && config->input_height == 720) ||
-              (config->input_width == 1920 && config->input_height == 1080))) {
-          CopyError(@"Invalid AnimeJaNai macOS ABI configuration or input size");
-          return BT_AJI_MACOS_INVALID_ARGUMENT;
-        }
-        if (![NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:
-                (NSOperatingSystemVersion){15, 0, 0}]) {
-          CopyError(@"The pinned AnimeJaNai Core ML models require macOS 15 or later");
-          return BT_AJI_MACOS_UNSUPPORTED;
-        }
-        auto created = std::make_unique<bt_aji_macos_context>();
-        int code = created->Initialize(*config);
-        if (code != BT_AJI_MACOS_OK) return code;
-        *context = created.release();
-        g_error[0] = 0;
-        return BT_AJI_MACOS_OK;
+        int result = operation();
+        if (result == BT_AJI_MACOS_OK) g_error[0] = 0;
+        return result;
       } catch (const std::exception& error) {
         CopyText(g_error, sizeof(g_error), error.what());
       } catch (...) {
-        CopyError(@"Unexpected native exception while creating inference context");
+        CopyError(@"Unexpected native exception while preparing inference context");
       }
     } @catch (NSException* exception) {
       CopyError(exception.reason ?: @"Core ML initialization exception");
     }
   }
   return BT_AJI_MACOS_INTERNAL_ERROR;
+}
+
+}  // namespace
+
+extern "C" {
+
+int bt_aji_macos_create(const bt_aji_macos_config* config,
+                        bt_aji_macos_context** context) {
+  if (context) *context = nullptr;
+  return GuardModelOperation([&]() -> int {
+    if (!context) return BT_AJI_MACOS_INVALID_ARGUMENT;
+    int code = ValidateConfig(config);
+    if (code != BT_AJI_MACOS_OK) return code;
+    auto created = std::make_unique<bt_aji_macos_context>();
+    code = created->Initialize(*config);
+    if (code != BT_AJI_MACOS_OK) return code;
+    *context = created.release();
+    return BT_AJI_MACOS_OK;
+  });
+}
+
+int bt_aji_macos_prepare(const bt_aji_macos_config* config,
+                         uint64_t* prepared_model) {
+  if (prepared_model) *prepared_model = 0;
+  return GuardModelOperation([&]() -> int {
+    if (!prepared_model) return BT_AJI_MACOS_INVALID_ARGUMENT;
+    int code = ValidateConfig(config);
+    if (code != BT_AJI_MACOS_OK) return code;
+    uint64_t id = 0;
+    code = bt_aji_macos_reserve_prepared(&id);
+    if (code != BT_AJI_MACOS_OK) return code;
+    code = bt_aji_macos_prepare_reserved(config, id);
+    if (code != BT_AJI_MACOS_OK) {
+      // Preserve the thread-local preparation error across cleanup.
+      char error[sizeof(g_error)];
+      std::memcpy(error, g_error, sizeof(error));
+      bt_aji_macos_release_prepared(id);
+      std::memcpy(g_error, error, sizeof(error));
+      return code;
+    }
+    *prepared_model = id;
+    return BT_AJI_MACOS_OK;
+  });
+}
+
+int bt_aji_macos_reserve_prepared(uint64_t* prepared_model) {
+  if (prepared_model) *prepared_model = 0;
+  return GuardModelOperation([&]() -> int {
+    if (!prepared_model) return BT_AJI_MACOS_INVALID_ARGUMENT;
+    std::lock_guard<std::mutex> lock(g_prepared_mutex);
+    // Never wrap an ID into an existing or released handle.
+    if (g_next_prepared_id == UINT64_MAX) {
+      CopyError(@"Core ML prepared model IDs exhausted");
+      return BT_AJI_MACOS_RESOURCE_LIMIT;
+    }
+    uint64_t id = ++g_next_prepared_id;
+    g_prepared.emplace(id, std::make_shared<PreparationSlot>());
+    *prepared_model = id;
+    return BT_AJI_MACOS_OK;
+  });
+}
+
+int bt_aji_macos_prepare_reserved(const bt_aji_macos_config* config,
+                                  uint64_t prepared_model) {
+  return GuardModelOperation([&]() -> int {
+    int code = ValidateConfig(config);
+    if (code != BT_AJI_MACOS_OK) return code;
+    std::shared_ptr<PreparationSlot> slot;
+    {
+      std::lock_guard<std::mutex> lock(g_prepared_mutex);
+      auto found = g_prepared.find(prepared_model);
+      if (found != g_prepared.end()) slot = found->second;
+    }
+    if (!slot) {
+      CopyError(@"Core ML model preparation was cancelled");
+      return BT_AJI_MACOS_MODEL_ERROR;
+    }
+    // Only the worker holds the slot lock during specialization. Cancellation
+    // erases the registry entry without waiting for this lock or Core ML.
+    std::lock_guard<std::mutex> lock(slot->mutex);
+    if (slot->model) {
+      CopyError(@"Core ML model preparation was already completed");
+      return BT_AJI_MACOS_INVALID_ARGUMENT;
+    }
+    auto warmup = std::make_unique<bt_aji_macos_context>();
+    code = warmup->Initialize(*config, nullptr, true);
+    if (code != BT_AJI_MACOS_OK) return code;
+    code = warmup->Warmup();
+    if (code != BT_AJI_MACOS_OK) return code;
+    slot->model = warmup->prepared;
+    return BT_AJI_MACOS_OK;
+  });
+}
+
+int bt_aji_macos_create_prepared(const bt_aji_macos_config* config,
+                                 uint64_t prepared_model,
+                                 bt_aji_macos_context** context) {
+  if (context) *context = nullptr;
+  return GuardModelOperation([&]() -> int {
+    if (!context) return BT_AJI_MACOS_INVALID_ARGUMENT;
+    int code = ValidateConfig(config);
+    if (code != BT_AJI_MACOS_OK) return code;
+    std::shared_ptr<PreparationSlot> slot;
+    {
+      std::lock_guard<std::mutex> lock(g_prepared_mutex);
+      auto found = g_prepared.find(prepared_model);
+      if (found != g_prepared.end()) slot = found->second;
+    }
+    std::shared_ptr<PreparedModel> prepared;
+    if (slot) {
+      // Never wait for a pending preparation on the playback thread.
+      std::unique_lock<std::mutex> lock(slot->mutex, std::try_to_lock);
+      if (lock.owns_lock()) prepared = slot->model;
+    }
+    if (!prepared || !prepared->Matches(*config)) {
+      CopyError(@"Prepared Core ML model is missing or does not match the frame contract");
+      return BT_AJI_MACOS_MODEL_ERROR;
+    }
+    auto created = std::make_unique<bt_aji_macos_context>();
+    code = created->Initialize(*config, std::move(prepared));
+    if (code != BT_AJI_MACOS_OK) return code;
+    *context = created.release();
+    return BT_AJI_MACOS_OK;
+  });
+}
+
+void bt_aji_macos_release_prepared(uint64_t prepared_model) {
+  GuardModelOperation([&]() -> int {
+    std::shared_ptr<PreparationSlot> released;
+    {
+      std::lock_guard<std::mutex> lock(g_prepared_mutex);
+      auto found = g_prepared.find(prepared_model);
+      if (found != g_prepared.end()) {
+        released = std::move(found->second);
+        g_prepared.erase(found);
+      }
+    }
+    // Model destruction can be expensive. Do not hold the registry lock here.
+    return BT_AJI_MACOS_OK;
+  });
 }
 
 int bt_aji_macos_process(bt_aji_macos_context* context, CVPixelBufferRef input,

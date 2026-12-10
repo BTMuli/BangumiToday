@@ -11,6 +11,7 @@ import '../../models/playback/playback_janai_frame_rate.dart';
 import '../../models/playback/playback_janai_status.dart';
 import '../../models/playback/playback_upscale.dart';
 import 'native_playback_upscale_backend.dart';
+import 'playback_coreml_preparation.dart';
 import 'playback_coreml_resources.dart';
 import 'playback_upscaler.dart';
 
@@ -24,11 +25,14 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
   });
 
   final PlaybackCoreMlResources resources;
+  final _preparation = PlaybackCoreMlPreparation();
   File? _configuration;
   File? _snapshot;
   String? _filter;
   PlaybackJanaiFrameRate? _sampling;
   int _revision = 0;
+  int _preparationRevision = 0;
+  bool _closed = false;
   final _identity = '$pid-${DateTime.now().microsecondsSinceEpoch}';
 
   @override
@@ -40,7 +44,7 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
   @override
   bool get pollsJanaiPreparation => false;
   @override
-  int get engineCacheEpoch => 0;
+  int get engineCacheEpoch => _preparation.epoch;
 
   @override
   Future<void> prepareJanai(
@@ -48,7 +52,10 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
     PlaybackVideoSource source,
     String renderer,
   ) async {
+    if (_closed) return;
+    var revision = ++_preparationRevision;
     await resources.initialize();
+    if (_closed || revision != _preparationRevision) return;
     if (!resources.ready) {
       throw StateError(resources.error ?? '当前应用未包含 Core ML 播放运行时');
     }
@@ -56,8 +63,29 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
         source.height != source.pixelHeight) {
       throw StateError('Core ML 超分暂不支持旋转或非方形像素');
     }
-    resources.modelPath(slot, source.pixelWidth, source.pixelHeight);
+    var model = resources.modelPath(
+      slot,
+      source.pixelWidth,
+      source.pixelHeight,
+    );
+    var cache = await _cacheDirectory();
+    if (_closed || revision != _preparationRevision) return;
+    await _preparation.prepare((
+      libraryPath: resources.libraryPath,
+      modelPath: model,
+      cacheDirectory: cache,
+      manifestSha256: resources.manifestSha256!,
+      slot: slot,
+      width: source.pixelWidth,
+      height: source.pixelHeight,
+    ));
   }
+
+  Future<String> _cacheDirectory() async => path.join(
+    (await getApplicationCacheDirectory()).path,
+    'playback',
+    'coreml',
+  );
 
   String _quote(String value) => '%${utf8.encode(value).length}%$value';
 
@@ -71,6 +99,7 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
       return;
     }
     if (!resources.ready) throw StateError('Core ML 资源尚未准备完成');
+    var preparedModel = _preparation.tokenFor(slot);
     var directory = Directory(
       path.join(
         (await getApplicationSupportDirectory()).path,
@@ -78,11 +107,7 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
       ),
     );
     await directory.create(recursive: true);
-    var cache = path.join(
-      (await getApplicationCacheDirectory()).path,
-      'playback',
-      'coreml',
-    );
+    var cache = await _cacheDirectory();
     var identity = '$_identity-${++_revision}';
     var configuration = File(path.join(directory.path, '$identity.conf'));
     var snapshot = File(path.join(directory.path, '$identity.stats'));
@@ -90,6 +115,7 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
       'lib': resources.libraryPath,
       'cache': cache,
       'manifest_sha256': resources.manifestSha256!,
+      'prepared_model': preparedModel.toString(),
       for (var modelSlot in [1, 2])
         for (var size in [
           (width: 1280, height: 720),
@@ -159,10 +185,11 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
     return PlaybackJanaiStatus.parse(text);
   }
 
-  // Core ML compile/prediction is synchronous on mpv's filter worker. No
-  // Windows build job or cancellation handle exists in this backend.
   @override
-  void cancelJanaiBuild() {}
+  void cancelJanaiBuild() {
+    _preparationRevision++;
+    _preparation.cancel();
+  }
 
   Future<void> _deleteConfiguration() async {
     for (var file in [_configuration, _snapshot]) {
@@ -174,10 +201,16 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
 
   @override
   Future<void> close() async {
+    _closed = true;
+    cancelJanaiBuild();
     try {
       await super.close();
     } finally {
-      await _deleteConfiguration();
+      try {
+        await _deleteConfiguration();
+      } finally {
+        await _preparation.close();
+      }
     }
   }
 }
