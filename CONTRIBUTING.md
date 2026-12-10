@@ -38,6 +38,11 @@ current project targets. Windows builds require Visual Studio's **Desktop
 development with C++** workload, Windows SDK, CMake and vcpkg. The native build
 uses `VCPKG_ROOT`, `VCPKG_INSTALLATION_ROOT` or Visual Studio's bundled vcpkg.
 
+Windows/macOS builds also require **Go 1.23+** on `PATH` to bundle the
+`repos/bt_lan` service. Alternatively, set `BT_LAN_EXECUTABLE` to a prebuilt
+Windows x64 or macOS arm64 helper. Installed apps do not need Go. See the
+[`bt_lan` README](./repos/bt_lan/README.md) for the current LAN sharing scope.
+
 Fork the repository if you need to, then clone and install dependencies:
 
 ```shell
