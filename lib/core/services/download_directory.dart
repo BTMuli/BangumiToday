@@ -1,4 +1,5 @@
 // Dart imports:
+import 'dart:async';
 import 'dart:io';
 
 // Package imports:
@@ -108,17 +109,29 @@ Future<String?> pickDownloadDirectory(
   }
 }
 
-/// Explorer / Finder handles authentication using the OS credential store.
+/// Use a saved authorization if present; otherwise open system sign-in.
 Future<void> openSmbShare(BuildContext context, LanShare share) async {
   try {
-    await BTLanService.instance.checkSmbConnection(share);
+    var service = BTLanService.instance;
+    await service.checkSmbConnection(share);
+    String? mounted;
+    if (await service.authorization.hasSavedCredential(share)) {
+      try {
+        mounted = await service.rootFor(share);
+      } on StateError {
+        // This explicit action can still open system sign-in if a saved
+        // authorization expired. Directory selection itself fails closed.
+      } on TimeoutException {
+        // Allow the user to retry in the operating system.
+      }
+    }
     if (!context.mounted) return;
     if (Platform.isWindows) {
       await Process.start('explorer.exe', [
         share.windowsPath,
       ], mode: ProcessStartMode.detached);
     } else if (!await launchUrl(
-      share.smbUri,
+      mounted == null ? share.smbUri : Uri.directory(mounted),
       mode: LaunchMode.externalApplication,
     )) {
       throw StateError('无法打开 Finder');

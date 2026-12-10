@@ -34,6 +34,10 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
   final _share = TextEditingController();
   final _name = TextEditingController(text: Platform.localHostname);
   final _host = TextEditingController();
+  final _macAccount = TextEditingController();
+  final _authorizationCode = TextEditingController();
+  (String, String)? _authorizingPeer;
+  bool _redeeming = false;
   bool _writable = false;
   bool _loaded = false;
   bool _scanned = false;
@@ -57,6 +61,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
         _share.text = saved['shareName'] as String;
         _name.text = saved['deviceName'] as String;
         _writable = saved['writable'] as bool;
+        _macAccount.text = saved['macAccount'] as String? ?? '';
       }
     } catch (error) {
       if (mounted) await BtInfobar.error(context, '读取局域网配置失败：$error');
@@ -71,6 +76,8 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
     _share.dispose();
     _name.dispose();
     _host.dispose();
+    _macAccount.dispose();
+    _authorizationCode.dispose();
     super.dispose();
   }
 
@@ -96,6 +103,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
           shareName: _share.text.trim(),
           deviceName: _name.text.trim(),
           writable: _writable,
+          macAccount: _macAccount.text.trim(),
         );
       }
     } catch (error) {
@@ -138,6 +146,31 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
     }
   }
 
+  Future<void> _redeem(LanShare peer) async {
+    if (_redeeming) return;
+    setState(() => _redeeming = true);
+    var saved = false;
+    try {
+      await _service.authorization.redeem(peer, _authorizationCode.text);
+      saved = true;
+      if (!mounted) return;
+      _authorizationCode.clear();
+      setState(() => _authorizingPeer = null);
+      await _service.rootFor(peer);
+      if (!mounted) return;
+      await BtInfobar.success(context, 'SMB 账号已连接并保存，可直接选择共享目录');
+    } catch (error) {
+      if (!mounted) return;
+      if (saved) {
+        await BtInfobar.warn(context, '授权已保存，连接共享失败，稍后可直接重试：$error');
+      } else {
+        await BtInfobar.error(context, 'SMB 授权失败：$error');
+      }
+    } finally {
+      if (mounted) setState(() => _redeeming = false);
+    }
+  }
+
   Future<void> _copyText(String value) async {
     try {
       await Clipboard.setData(ClipboardData(text: value));
@@ -177,7 +210,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: _service,
+    listenable: Listenable.merge([_service, _service.authorization]),
     builder: (context, _) {
       var editable =
           _loaded &&
@@ -243,6 +276,22 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                             if (_service.publishing) ...[
                               const _PublishingStatus(),
                               const _PublisherAddresses(),
+                              if (_service.authorization.status
+                                  case var status?)
+                                Text(status),
+                              if (_service.authorization.invitationCode
+                                  case var code?)
+                                _action(
+                                  label: '复制一次性授权码（5 分钟有效）',
+                                  icon: FluentIcons.copy,
+                                  onPressed: () => _copyText(code),
+                                ),
+                              if (_service.authorization.busy)
+                                _action(
+                                  label: '取消本次 SMB 授权',
+                                  icon: FluentIcons.cancel,
+                                  onPressed: _service.authorization.cancel,
+                                ),
                               if (_service.publisherAccount?.isNotEmpty == true)
                                 Row(
                                   mainAxisSize: MainAxisSize.min,
@@ -312,6 +361,8 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                     ),
                   ),
                   _field('SMB 共享名', _share, editable),
+                  if (Platform.isMacOS)
+                    _field('SMB 共享账户（留空使用当前账户）', _macAccount, editable),
                   ToggleSwitch(
                     checked: _writable,
                     content: const Text('允许写入共享目录'),
@@ -348,7 +399,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                       ],
                     ),
                   ),
-                  for (var peer in _service.peers)
+                  for (var peer in _service.peers) ...[
                     ListTile(
                       title: Text('${peer.deviceName} · ${peer.shareName}'),
                       subtitle: Text(
@@ -374,9 +425,46 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                             icon: FluentIcons.copy,
                             onPressed: () => _copy(peer),
                           ),
+                          if (peer.supportsInvitation &&
+                              (Platform.isWindows || Platform.isMacOS))
+                            _action(
+                              label: '使用发送端的 SMB 授权码',
+                              icon: FluentIcons.link,
+                              onPressed: _redeeming
+                                  ? null
+                                  : () => setState(() {
+                                      _authorizationCode.clear();
+                                      _authorizingPeer =
+                                          _authorizingPeer == peer.key
+                                          ? null
+                                          : peer.key;
+                                    }),
+                            ),
                         ],
                       ),
                     ),
+                    if (_authorizingPeer == peer.key)
+                      Row(
+                        spacing: 8,
+                        children: [
+                          Expanded(
+                            child: TextBox(
+                              controller: _authorizationCode,
+                              placeholder: '粘贴一次性 SMB 授权码',
+                              obscureText: true,
+                              enabled: !_redeeming,
+                              onSubmitted: (_) => _redeem(peer),
+                            ),
+                          ),
+                          _action(
+                            label: '确认 SMB 授权',
+                            icon: FluentIcons.accept,
+                            loading: _redeeming,
+                            onPressed: _redeeming ? null : () => _redeem(peer),
+                          ),
+                        ],
+                      ),
+                  ],
                   if (_scanned && _service.peers.isEmpty)
                     const Text(
                       '未发现共享。跨网段请填写发送端 IP；'
@@ -489,6 +577,18 @@ class _PublisherAddressesState extends State<_PublisherAddresses> {
                     icon: const Icon(FluentIcons.copy, size: 18),
                   ),
                 ),
+                if (Platform.isWindows)
+                  Tooltip(
+                    message: '为此地址生成一次性 SMB 授权码',
+                    child: IconButton(
+                      onPressed: BTLanService.instance.authorization.busy
+                          ? null
+                          : () => BTLanService.instance.authorization.invite(
+                              address.key,
+                            ),
+                      icon: const Icon(FluentIcons.link, size: 18),
+                    ),
+                  ),
               ],
             ),
           if (addresses.isEmpty)

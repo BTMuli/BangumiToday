@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 
 // Project imports:
 import '../../../database/app/app_config.dart';
+import 'lan_authorization.dart';
 import 'lan_share.dart';
 
 /// 应用托管的 bt_lan 子进程；离开设置页后继续发布，应用退出时停止。
@@ -17,6 +18,7 @@ class BTLanService extends ChangeNotifier {
 
   static final instance = BTLanService();
   final String? _executable;
+  late final authorization = LanAuthorization(_start);
   final selected = ValueNotifier<LanShare?>(null);
   Process? _publisher;
   Process? _scanner;
@@ -56,6 +58,7 @@ class BTLanService extends ChangeNotifier {
     required String shareName,
     required String deviceName,
     required bool writable,
+    String macAccount = '',
   }) async {
     if (_closing || changingPublisher || _publisher != null) {
       throw StateError('请先停止当前发布');
@@ -88,6 +91,10 @@ class BTLanService extends ChangeNotifier {
         'serve',
         '--configure',
         '--parent-stdin',
+        if (Platform.isMacOS && macAccount.isNotEmpty) ...[
+          '--account',
+          macAccount,
+        ],
         '--directory',
         directory,
         '--share',
@@ -175,6 +182,7 @@ class BTLanService extends ChangeNotifier {
           'shareName': shareName,
           'deviceName': deviceName,
           'writable': writable,
+          if (Platform.isMacOS) 'macAccount': macAccount,
         }),
       );
       if (_closing || _publisher != process) {
@@ -204,6 +212,7 @@ class BTLanService extends ChangeNotifier {
     _publisherSettled = Completer<void>();
     notifyListeners();
     try {
+      await authorization.cancel();
       var process = _publisher;
       _publisher = null;
       if (process != null) await _terminate(process);
@@ -306,13 +315,13 @@ class BTLanService extends ChangeNotifier {
     String? directory;
     if (Platform.isWindows) {
       directory = share.uncPath;
+      if (!await Directory(directory).exists()) {
+        await authorization.restore(share);
+      }
     } else if (Platform.isMacOS) {
-      var result = await Process.run(
-        '/sbin/mount',
-        const <String>[],
-      ).timeout(const Duration(seconds: 4));
-      if (result.exitCode == 0) {
-        directory = macLanMountPoint(result.stdout as String, share);
+      directory = await _macMountFor(share);
+      if (directory == null && await authorization.restore(share)) {
+        directory = await _macMountFor(share);
       }
     }
     if (directory == null || !await Directory(directory).exists()) {
@@ -320,6 +329,15 @@ class BTLanService extends ChangeNotifier {
       throw StateError('共享不可用，请先在系统中连接 $address。');
     }
     return directory;
+  }
+
+  Future<String?> _macMountFor(LanShare share) async {
+    var result = await Process.run(
+      '/sbin/mount',
+      const <String>[],
+    ).timeout(const Duration(seconds: 4));
+    if (result.exitCode != 0) return null;
+    return macLanMountPoint(result.stdout as String, share);
   }
 
   Future<void> checkSmbConnection(LanShare share) async {

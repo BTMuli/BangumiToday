@@ -13,6 +13,7 @@ class LanShare {
   final String shareName;
   final String mode;
   final String address;
+  final bool supportsInvitation;
 
   LanShare.fromJson(Map<String, dynamic> json)
     : deviceId = json['deviceId'] as String,
@@ -20,7 +21,8 @@ class LanShare {
       shareId = json['shareId'] as String,
       shareName = json['shareName'] as String,
       mode = json['mode'] as String,
-      address = json['address'] as String {
+      address = json['address'] as String,
+      supportsInvitation = json['supportsInvitation'] as bool? ?? false {
     if (!validLanId(deviceId) ||
         !validLanId(shareId) ||
         !validLanName(deviceName) ||
@@ -40,6 +42,7 @@ class LanShare {
     'shareName': shareName,
     'mode': mode,
     'address': address,
+    if (supportsInvitation) 'supportsInvitation': true,
   };
   String get name => shareName;
   String get uncPath => windowsPath;

@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 // Project imports:
 import 'package:bangumi_today/core/services/bt_lan/lan_share.dart';
+import 'package:bangumi_today/core/services/bt_lan/mac_smb_mount.dart';
 import 'package:bangumi_today/core/services/download_directory.dart';
 
 Map<String, dynamic> announcement() => {
@@ -15,6 +16,27 @@ Map<String, dynamic> announcement() => {
 };
 
 void main() {
+  test('macOS builds a password-free SMB URL with the Windows domain', () {
+    var share = LanShare.fromJson(announcement());
+    var uri = macSmbAccountUri(share.smbUri, r'MEDIA-PC\BTLan-1234');
+    expect(uri.userInfo, 'MEDIA-PC;BTLan-1234');
+    expect(uri.host, share.address);
+    expect(uri.pathSegments, [share.shareName]);
+    expect(
+      () => macSmbAccountUri(share.smbUri, r'a\b\c'),
+      throwsFormatException,
+    );
+  });
+
+  test('only advertising SMB servers expose the invitation action', () {
+    var old = LanShare.fromJson(announcement());
+    var current = LanShare.fromJson({
+      ...announcement(),
+      'supportsInvitation': true,
+    });
+    expect(old.supportsInvitation, isFalse);
+    expect(LanShare.fromJson(current.toJson()).supportsInvitation, isTrue);
+  });
   test('SMB picker opens inside the selected share only', () {
     const root = r'\\192.168.1.10\Anime';
     for (var candidate in [
