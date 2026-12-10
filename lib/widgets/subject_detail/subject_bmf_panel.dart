@@ -225,7 +225,7 @@ class _SubjectBmfPanelState extends ConsumerState<SubjectBmfPanel> {
   }
 
   Future<void> updateFolder() async {
-    var dir = await pickDownloadDirectory(currentPath: bmf.download);
+    var dir = await pickDownloadDirectory(context, currentPath: bmf.download);
     if (dir == null) return;
     var repo = ref.read(bmfRepositoryProvider);
     var check = await repo.checkDir(dir, excludeSubject: bmf.subject);

@@ -133,7 +133,7 @@ class _RssReleaseListState extends ConsumerState<RssReleaseList> {
     }
     _downloading.value = {..._downloading.value, release.key};
     try {
-      var directory = await pickDownloadDirectory();
+      var directory = await pickDownloadDirectory(context);
       if (!mounted || directory == null || directory.isEmpty) return;
       var downloadUrl = _sourceUrl(release.downloadUrl!);
       var store = ref.read(btDownloadStoreProvider.notifier);

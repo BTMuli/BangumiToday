@@ -124,7 +124,7 @@ class _RssAnibtCardFluentState extends ConsumerState<RssAnibtCardFluent>
         if (!mounted) return;
         saveDir = _nonEmpty(bmf?.download);
       }
-      saveDir ??= await pickDownloadDirectory();
+      saveDir ??= await pickDownloadDirectory(context);
       if (!mounted || saveDir == null || saveDir.isEmpty) return;
 
       if (magnet != null) {

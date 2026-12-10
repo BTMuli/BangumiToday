@@ -221,7 +221,7 @@ class _RssPreviewDownloadButtonState
       if (!mounted) return;
       var directory = bmf?.download;
       if (directory == null || directory.isEmpty) {
-        directory = await pickDownloadDirectory();
+        directory = await pickDownloadDirectory(context);
       }
       if (!mounted || directory == null || directory.isEmpty) return;
       var store = ref.read(btDownloadStoreProvider.notifier);

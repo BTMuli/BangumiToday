@@ -141,6 +141,7 @@ class _ManualDownloadDialogState extends State<_ManualDownloadDialog> {
 
   Future<void> _pickDirectory() async {
     var directory = await pickDownloadDirectory(
+      context,
       currentPath: _savePathController.text,
     );
     if (directory == null || !mounted) return;

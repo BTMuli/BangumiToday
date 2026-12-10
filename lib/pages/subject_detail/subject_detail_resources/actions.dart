@@ -45,7 +45,10 @@ extension _ResourceActions on _SubjectDetailResourcesState {
   }
 
   Future<void> _chooseDirectory() async {
-    var directory = await pickDownloadDirectory(currentPath: _bmf.download);
+    var directory = await pickDownloadDirectory(
+      context,
+      currentPath: _bmf.download,
+    );
     if (directory == null || !mounted) return;
     var repo = ref.read(bmfRepositoryProvider);
     if (await repo.checkDir(directory, excludeSubject: widget.subjectId)) {

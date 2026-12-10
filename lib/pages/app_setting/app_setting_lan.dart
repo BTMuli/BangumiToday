@@ -9,18 +9,17 @@ import 'package:flutter/services.dart';
 // Package imports:
 import 'package:file_selector/file_selector.dart';
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 // Project imports:
 import '../../core/services/bt_lan/lan_service.dart';
 import '../../core/services/bt_lan/lan_share.dart';
+import '../../core/services/download_directory.dart';
 import '../../core/theme/bt_theme.dart';
 import '../../database/app/app_config.dart';
 import '../../ui/bt_infobar.dart';
 import '../../widgets/common/bt_animations.dart';
 import '../../widgets/common/bt_icon_toggle_group.dart';
 import '../../widgets/common/bt_setting_section.dart';
-import 'lan_files_dialog.dart';
 
 class AppConfigLanWidget extends StatefulWidget {
   const AppConfigLanWidget({super.key});
@@ -40,7 +39,6 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
   bool _scanned = false;
   bool _choosing = false;
   int _role = 0;
-  String _transport = 'app';
   (String, String)? _opening;
 
   @override
@@ -59,7 +57,6 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
         _share.text = saved['shareName'] as String;
         _name.text = saved['deviceName'] as String;
         _writable = saved['writable'] as bool;
-        _transport = saved['transport'] as String? ?? 'smb';
       }
     } catch (error) {
       if (mounted) await BtInfobar.error(context, '读取局域网配置失败：$error');
@@ -99,7 +96,6 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
           shareName: _share.text.trim(),
           deviceName: _name.text.trim(),
           writable: _writable,
-          transport: _transport,
         );
       }
     } catch (error) {
@@ -121,23 +117,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
     if (_opening != null) return;
     setState(() => _opening = peer.key);
     try {
-      if (peer.transport == 'app') {
-        await showLanFilesDialog(context, peer);
-        return;
-      }
-      await _service.checkSmbConnection(peer);
-      if (!mounted) return;
-      // 由 Explorer / Finder 执行 SMB 登录，不接收或保存系统凭据。
-      if (Platform.isWindows) {
-        await Process.start('explorer.exe', [
-          peer.windowsPath,
-        ], mode: ProcessStartMode.detached);
-      } else if (!await launchUrl(
-        peer.smbUri,
-        mode: LaunchMode.externalApplication,
-      )) {
-        throw StateError('无法打开 Finder');
-      }
+      await openSmbShare(context, peer);
     } catch (error) {
       if (mounted) await BtInfobar.error(context, '打开共享失败：$error');
     } finally {
@@ -149,11 +129,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
     try {
       await Clipboard.setData(
         ClipboardData(
-          text: peer.transport == 'app'
-              ? peer.address
-              : Platform.isWindows
-              ? peer.windowsPath
-              : peer.smbUri.toString(),
+          text: Platform.isWindows ? peer.windowsPath : peer.smbUri.toString(),
         ),
       );
       if (mounted) await BtInfobar.success(context, '已复制共享地址');
@@ -217,13 +193,6 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
           : _service.scanning
           ? '查找完成后可切换角色'
           : null;
-      var transportHint = !_loaded
-          ? '正在读取共享配置'
-          : _service.publishing || _service.changingPublisher
-          ? '请先停止发布再切换共享方式'
-          : _choosing
-          ? '目录选择完成后可切换共享方式'
-          : null;
       String toggleLabel(String label, String? reason) =>
           reason == null ? label : '$label：$reason';
       return BTSettingSection(
@@ -253,25 +222,6 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                   ? null
                   : (value) => setState(() => _role = value),
             ),
-            if (_role == 0)
-              BTIconToggleGroup<String>(
-                value: _transport,
-                options: [
-                  BTIconToggleOption(
-                    value: 'app',
-                    label: toggleLabel('应用配对', transportHint),
-                    icon: FluentIcons.link,
-                  ),
-                  BTIconToggleOption(
-                    value: 'smb',
-                    label: toggleLabel('SMB 网络共享', transportHint),
-                    icon: FluentIcons.open_folder_horizontal,
-                  ),
-                ],
-                onChanged: editable
-                    ? (value) => setState(() => _transport = value)
-                    : null,
-              ),
           ],
         ),
         children: [
@@ -293,25 +243,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                             if (_service.publishing) ...[
                               const _PublishingStatus(),
                               const _PublisherAddresses(),
-                              if (_transport == 'app' &&
-                                  _service.pairingCode != null)
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    SelectableText(
-                                      '配对码 ${_service.pairingCode}',
-                                    ),
-                                    _action(
-                                      label: '复制配对码（10 分钟有效，重新发布可刷新）',
-                                      icon: FluentIcons.copy,
-                                      onPressed: () => unawaited(
-                                        _copyText(_service.pairingCode!),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              if (_transport == 'smb' &&
-                                  _service.publisherAccount?.isNotEmpty == true)
+                              if (_service.publisherAccount?.isNotEmpty == true)
                                 Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
@@ -351,10 +283,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                     ],
                   ),
                   Text(
-                    _transport == 'app'
-                        ? '接收端输入配对码后即可浏览和传输文件。'
-                              '只读共享不允许上传；停止发布会断开所有配对连接。'
-                        : Platform.isWindows
+                    Platform.isWindows
                         ? '发布时自动检查并配置 SMB 共享，缺失时请求管理员授权。'
                               '接收端使用当前 Windows 账户及登录密码连接。'
                               '停止发布不会关闭系统共享。'
@@ -382,11 +311,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                       ],
                     ),
                   ),
-                  _field(
-                    _transport == 'smb' ? 'SMB 共享名' : '共享名称',
-                    _share,
-                    editable,
-                  ),
+                  _field('SMB 共享名', _share, editable),
                   ToggleSwitch(
                     checked: _writable,
                     content: const Text('允许写入共享目录'),
@@ -428,7 +353,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                       title: Text('${peer.deviceName} · ${peer.shareName}'),
                       subtitle: Text(
                         '${peer.address} · '
-                        '${peer.transport == 'app' ? '应用配对' : 'SMB'} · '
+                        'SMB · '
                         '${peer.writable ? '可写' : '只读'}',
                       ),
                       trailing: Row(
@@ -437,8 +362,6 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                           _action(
                             label: _opening == peer.key
                                 ? '正在连接共享'
-                                : peer.transport == 'app'
-                                ? '配对并浏览文件'
                                 : '打开 SMB 共享（由系统验证访问权限）',
                             icon: FluentIcons.open_folder_horizontal,
                             loading: _opening == peer.key,
@@ -447,9 +370,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                                 : null,
                           ),
                           _action(
-                            label: peer.transport == 'app'
-                                ? '复制设备地址'
-                                : '复制共享地址',
+                            label: '复制共享地址',
                             icon: FluentIcons.copy,
                             onPressed: () => _copy(peer),
                           ),

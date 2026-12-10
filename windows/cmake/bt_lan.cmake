@@ -21,7 +21,7 @@ if (NOT BT_LAN_EXECUTABLE)
             "${BT_LAN_SOURCE_DIR}/cmd/*.go"
             "${BT_LAN_SOURCE_DIR}/internal/*.go"
             "${BT_LAN_SOURCE_DIR}/internal/*.ps1")
-    list(APPEND BT_LAN_INPUTS "${BT_LAN_SOURCE_DIR}/go.mod" "${BT_LAN_SOURCE_DIR}/go.sum")
+    list(APPEND BT_LAN_INPUTS "${BT_LAN_SOURCE_DIR}/go.mod")
     set(BT_LAN_EXECUTABLE "${CMAKE_CURRENT_BINARY_DIR}/bt_lan/bt_lan.exe")
     add_custom_command(
             OUTPUT "${BT_LAN_EXECUTABLE}"

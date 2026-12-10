@@ -325,7 +325,11 @@ class _SubjectEpisodeFilesDialogState
   }
 
   Future<void> _chooseDirectory() async {
-    var directory = await pickDownloadDirectory(currentPath: _directory);
+    var directory = await pickDownloadDirectory(
+      context,
+      currentPath: _directory,
+      requireWrite: false,
+    );
     if (directory == null || !mounted) return;
     var repository = ref.read(bmfRepositoryProvider);
     if (await repository.checkDir(directory, excludeSubject: widget.subject)) {

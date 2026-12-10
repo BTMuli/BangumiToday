@@ -13,9 +13,6 @@ class LanShare {
   final String shareName;
   final String mode;
   final String address;
-  final String transport;
-  final int apiPort;
-  final String fingerprint;
 
   LanShare.fromJson(Map<String, dynamic> json)
     : deviceId = json['deviceId'] as String,
@@ -23,27 +20,27 @@ class LanShare {
       shareId = json['shareId'] as String,
       shareName = json['shareName'] as String,
       mode = json['mode'] as String,
-      address = json['address'] as String,
-      transport = json['transport'] as String,
-      apiPort = json['apiPort'] as int,
-      fingerprint = json['fingerprint'] as String {
+      address = json['address'] as String {
     if (!validLanId(deviceId) ||
         !validLanId(shareId) ||
         !validLanName(deviceName) ||
         !validLanShareName(shareName) ||
         !isLanAddress(address) ||
-        (mode != 'ro' && mode != 'rw') ||
-        (transport != 'app' && transport != 'smb') ||
-        (transport == 'app' &&
-            (apiPort < 1 ||
-                apiPort > 65535 ||
-                !RegExp(r'^[0-9a-f]{64}$').hasMatch(fingerprint))) ||
-        (transport == 'smb' && (apiPort != 0 || fingerprint.isNotEmpty))) {
+        (mode != 'ro' && mode != 'rw')) {
       throw const FormatException('无效的局域网共享信息');
     }
   }
 
   (String, String) get key => (deviceId, shareId);
+
+  Map<String, dynamic> toJson() => {
+    'deviceId': deviceId,
+    'deviceName': deviceName,
+    'shareId': shareId,
+    'shareName': shareName,
+    'mode': mode,
+    'address': address,
+  };
   String get name => shareName;
   String get uncPath => windowsPath;
 

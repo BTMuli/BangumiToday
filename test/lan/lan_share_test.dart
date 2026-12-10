@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 // Project imports:
 import 'package:bangumi_today/core/services/bt_lan/lan_share.dart';
+import 'package:bangumi_today/core/services/download_directory.dart';
 
 Map<String, dynamic> announcement() => {
   'deviceId': 'a' * 32,
@@ -11,31 +12,44 @@ Map<String, dynamic> announcement() => {
   'shareName': '番剧 #1',
   'mode': 'ro',
   'address': '192.168.1.10',
-  'transport': 'smb',
-  'apiPort': 0,
-  'fingerprint': '',
 };
 
 void main() {
-  test('application discovery requires its port and certificate identity', () {
-    var app = {
-      ...announcement(),
-      'transport': 'app',
-      'apiPort': 45840,
-      'fingerprint': 'a' * 64,
-    };
-    var share = LanShare.fromJson(app);
-    expect(share.transport, 'app');
-    expect(share.apiPort, 45840);
-    for (var invalid in [
-      {...app, 'apiPort': 0},
-      {...app, 'fingerprint': ''},
-      {...app, 'fingerprint': 'A' * 64},
-      {...app, 'transport': 'unknown'},
-      {...announcement(), 'apiPort': 45840},
+  test('SMB picker opens inside the selected share only', () {
+    const root = r'\\192.168.1.10\Anime';
+    for (var candidate in [
+      null,
+      r'C:\Downloads',
+      r'\\192.168.1.10\Anime-old',
+      r'\\192.168.1.10\Anime\..\Other',
     ]) {
-      expect(() => LanShare.fromJson(invalid), throwsFormatException);
+      expect(
+        lanPickerInitialDirectory(
+          root: root,
+          currentPath: candidate,
+          windows: true,
+        ),
+        root,
+      );
     }
+    const folder = r'\\192.168.1.10\Anime\Season 2';
+    expect(
+      lanPickerInitialDirectory(root: root, currentPath: folder, windows: true),
+      folder,
+    );
+    expect(
+      lanPickerInitialDirectory(
+        root: '/Volumes/Anime',
+        currentPath: '/Volumes/Other',
+        windows: false,
+      ),
+      '/Volumes/Anime',
+    );
+  });
+  test('saved discovery metadata round trips without credentials', () {
+    var share = LanShare.fromJson(announcement());
+    expect(share.toJson(), announcement());
+    expect(LanShare.fromJson(share.toJson()).key, share.key);
   });
   test(
     'discovery preserves identity and encodes the SMB share as one segment',

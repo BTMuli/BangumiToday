@@ -670,7 +670,7 @@ class _BmfCardState extends ConsumerState<BmfCard>
   }
 
   Future<void> _handleSetDownloadDir(BuildContext context) async {
-    var dir = await pickDownloadDirectory(currentPath: bmf.download);
+    var dir = await pickDownloadDirectory(context, currentPath: bmf.download);
     if (dir != null && mounted) {
       var repo = ref.read(bmfRepositoryProvider);
       var check = await repo.checkDir(dir, excludeSubject: bmf.subject);

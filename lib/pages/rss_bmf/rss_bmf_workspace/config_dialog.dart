@@ -193,7 +193,7 @@ class _BmfConfigDialogState extends ConsumerState<_BmfConfigDialog> {
           const SizedBox(height: 10),
           const Text('更换或删除地址时，未处理记录会保存在「待核对」中。'),
           const SizedBox(height: 16),
-          const Text('本地目录'),
+          const Text('保存目录'),
           const SizedBox(height: 6),
           TextBox(
             controller: _download,
@@ -202,6 +202,7 @@ class _BmfConfigDialogState extends ConsumerState<_BmfConfigDialog> {
               icon: BtIcon(FluentIcons.folder_open, size: 14),
               onPressed: () async {
                 var directory = await pickDownloadDirectory(
+                  context,
                   currentPath: _download.text,
                 );
                 if (directory != null && mounted) {
