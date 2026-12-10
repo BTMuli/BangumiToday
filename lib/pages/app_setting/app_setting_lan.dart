@@ -1,0 +1,309 @@
+// Dart imports:
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+// Flutter imports:
+import 'package:flutter/services.dart';
+
+// Package imports:
+import 'package:file_selector/file_selector.dart';
+import 'package:fluent_ui/fluent_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+// Project imports:
+import '../../core/services/bt_lan/lan_service.dart';
+import '../../core/services/bt_lan/lan_share.dart';
+import '../../database/app/app_config.dart';
+import '../../ui/bt_infobar.dart';
+import '../../widgets/common/bt_setting_section.dart';
+
+class AppConfigLanWidget extends StatefulWidget {
+  const AppConfigLanWidget({super.key});
+
+  @override
+  State<AppConfigLanWidget> createState() => _AppConfigLanWidgetState();
+}
+
+class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
+  final _service = BTLanService.instance;
+  final _directory = TextEditingController();
+  final _share = TextEditingController();
+  final _name = TextEditingController(text: Platform.localHostname);
+  final _host = TextEditingController();
+  bool _writable = false;
+  bool _loaded = false;
+  bool _scanned = false;
+  bool _choosing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    try {
+      var value = await BtsAppConfig().read('lanPublisher');
+      if (!mounted) return;
+      if (value != null && value.isNotEmpty) {
+        var saved = jsonDecode(value) as Map<String, dynamic>;
+        _directory.text = saved['directory'] as String;
+        _share.text = saved['shareName'] as String;
+        _name.text = saved['deviceName'] as String;
+        _writable = saved['writable'] as bool;
+      }
+    } catch (error) {
+      if (mounted) await BtInfobar.error(context, '读取局域网配置失败：$error');
+    } finally {
+      if (mounted) setState(() => _loaded = true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _directory.dispose();
+    _share.dispose();
+    _name.dispose();
+    _host.dispose();
+    super.dispose();
+  }
+
+  Future<void> _chooseDirectory() async {
+    setState(() => _choosing = true);
+    try {
+      var directory = await getDirectoryPath();
+      if (directory != null && mounted) _directory.text = directory;
+    } catch (error) {
+      if (mounted) await BtInfobar.error(context, '选择共享目录失败：$error');
+    } finally {
+      if (mounted) setState(() => _choosing = false);
+    }
+  }
+
+  Future<void> _togglePublishing() async {
+    try {
+      if (_service.publishing) {
+        await _service.stopPublishing();
+      } else {
+        await _service.startPublishing(
+          directory: _directory.text.trim(),
+          shareName: _share.text.trim(),
+          deviceName: _name.text.trim(),
+          writable: _writable,
+        );
+      }
+    } catch (error) {
+      if (mounted) await BtInfobar.error(context, '发布共享失败：$error');
+    }
+  }
+
+  Future<void> _discover() async {
+    setState(() => _scanned = false);
+    try {
+      await _service.discover(host: _host.text);
+      if (mounted) setState(() => _scanned = true);
+    } catch (error) {
+      if (mounted) await BtInfobar.error(context, '查找共享失败：$error');
+    }
+  }
+
+  Future<void> _open(LanShare peer) async {
+    try {
+      // 由 Explorer / Finder 执行 SMB 登录，不接收或保存系统凭据。
+      if (Platform.isWindows) {
+        await Process.start('explorer.exe', [
+          peer.windowsPath,
+        ], mode: ProcessStartMode.detached);
+      } else if (!await launchUrl(
+        peer.smbUri,
+        mode: LaunchMode.externalApplication,
+      )) {
+        throw StateError('无法打开 Finder');
+      }
+    } catch (error) {
+      if (mounted) await BtInfobar.error(context, '打开共享失败：$error');
+    }
+  }
+
+  Future<void> _copy(LanShare peer) async {
+    try {
+      await Clipboard.setData(
+        ClipboardData(
+          text: Platform.isWindows ? peer.windowsPath : peer.smbUri.toString(),
+        ),
+      );
+      if (mounted) await BtInfobar.success(context, '已复制共享地址');
+    } catch (error) {
+      if (mounted) await BtInfobar.error(context, '复制共享地址失败：$error');
+    }
+  }
+
+  Widget _action({
+    required String label,
+    required IconData icon,
+    required VoidCallback? onPressed,
+    bool loading = false,
+  }) => Tooltip(
+    message: label,
+    child: Semantics(
+      label: label,
+      button: true,
+      child: IconButton(
+        onPressed: onPressed,
+        icon: SizedBox.square(
+          dimension: 18,
+          child: loading
+              ? const ProgressRing(strokeWidth: 2)
+              : Icon(icon, size: 18),
+        ),
+      ),
+    ),
+  );
+
+  Widget _field(String label, TextEditingController controller, bool enabled) =>
+      InfoLabel(
+        label: label,
+        child: TextBox(controller: controller, enabled: enabled),
+      );
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _service,
+    builder: (context, _) {
+      var editable =
+          _loaded &&
+          !_choosing &&
+          !_service.publishing &&
+          !_service.changingPublisher;
+      return BTSettingSection(
+        icon: FluentIcons.network_tower,
+        title: '局域网共享',
+        subtitle: '发布和发现已配置的 SMB 共享',
+        initiallyExpanded: false,
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 12,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(child: Text('发送端')),
+                    Text(_service.publishing ? '正在发布' : '未发布'),
+                    const SizedBox(width: 8),
+                    _action(
+                      label: _service.changingPublisher
+                          ? '正在更新发布状态'
+                          : _service.publishing
+                          ? '停止发布'
+                          : '开始发布',
+                      icon: _service.publishing
+                          ? FluentIcons.stop
+                          : FluentIcons.play,
+                      loading: _service.changingPublisher,
+                      onPressed:
+                          !_loaded || _choosing || _service.changingPublisher
+                          ? null
+                          : _togglePublishing,
+                    ),
+                  ],
+                ),
+                const Text(
+                  '请先在系统中为目录配置 SMB 共享与权限。'
+                  '停止发布只停止设备发现，不会关闭系统共享。',
+                ),
+                _field('设备名称', _name, editable),
+                InfoLabel(
+                  label: '本地共享目录',
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextBox(controller: _directory, readOnly: true),
+                      ),
+                      const SizedBox(width: 8),
+                      _action(
+                        label: '选择已配置 SMB 共享的目录',
+                        icon: FluentIcons.folder_open,
+                        loading: _choosing,
+                        onPressed: editable ? _chooseDirectory : null,
+                      ),
+                    ],
+                  ),
+                ),
+                _field('系统中的 SMB 共享名', _share, editable),
+                ToggleSwitch(
+                  checked: _writable,
+                  content: const Text('声明为可写（实际权限由 SMB 决定）'),
+                  onChanged: editable
+                      ? (value) => setState(() => _writable = value)
+                      : null,
+                ),
+                if (_service.publisherError case var error?)
+                  InfoBar(title: Text(error), severity: InfoBarSeverity.error),
+                const Divider(),
+                const Text('接收端'),
+                InfoLabel(
+                  label: '发送端 IPv4 地址（留空自动发现）',
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextBox(
+                          controller: _host,
+                          enabled: !_service.scanning,
+                          onSubmitted: _service.scanning
+                              ? null
+                              : (_) => _discover(),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      _action(
+                        label: _service.scanning ? '正在查找共享' : '查找共享',
+                        icon: FluentIcons.search,
+                        loading: _service.scanning,
+                        onPressed: _service.scanning ? null : _discover,
+                      ),
+                    ],
+                  ),
+                ),
+                for (var peer in _service.peers)
+                  ListTile(
+                    title: Text('${peer.deviceName} · ${peer.shareName}'),
+                    subtitle: Text(
+                      '${peer.address} · '
+                      '${peer.writable ? '声明可写' : '声明只读'}',
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _action(
+                          label: '打开 SMB 共享（由系统验证访问权限）',
+                          icon: FluentIcons.open_folder_horizontal,
+                          onPressed: () => _open(peer),
+                        ),
+                        _action(
+                          label: '复制共享地址',
+                          icon: FluentIcons.copy,
+                          onPressed: () => _copy(peer),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (_scanned && _service.peers.isEmpty)
+                  const Text(
+                    '未发现共享。可输入发送端 IP 重试，'
+                    '并检查两端网络与 UDP 45839 防火墙规则。',
+                  ),
+                const Text(
+                  '登录并挂载共享后，可在现有目录选择器中选择网络盘目录。'
+                  '发现结果不代表已获得访问权限。',
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}

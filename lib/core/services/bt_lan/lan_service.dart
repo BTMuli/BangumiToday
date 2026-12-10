@@ -1,0 +1,298 @@
+// Dart imports:
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+// Flutter imports:
+import 'package:flutter/foundation.dart';
+
+// Project imports:
+import '../../../database/app/app_config.dart';
+import 'lan_share.dart';
+
+/// 应用托管的 bt_lan 子进程；离开设置页后继续发布，应用退出时停止。
+class BTLanService extends ChangeNotifier {
+  BTLanService({String? executable}) : _executable = executable;
+
+  static final instance = BTLanService();
+  final String? _executable;
+  final selected = ValueNotifier<LanShare?>(null);
+  Process? _publisher;
+  Process? _scanner;
+  Completer<void>? _publisherSettled;
+  bool _closing = false;
+  bool publishing = false;
+  bool changingPublisher = false;
+  bool scanning = false;
+  String? publisherError;
+  List<LanShare> peers = const [];
+
+  String get executable =>
+      _executable ??
+      bundledLanExecutable(
+        hostExecutablePath: Platform.resolvedExecutable,
+        operatingSystem: Platform.operatingSystem,
+      );
+
+  Future<Process> _start(List<String> arguments) async {
+    if (_closing) throw StateError('应用正在退出');
+    var file = executable;
+    if (!await File(file).exists()) {
+      throw FileSystemException('缺少 bt_lan 服务，请重新构建或安装完整应用', file);
+    }
+    var process = await Process.start(file, arguments);
+    if (_closing) {
+      await _terminate(process);
+      throw StateError('应用正在退出');
+    }
+    return process;
+  }
+
+  Future<void> startPublishing({
+    required String directory,
+    required String shareName,
+    required String deviceName,
+    required bool writable,
+  }) async {
+    if (_closing || changingPublisher || _publisher != null) {
+      throw StateError('请先停止当前发布');
+    }
+    if (!validLanShareName(shareName) || !validLanName(deviceName)) {
+      throw const FormatException('请填写有效的设备名和 SMB 共享名（最多 64 字节）');
+    }
+    changingPublisher = true;
+    _publisherSettled = Completer<void>();
+    publisherError = null;
+    notifyListeners();
+    Process? process;
+    try {
+      if (!Directory(directory).isAbsolute ||
+          !await Directory(directory).exists()) {
+        throw const FormatException('请选择已在系统中配置 SMB 共享的本地目录');
+      }
+      var config = BtsAppConfig();
+      var deviceId = await config.read('lanDeviceId');
+      if (deviceId == null || !validLanId(deviceId)) {
+        var random = Random.secure();
+        deviceId = List.generate(
+          16,
+          (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+        ).join();
+        await config.write('lanDeviceId', deviceId);
+      }
+      process = await _start([
+        'serve',
+        '--parent-stdin',
+        '--directory',
+        directory,
+        '--share',
+        shareName,
+        '--name',
+        deviceName,
+        '--device-id',
+        deviceId,
+        '--mode',
+        writable ? 'rw' : 'ro',
+      ]);
+      _publisher = process;
+      var ready = Completer<void>();
+      var diagnostics = StringBuffer();
+      var stderrDone = process.stderr.forEach((bytes) {
+        if (diagnostics.length < 4096) {
+          diagnostics.write(utf8.decode(bytes, allowMalformed: true));
+        }
+      });
+      var stdoutDone = () async {
+        try {
+          await for (var line
+              in process!.stdout
+                  .transform(utf8.decoder)
+                  .transform(const LineSplitter())) {
+            if (ready.isCompleted) continue;
+            try {
+              var event = jsonDecode(line) as Map<String, dynamic>;
+              if (event['event'] != 'ready' || event['port'] != 45839) {
+                throw const FormatException('无效的 bt_lan 启动响应');
+              }
+              ready.complete();
+            } catch (error, stack) {
+              ready.completeError(error, stack);
+            }
+          }
+        } catch (error, stack) {
+          if (!ready.isCompleted) ready.completeError(error, stack);
+        }
+      }();
+      var running = process;
+      unawaited(() async {
+        var code = await running.exitCode;
+        try {
+          await Future.wait([stderrDone, stdoutDone]);
+        } catch (error, stack) {
+          if (!ready.isCompleted) ready.completeError(error, stack);
+        }
+        var reason = diagnostics.toString().trim();
+        if (!ready.isCompleted) {
+          ready.completeError(StateError('bt_lan 启动失败 ($code)：$reason'));
+        }
+        if (_publisher == running) {
+          _publisher = null;
+          publishing = false;
+          publisherError =
+              'bt_lan 已退出 ($code)'
+              '${reason.isEmpty ? '' : '：$reason'}';
+          notifyListeners();
+        }
+      }());
+      await ready.future.timeout(const Duration(seconds: 5));
+      if (_publisher != process) throw StateError(publisherError!);
+      publishing = true;
+      await config.write(
+        'lanPublisher',
+        jsonEncode({
+          'directory': directory,
+          'shareName': shareName,
+          'deviceName': deviceName,
+          'writable': writable,
+        }),
+      );
+    } catch (_) {
+      if (_publisher == process) _publisher = null;
+      if (process != null) await _terminate(process);
+      publishing = false;
+      rethrow;
+    } finally {
+      changingPublisher = false;
+      _publisherSettled!.complete();
+      _publisherSettled = null;
+      notifyListeners();
+    }
+  }
+
+  Future<void> stopPublishing() async {
+    if (changingPublisher) return;
+    changingPublisher = true;
+    _publisherSettled = Completer<void>();
+    notifyListeners();
+    try {
+      var process = _publisher;
+      _publisher = null;
+      if (process != null) await _terminate(process);
+      publishing = false;
+      publisherError = null;
+    } finally {
+      changingPublisher = false;
+      _publisherSettled!.complete();
+      _publisherSettled = null;
+      notifyListeners();
+    }
+  }
+
+  Future<void> discover({String host = ''}) async {
+    if (scanning) return;
+    host = host.trim();
+    if (host.isNotEmpty && !isLanAddress(host)) {
+      throw const FormatException('请输入局域网 IPv4 地址');
+    }
+    scanning = true;
+    peers = const [];
+    notifyListeners();
+    Process? process;
+    try {
+      process = await _start([
+        'discover',
+        if (host.isNotEmpty) ...['--host', host],
+      ]);
+      _scanner = process;
+      var output = process.stdout.transform(utf8.decoder).join();
+      var diagnostics = process.stderr.transform(utf8.decoder).join();
+      var code = await process.exitCode.timeout(const Duration(seconds: 7));
+      var result = await output;
+      var error = await diagnostics;
+      if (code != 0) throw StateError('发现失败 ($code)：${error.trim()}');
+      var decoded = jsonDecode(result) as List;
+      if (decoded.length > 64) {
+        throw const FormatException('发现结果超出协议上限');
+      }
+      peers = decoded
+          .map((row) => LanShare.fromJson(row as Map<String, dynamic>))
+          .toList(growable: false);
+    } finally {
+      _scanner = null;
+      if (process != null) await _terminate(process);
+      scanning = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> shutdown() async {
+    _closing = true;
+    var scanner = _scanner;
+    _scanner = null;
+    if (scanner != null) await _terminate(scanner);
+    await _publisherSettled?.future;
+    await stopPublishing();
+  }
+
+  Future<void> _terminate(Process process) async {
+    unawaited(process.stdin.close().catchError((Object _) {}));
+    try {
+      await process.exitCode.timeout(const Duration(seconds: 1));
+    } on TimeoutException {
+      process.kill();
+      await process.exitCode.timeout(const Duration(seconds: 2));
+    }
+  }
+
+  Future<String> rootFor(LanShare share) async {
+    String? directory;
+    if (Platform.isWindows) {
+      directory = share.uncPath;
+    } else if (Platform.isMacOS) {
+      var result = await Process.run(
+        '/sbin/mount',
+        const <String>[],
+      ).timeout(const Duration(seconds: 4));
+      if (result.exitCode == 0) {
+        directory = macLanMountPoint(result.stdout as String, share);
+      }
+    }
+    if (directory == null || !await Directory(directory).exists()) {
+      var address = share.smbUri;
+      throw StateError('共享不可用，请先在系统中连接 $address。');
+    }
+    return directory;
+  }
+
+  Future<String> validateDirectory(
+    LanShare share,
+    String selectedPath, {
+    required bool requireWrite,
+  }) async {
+    if (requireWrite && !share.writable) {
+      throw StateError('发送端将该共享标为只读，不能用作下载目录。');
+    }
+    var root = await rootFor(share);
+    var realRoot = await Directory(root).resolveSymbolicLinks();
+    var realSelected = await Directory(selectedPath).resolveSymbolicLinks();
+    if (Platform.isWindows) {
+      realRoot = normalizeWindowsLanPath(realRoot);
+      realSelected = normalizeWindowsLanPath(realSelected);
+    }
+    if (!lanDirectoryIsWithin(root, realRoot, windows: Platform.isWindows) ||
+        !lanDirectoryIsWithin(
+          realRoot,
+          realSelected,
+          windows: Platform.isWindows,
+        )) {
+      throw StateError('所选目录不在已确认的共享范围内。');
+    }
+    if (requireWrite) {
+      // 广播里的读写标记不是授权，实际验证当前 SMB 凭据能否写入。
+      var probe = await Directory(realSelected).createTemp('.bt-lan-write-');
+      await probe.delete();
+    }
+    return realSelected;
+  }
+}

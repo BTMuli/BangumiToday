@@ -19,6 +19,7 @@ import 'app_setting_bangumi.dart';
 import 'app_setting_credentials.dart';
 import 'app_setting_device.dart';
 import 'app_setting_info.dart';
+import 'app_setting_lan.dart';
 import 'app_setting_network.dart';
 import 'app_setting_playback.dart';
 
@@ -300,6 +301,7 @@ class _SettingPageState extends ConsumerState<SettingPage>
     return [
       AppConfigInfoWidget(),
       AppConfigNetworkWidget(),
+      AppConfigLanWidget(),
       if (Platform.isWindows) AppConfigPlaybackWidget(),
       AppConfigDeviceWidget(),
       AppConfigBgmWidget(),

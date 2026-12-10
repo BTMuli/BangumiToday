@@ -37,6 +37,8 @@
 	<string>$(PRODUCT_COPYRIGHT)</string>
 	<key>NSMainNibFile</key>
 	<string>MainMenu</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>发现同一局域网中的共享目录，并发布您选择的 SMB 共享信息。</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

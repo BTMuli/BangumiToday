@@ -27,6 +27,7 @@ import 'core/services/bangumi_oauth_coordinator.dart';
 import 'core/services/bangumi_token_service.dart';
 import 'core/services/bmf_rss_service.dart';
 import 'core/services/bt_engine_client.dart';
+import 'core/services/bt_lan/lan_service.dart';
 import 'core/services/desktop_tray_service.dart';
 import 'core/services/download_service.dart';
 import 'core/services/macos_desktop_service.dart';
@@ -255,6 +256,7 @@ Future<bool> _performApplicationExit() async {
     await BmfRssService.instance.stop();
   }, timeout: null);
   await _runExitStep('App Link 服务', AppLinkService.instance.dispose);
+  await _runExitStep('局域网共享', BTLanService.instance.shutdown, timeout: null);
   await _runExitStep(
     'BT 下载引擎',
     BtEngineClient.instance.shutdown,
