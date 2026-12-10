@@ -10,6 +10,7 @@ import '../../models/playback/playback_episode_link.dart';
 import '../../models/playback/playback_episode_rule.dart';
 import '../../models/playback/playback_item.dart';
 import '../utils/episode_num_extractor.dart';
+import '../utils/playback_episode_match.dart';
 
 class EpisodeMarkCandidate {
   const EpisodeMarkCandidate({
@@ -111,52 +112,13 @@ class EpisodeMarkService {
     bool complete = true,
     int? episodeId,
     Iterable<PlaybackEpisodeRule> rules = const [],
-  }) {
-    if ((item.subject ?? 0) <= 0) return null;
-    // Explicit links also support specials, fractional sorts and plain names.
-    // A removed chapter must not silently fall back to filename inference.
-    if (episodeId != null) {
-      return episodes.where((episode) => episode.id == episodeId).singleOrNull;
-    }
-    var applicable = rules.where(
-      (rule) => rule.subject == item.subject && rule.appliesTo(item.filePath),
-    );
-    EpisodeMarkEpisode? matched;
-    for (var rule in applicable) {
-      if (!complete) return null;
-      var number = rule.numberFor(item.filePath);
-      var chapter = number == null
-          ? null
-          : episodes
-                .where(
-                  (episode) =>
-                      episode.id > 0 &&
-                      episode.type == rule.type &&
-                      episode.sort == number,
-                )
-                .singleOrNull;
-      // Invalid, stale or conflicting rules must not trigger generic inference.
-      if (chapter == null || (matched != null && matched.id != chapter.id)) {
-        return null;
-      }
-      matched = chapter;
-    }
-    if (matched != null) return matched;
-    var special = extractPlaybackSpecialNumber(item.filePath);
-    if (special != null) {
-      if (!complete) return null;
-      return episodes
-          .where(
-            (episode) =>
-                episode.id > 0 &&
-                episode.type == 1 &&
-                episode.sort == special.number,
-          )
-          .singleOrNull;
-    }
-    var evidence = extractEpisodeNumber(item.filePath);
-    return _matchingEpisode(evidence, episodes, complete: complete);
-  }
+  }) => matchPlaybackEpisode(
+    item,
+    episodes,
+    complete: complete,
+    episodeId: episodeId,
+    rules: rules,
+  ).chapter;
 
   String _ruleSignature(PlaybackItem item) => [
     for (var rule in _rules)
@@ -177,74 +139,6 @@ class EpisodeMarkService {
   bool _excluded(PlaybackItem item) =>
       _links[item.key]?.subject == item.subject &&
       _links[item.key]?.excluded == true;
-
-  static EpisodeMarkEpisode? _matchingEpisode(
-    EpisodeNumberResult evidence,
-    Iterable<EpisodeMarkEpisode> episodes, {
-    bool complete = true,
-  }) {
-    if (evidence.kind != EpisodeNumberKind.single &&
-        evidence.kind != EpisodeNumberKind.unknown) {
-      return null;
-    }
-    var number = evidence.number;
-    if (number != null && number != number.truncateToDouble()) {
-      // Fractional broadcast numbers can belong to a main chapter or a recap
-      // listed as a special. Never infer them from subject-relative numbering
-      // or an incomplete list that could hide another chapter with this sort.
-      if (!complete) return null;
-      return episodes
-          .where(
-            (episode) =>
-                episode.id > 0 &&
-                (episode.type == 0 || episode.type == 1) &&
-                episode.sort == number,
-          )
-          .singleOrNull;
-    }
-    var mainEpisodes = episodes.where((episode) => episode.type == 0).toList();
-    var validEpisodes = mainEpisodes
-        .where(
-          (episode) =>
-              episode.id > 0 &&
-              episode.sort.isFinite &&
-              episode.sort > 0 &&
-              episode.sort == episode.sort.truncateToDouble(),
-        )
-        .toList();
-    // Movies often have no filename episode marker. The associated subject
-    // must have exactly one main chapter; never override an explicit number.
-    if (evidence.kind == EpisodeNumberKind.unknown) {
-      return complete && mainEpisodes.length == 1
-          ? validEpisodes.singleOrNull
-          : null;
-    }
-    // The associated subject already scopes the file to a season. S02E01
-    // explicitly uses ep; ordinary release numbers can use either ep or sort.
-    var localMatches = validEpisodes
-        .where((episode) => episode.withinSubject == evidence.number)
-        .toList();
-    if (evidence.season != null && localMatches.isNotEmpty) {
-      return localMatches.length == 1 ? localMatches.single : null;
-    }
-    var matches = validEpisodes
-        .where(
-          (episode) =>
-              episode.sort == evidence.number ||
-              episode.withinSubject == evidence.number,
-        )
-        .toList();
-    // A special can continue the broadcast sequence (for example, episode 13
-    // after 12 main chapters). Only its sort is evidence, never its local ep.
-    // Require the complete list and reject collisions with main chapters.
-    var specials = episodes.where(
-      (episode) =>
-          episode.id > 0 && episode.type == 1 && episode.sort == number,
-    );
-    if (!complete && specials.isNotEmpty) return null;
-    matches.addAll(specials);
-    return matches.length == 1 ? matches.single : null;
-  }
 
   EpisodeMarkState get progressState {
     var checked = <String>{};
@@ -506,20 +400,15 @@ class EpisodeMarkService {
       }
       if (!_current(account)) return const EpisodeMarkResolution();
       var ruleSignature = linkedEpisode == null ? _ruleSignature(item) : null;
-      var episode = matchingEpisode(
+      var match = matchPlaybackEpisode(
         item,
         episodes,
         episodeId: linkedEpisode,
         rules: _rules,
       );
+      var episode = match.chapter;
       if (episode == null) {
-        return EpisodeMarkResolution(
-          message: linkedEpisode != null
-              ? '关联章节已不存在，请在条目详情重新关联文件'
-              : evidence.kind == EpisodeNumberKind.unknown
-              ? evidence.reason
-              : '没有唯一匹配的章节，请手动选择',
-        );
+        return EpisodeMarkResolution(message: match.reason);
       }
       var done =
           _progress[subject]?[episode.id]?.done ??

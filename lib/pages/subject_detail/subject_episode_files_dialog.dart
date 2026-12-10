@@ -397,6 +397,24 @@ class _SubjectEpisodeFilesDialogState
     var effective = selected == null
         ? null
         : matched[PlaybackItem.pathKey(selected)];
+    var failedMatch =
+        _editingFile &&
+            selected != null &&
+            effective == null &&
+            !chapterData.isLoading &&
+            !chapterData.hasError &&
+            !linkData.isLoading &&
+            !linkData.hasError &&
+            !ruleData.isLoading &&
+            !ruleData.hasError
+        ? resolvePlaybackEpisodeFile(
+            subject: widget.subject,
+            file: selected,
+            episodes: episodes.map(episodeMarkChapter),
+            manualLink: linked,
+            rules: rules,
+          ).reason
+        : null;
     var unchanged = selectedEpisode == 0
         ? linked?.subject == widget.subject && linked!.excluded
         : effective != null && effective.episode == selectedEpisode;
@@ -521,6 +539,8 @@ class _SubjectEpisodeFilesDialogState
                 ? linked == null
                       ? '自动匹配已生效，无需保存。'
                       : '当前关联已保存。'
+                : selectedEpisode == null && failedMatch != null
+                ? failedMatch
                 : '选择剧集后保存关联。',
             style: BTTypography.caption(context),
           ),

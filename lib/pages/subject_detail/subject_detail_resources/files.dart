@@ -161,21 +161,23 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
     var incomplete = state?.isIncomplete == true || _fileStateUnknown;
     var video = PlaybackPaths.isVideo(file);
     var filePath = PlaybackPaths.resolveTaskPath(directory, file);
-    var links =
-        ref.watch(playbackEpisodeLinkSnapshotProvider).value ?? const {};
-    var linked = links[PlaybackItem.pathKey(filePath)];
+    var links = video ? ref.watch(playbackEpisodeLinkSnapshotProvider) : null;
+    var linked = links?.value?[PlaybackItem.pathKey(filePath)];
     var chapters = video
         ? ref.watch(subjectFileEpisodesProvider(widget.subjectId))
         : null;
-    var effective = resolvePlaybackEpisodeFiles(
-      subject: widget.subjectId,
-      files: [filePath],
-      episodes: (chapters?.value ?? []).map(episodeMarkChapter),
-      manualLinks: links,
-      rules: ref.watch(subjectEpisodeRulesProvider(widget.subjectId)),
-    )[PlaybackItem.pathKey(filePath)];
+    var rules = video ? ref.watch(playbackEpisodeRuleSnapshotProvider) : null;
+    var match = video
+        ? resolvePlaybackEpisodeFile(
+            subject: widget.subjectId,
+            file: filePath,
+            episodes: (chapters?.value ?? []).map(episodeMarkChapter),
+            manualLink: linked,
+            rules: ref.watch(subjectEpisodeRulesProvider(widget.subjectId)),
+          )
+        : null;
     var chapter = chapters?.value
-        ?.where((episode) => episode.id == effective?.episode)
+        ?.where((episode) => episode.id == match?.chapter?.id)
         .firstOrNull;
     return BmfFileItem(
       file: file,
@@ -187,21 +189,21 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
       subtitle: !video
           ? null
           : Text(
-              chapter != null
-                  ? '${linked == null ? '自动匹配' : '手动修正'}：'
-                        '${subjectFileEpisodeLabel(chapter)}'
-                  : chapters?.isLoading == true
+              chapters?.isLoading == true ||
+                      links?.isLoading == true ||
+                      rules?.isLoading == true
                   ? '正在匹配章节…'
-                  : chapters?.hasError == true
-                  ? '章节信息加载失败，请重试'
-                  : linked?.subject != null &&
-                        linked?.subject != widget.subjectId
-                  ? '已关联其他条目'
-                  : linked?.excluded == true
-                  ? '不对应章节'
-                  : linked != null
-                  ? '关联章节已不存在，请重新关联'
-                  : '未能自动匹配，可手动修正',
+                  : chapters?.hasError == true ||
+                        links?.hasError == true ||
+                        rules?.hasError == true
+                  ? '章节或关联数据加载失败，请重试'
+                  : chapter != null
+                  ? '${switch (match?.source) {
+                      PlaybackEpisodeMatchSource.manual => '手动修正',
+                      PlaybackEpisodeMatchSource.rule => '规则匹配',
+                      _ => '自动匹配',
+                    }}：${subjectFileEpisodeLabel(chapter)}'
+                  : match?.reason ?? '未能自动匹配，可手动修正',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: BTTypography.caption(context),

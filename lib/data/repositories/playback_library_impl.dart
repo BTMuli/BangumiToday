@@ -69,23 +69,16 @@ class PlaybackLibraryImpl implements PlaybackLibrary {
     var result = <String, List<double>?>{};
     for (var entry in groups.entries) {
       var chapters = await _chapters(entry.key);
-      var resolved = resolvePlaybackEpisodeFiles(
-        subject: entry.key,
-        files: entry.value.map((item) => item.filePath),
-        episodes: chapters,
-        manualLinks: manual,
-        rules: rules,
-      );
-      var byId = {for (var chapter in chapters) chapter.id: chapter};
       for (var item in entry.value) {
-        var chapter = byId[resolved[item.key]?.episode];
-        var corrected =
-            manual.containsKey(item.key) ||
-            rules.any(
-              (rule) =>
-                  rule.subject == entry.key && rule.appliesTo(item.filePath),
-            );
-        if (chapter == null && !corrected) continue;
+        var match = resolvePlaybackEpisodeFile(
+          subject: entry.key,
+          file: item.filePath,
+          episodes: chapters,
+          manualLink: manual[item.key],
+          rules: rules,
+        );
+        var chapter = match.chapter;
+        if (chapter == null && match.allowsFilenameFallback) continue;
         // Integer specials must not collide with normal episode numbers.
         var withinSubject = chapter?.withinSubject;
         result[item.key] =

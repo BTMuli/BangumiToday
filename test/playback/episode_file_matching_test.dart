@@ -5,9 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:bangumi_today/core/services/episode_mark_service.dart';
 import 'package:bangumi_today/core/utils/episode_num_extractor.dart';
 import 'package:bangumi_today/core/utils/playback_episode_files.dart';
+import 'package:bangumi_today/core/utils/playback_episode_match.dart';
 import 'package:bangumi_today/core/utils/playback_episode_number.dart';
 import 'package:bangumi_today/domain/repositories/episode_mark_gateway.dart';
 import 'package:bangumi_today/models/playback/playback_episode_link.dart';
+import 'package:bangumi_today/models/playback/playback_episode_rule.dart';
 import 'package:bangumi_today/models/playback/playback_item.dart';
 
 const _demiFile =
@@ -96,6 +98,124 @@ void main() {
         reason: file,
       );
     }
+  });
+
+  test('山田君第01話撞号时优先本篇，SP01 只匹配特别篇', () {
+    const sp = EpisodeMarkEpisode(id: 901, type: 1, sort: 1, name: 'SP1');
+    var yamada = [_main(1), _main(2), sp];
+    const prefix = '[Snow-Raws] 山田くんと7人の魔女';
+    const suffix = '(BD 1920x1080 HEVC-YUV420P10 FLAC).mkv';
+    var first = _item('$prefix 第01話 $suffix');
+    var second = _item('$prefix 第02話 $suffix');
+    var special = _item('$prefix SP01 $suffix');
+
+    expect(extractEpisodeNumber(first.filePath).explicitEpisode, isTrue);
+    expect(EpisodeMarkService.matchingEpisode(first, yamada)?.id, 101);
+    expect(EpisodeMarkService.matchingEpisode(second, yamada)?.id, 102);
+    expect(EpisodeMarkService.matchingEpisode(special, yamada)?.id, sp.id);
+    expect(matchPlaybackEpisode(special, [_main(1)]).chapter, isNull);
+    expect(
+      matchPlaybackEpisode(_item('Show 第13話.mkv'), chapters).chapter?.id,
+      _special.id,
+    );
+
+    for (var name in ['01.mkv', 'Show - 01.mkv', 'Show [01].mkv']) {
+      var evidence = extractEpisodeNumber(name);
+      expect(evidence.number, 1);
+      expect(evidence.explicitEpisode, isFalse);
+      var match = matchPlaybackEpisode(_item(name), yamada);
+      expect(match.chapter, isNull);
+      expect(match.reason, contains('同时对应本篇和特别篇'));
+      expect(match.allowsFilenameFallback, isFalse);
+    }
+
+    var duplicate = EpisodeMarkEpisode(
+      id: 999,
+      type: 0,
+      sort: 3,
+      withinSubject: 1,
+      name: '另一个正篇候选',
+    );
+    expect(matchPlaybackEpisode(first, [...yamada, duplicate]).chapter, isNull);
+    expect(
+      nextPlaybackEpisodeIndex(
+        items: [first, special, second],
+        currentIndex: 0,
+        episodes: yamada,
+        manualLinks: const {},
+      ),
+      2,
+    );
+  });
+
+  test('手动关联覆盖规则，规则只作用于命中的文件且失败不回退', () {
+    const sp = EpisodeMarkEpisode(id: 901, type: 1, sort: 0, name: 'SP0');
+    var yamada = [_main(1), sp];
+    var item = _item('Show OAD01.mkv');
+    var rule = PlaybackEpisodeRule(
+      id: 'oad',
+      subject: 42,
+      pattern: r'^Show OAD(\d+)$',
+      offset: -1,
+      type: 1,
+      exampleFile: item.filePath,
+    );
+    var rules = [rule];
+    var automatic = matchPlaybackEpisode(item, yamada, rules: rules);
+    expect(automatic.source, PlaybackEpisodeMatchSource.rule);
+    expect(automatic.chapter?.id, sp.id);
+
+    var manual = PlaybackEpisodeLink(
+      filePath: item.filePath,
+      subject: 42,
+      episode: 101,
+    );
+    var fixed = matchPlaybackEpisode(
+      item,
+      yamada,
+      manualLink: manual,
+      rules: rules,
+    );
+    expect(fixed.chapter?.id, 101);
+    expect(fixed.source, PlaybackEpisodeMatchSource.manual);
+
+    var stale = matchPlaybackEpisode(
+      item,
+      [sp],
+      manualLink: manual,
+      rules: rules,
+    );
+    expect(stale.chapter, isNull);
+    expect(stale.reason, contains('手动关联的章节已不存在'));
+    var missing = matchPlaybackEpisode(item, [_main(1)], rules: rules);
+    expect(missing.chapter, isNull);
+    expect(missing.reason, contains('已命中规则，但目标章节不存在'));
+    expect(missing.allowsFilenameFallback, isFalse);
+
+    var conflictingRule = PlaybackEpisodeRule(
+      id: 'conflict',
+      subject: 42,
+      pattern: rule.pattern,
+      offset: 0,
+      type: 0,
+      exampleFile: item.filePath,
+    );
+    var conflict = matchPlaybackEpisode(
+      item,
+      yamada,
+      rules: [rule, conflictingRule],
+    );
+    expect(conflict.chapter, isNull);
+    expect(conflict.reason, contains('多条规则映射到不同章节'));
+
+    var another = matchPlaybackEpisode(
+      _item('Show 第01話.mkv'),
+      yamada,
+      rules: rules,
+    );
+    expect(another.chapter?.id, 101);
+    expect(another.source, PlaybackEpisodeMatchSource.filename);
+    expect(matchPlaybackEpisode(item, yamada).chapter, isNull);
   });
 
   test('亚人酱第13集按播出编号自动匹配特别篇', () {

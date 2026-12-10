@@ -378,6 +378,45 @@ void main() {
     });
   }
 
+  test('字幕导入沿用正篇撞号处理，不回退猜测歧义裸集号', () async {
+    var library = PlaybackLibraryImpl(
+      tasks: () => [],
+      taskFiles: (_, _) => throw StateError('unexpected file lookup'),
+      links: _Links(),
+      episodes: (_) async => const [
+        EpisodeMarkEpisode(id: 101, type: 0, sort: 1, name: 'main'),
+        EpisodeMarkEpisode(id: 201, type: 1, sort: 1, name: 'special'),
+      ],
+    );
+    PlaybackItem video(String name) => PlaybackItem(
+      filePath: path.absolute('videos/$name'),
+      title: name,
+      subject: 42,
+    );
+    var main = video('Show 第01話.mkv');
+    var bare = video('Other - 01.mkv');
+    var special = video('Show SP01.mkv');
+    var items = [main, bare, special];
+    var numbers = await library.subtitleEpisodeNumbers(items);
+    expect(numbers, {
+      main.key: [1.0],
+      bare.key: null,
+      special.key: null,
+    });
+
+    const subtitle = 'subs/01.chs.ass';
+    expect(
+      PlaybackSubtitleFiles.match(
+        [subtitle],
+        items,
+        episodeNumbers: numbers,
+      ).matches,
+      {
+        main.key: [subtitle],
+      },
+    );
+  });
+
   test('播出编号和条目集号不同视频撞号时保留手动匹配', () {
     var first = _video('Show - 13.mkv');
     var second = _video('Show - 25.mkv');

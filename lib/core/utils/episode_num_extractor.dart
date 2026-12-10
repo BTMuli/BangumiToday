@@ -6,6 +6,7 @@ class EpisodeNumberResult {
     this.number,
     this.evidence,
     this.season,
+    this.explicitEpisode = false,
   });
 
   final EpisodeNumberKind kind;
@@ -15,6 +16,9 @@ class EpisodeNumberResult {
   /// Only explicit season/episode pairs imply season-relative numbering.
   /// A season in the title alone can still accompany an absolute episode.
   final int? season;
+
+  /// A localized label such as 第01話, not a bare release number.
+  final bool explicitEpisode;
 
   String get reason => switch (kind) {
     EpisodeNumberKind.single => '明确的单集编号',
@@ -114,16 +118,17 @@ final _seasonPattern = RegExp(
   r'第\s*[0-9〇零一二三四五六七八九十百两兩]+\s*[季期]',
   caseSensitive: false,
 );
+final _labeledEpisodePattern = RegExp(
+  r'(?<![\d.])(?:第\s*)?(\d{1,4}(?:\.\d+)?)(?:v\d+)?\s*[话話集]',
+  caseSensitive: false,
+);
 final _explicitEpisodePatterns = [
   RegExp(
     r'(?<![A-Za-z0-9])(?:Episode|EP?)[ ._-]*'
     r'(\d{1,4}(?:\.\d+)?)(?:v\d+)?(?![\dA-Za-z]|\.\d)',
     caseSensitive: false,
   ),
-  RegExp(
-    r'(?<![\d.])(?:第\s*)?(\d{1,4}(?:\.\d+)?)(?:v\d+)?\s*[话話集]',
-    caseSensitive: false,
-  ),
+  _labeledEpisodePattern,
   RegExp(
     r'(?:\s-\s*|\s—\s*)(\d{1,4}(?:\.\d+)?)(?:v\d+)?'
     r'(?=$|[\s\[【(])',
@@ -137,6 +142,7 @@ final _explicitEpisodePatterns = [
 ];
 final _episodePatterns = [
   ..._explicitEpisodePatterns,
+  RegExp(r'^\s*(\d{1,4}(?:\.\d+)?)(?:v\d+)?\s*$', caseSensitive: false),
   _fractionalSpecialPattern,
   RegExp(
     r'(?:^|[\s_-])(\d{1,4}\.\d+)(?:v\d+)?'
@@ -247,6 +253,7 @@ EpisodeNumberResult extractEpisodeNumber(String filePath) {
   }
   var candidates = <double, String>{};
   var seasons = <int>{};
+  var explicitEpisode = false;
   var hasSeason = _seasonPattern.hasMatch(name);
   var invalidPair = false;
   for (var pattern in _seasonEpisodePatterns) {
@@ -271,6 +278,7 @@ EpisodeNumberResult extractEpisodeNumber(String filePath) {
       if (!_isEpisodeCandidate(number)) {
         return match[0]!;
       }
+      if (identical(pattern, _labeledEpisodePattern)) explicitEpisode = true;
       candidates[number] = match.group(0)!;
       return ' ';
     });
@@ -293,5 +301,6 @@ EpisodeNumberResult extractEpisodeNumber(String filePath) {
     number: candidates.keys.single,
     evidence: candidates.values.single,
     season: seasons.singleOrNull,
+    explicitEpisode: explicitEpisode,
   );
 }

@@ -3,8 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as path;
 
 // Project imports:
-import '../../core/services/episode_mark_service.dart';
 import '../../core/utils/episode_num_extractor.dart';
+import '../../core/utils/playback_episode_match.dart';
 import '../../core/utils/playback_episode_number.dart';
 import '../../core/utils/playback_paths.dart';
 import '../../data/repositories/episode_mark_gateway_impl.dart';
@@ -153,55 +153,45 @@ class PlaybackLabel {
     Iterable<BangumiEpisode> chapters = const [],
   }) {
     var label = PlaybackLabel.fromName(item.title, filePath: item.filePath);
-    if (manualLink != null && manualLink.key == item.key) {
-      var chapter = manualLink.subject == item.subject && !manualLink.excluded
-          ? chapters
-                .where((chapter) => chapter.id == manualLink.episode)
-                .singleOrNull
-          : null;
-      var number = chapter?.sort;
-      return label._withNumber(
-        number != null && number.isFinite && number >= 0 ? number : null,
-        type: chapter?.type,
-      );
-    }
-    var applicable = rules.where(
-      (rule) => rule.subject == item.subject && rule.appliesTo(item.filePath),
+    var episodeList = chapters.map(episodeMarkChapter).toList();
+    var match = matchPlaybackEpisode(
+      item,
+      episodeList,
+      complete: episodeList.isNotEmpty,
+      manualLink: manualLink,
+      rules: rules,
     );
-    if (applicable.isEmpty) {
-      var chapter = EpisodeMarkService.matchingEpisode(
-        item,
-        chapters.map(episodeMarkChapter),
-      );
-      return chapter == null ||
-              (chapter.type == BangumiEpType.main.value && label.number != null)
-          ? label
-          : label._withNumber(
-              chapter.sort,
-              type: BangumiEpType.values.singleWhere(
-                (type) => type.value == chapter.type,
-              ),
-            );
-    }
-    double? number;
-    int? type;
-    for (var rule in applicable) {
-      var candidate = rule.numberFor(item.filePath);
-      // Conflicting or invalid rules must not fall back to filename guessing.
-      if (candidate == null ||
-          (number != null && (number != candidate || type != rule.type))) {
-        number = null;
-        break;
+    var chapter = match.chapter;
+    if (chapter != null) {
+      if (match.source == PlaybackEpisodeMatchSource.filename &&
+          chapter.type == BangumiEpType.main.value &&
+          label.number != null) {
+        return label;
       }
-      number = candidate;
-      type = rule.type;
+      var number = chapter.sort;
+      return label._withNumber(
+        number.isFinite && number >= 0 ? number : null,
+        type: BangumiEpType.values
+            .where((type) => type.value == chapter.type)
+            .singleOrNull,
+      );
     }
-    return label._withNumber(
-      number,
-      type: BangumiEpType.values
-          .where((candidate) => candidate.value == type)
-          .singleOrNull,
-    );
+    if (match.ruleTarget case (type: var type, number: var number)) {
+      return label._withNumber(
+        number,
+        type: BangumiEpType.values
+            .where((candidate) => candidate.value == type)
+            .singleOrNull,
+      );
+    }
+    // A failed correction is not a confirmation of the filename's number.
+    var corrected =
+        manualLink?.key == item.key ||
+        rules.any(
+          (rule) =>
+              rule.subject == item.subject && rule.appliesTo(item.filePath),
+        );
+    return corrected ? label._withNumber(null) : label;
   }
 
   PlaybackLabel _withNumber(double? value, {BangumiEpType? type}) {

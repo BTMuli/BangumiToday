@@ -6,9 +6,23 @@ import '../../domain/repositories/episode_mark_gateway.dart';
 import '../../models/playback/playback_episode_link.dart';
 import '../../models/playback/playback_episode_rule.dart';
 import '../../models/playback/playback_item.dart';
-import '../services/episode_mark_service.dart';
+import 'playback_episode_match.dart';
 import 'playback_episode_number.dart';
 import 'playback_paths.dart';
+
+/// Resolve one file and retain the decision for UI and subtitle matching.
+PlaybackEpisodeMatch resolvePlaybackEpisodeFile({
+  required int subject,
+  required String file,
+  required Iterable<EpisodeMarkEpisode> episodes,
+  PlaybackEpisodeLink? manualLink,
+  Iterable<PlaybackEpisodeRule> rules = const [],
+}) => matchPlaybackEpisode(
+  PlaybackItem(filePath: file, title: path.basename(file), subject: subject),
+  episodes,
+  manualLink: manualLink,
+  rules: rules,
+);
 
 /// Apply the player's conservative filename matcher to a whole file list.
 /// Explicit corrections take precedence, including blocking stale/foreign links.
@@ -23,23 +37,16 @@ Map<String, PlaybackEpisodeLink> resolvePlaybackEpisodeFiles({
   var result = <String, PlaybackEpisodeLink>{};
   for (var file in files) {
     if (!PlaybackPaths.isVideo(file)) continue;
-    var item = PlaybackItem(
-      filePath: file,
-      title: path.basename(file),
+    var key = PlaybackItem.pathKey(file);
+    var chapter = resolvePlaybackEpisodeFile(
       subject: subject,
-    );
-    var manual = manualLinks[item.key];
-    if (manual != null && (manual.subject != subject || manual.excluded)) {
-      continue;
-    }
-    var chapter = EpisodeMarkService.matchingEpisode(
-      item,
-      chapters,
-      episodeId: manual?.episode,
+      file: file,
+      episodes: chapters,
+      manualLink: manualLinks[key],
       rules: rules,
-    );
+    ).chapter;
     if (chapter == null) continue;
-    result[item.key] = PlaybackEpisodeLink(
+    result[key] = PlaybackEpisodeLink(
       filePath: file,
       subject: subject,
       episode: chapter.id,
