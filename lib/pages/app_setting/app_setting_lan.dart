@@ -39,6 +39,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
   bool _scanned = false;
   bool _choosing = false;
   int _role = 0;
+  (String, String)? _opening;
 
   @override
   void initState() {
@@ -113,7 +114,11 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
   }
 
   Future<void> _open(LanShare peer) async {
+    if (_opening != null) return;
+    setState(() => _opening = peer.key);
     try {
+      await _service.checkSmbConnection(peer);
+      if (!mounted) return;
       // 由 Explorer / Finder 执行 SMB 登录，不接收或保存系统凭据。
       if (Platform.isWindows) {
         await Process.start('explorer.exe', [
@@ -127,6 +132,8 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
       }
     } catch (error) {
       if (mounted) await BtInfobar.error(context, '打开共享失败：$error');
+    } finally {
+      if (mounted) setState(() => _opening = null);
     }
   }
 
@@ -220,7 +227,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                       const SizedBox(width: 8),
                       _action(
                         label: _service.changingPublisher
-                            ? '正在更新发布状态'
+                            ? _service.publisherStatus ?? '正在更新发布状态'
                             : _service.publishing
                             ? '停止发布'
                             : '开始发布',
@@ -235,9 +242,13 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                       ),
                     ],
                   ),
-                  const Text(
-                    '请先在系统中为目录配置 SMB 共享与权限。'
-                    '停止发布只停止设备发现，不会关闭系统共享。',
+                  Text(
+                    Platform.isWindows
+                        ? '发布时自动检查并配置 SMB 共享，缺失时请求管理员授权。'
+                              '接收端使用当前 Windows 账户及登录密码连接。'
+                              '停止发布不会关闭系统共享。'
+                        : '发布时检查并配置 SMB 共享，缺失时请求系统授权。'
+                              '账户启用与登录由系统完成。停止发布不会关闭系统共享。',
                   ),
                   _field('设备名称', _name, editable),
                   InfoLabel(
@@ -252,7 +263,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                         ),
                         const SizedBox(width: 8),
                         _action(
-                          label: '选择已配置 SMB 共享的目录',
+                          label: '选择本地共享目录',
                           icon: FluentIcons.folder_open,
                           loading: _choosing,
                           onPressed: editable ? _chooseDirectory : null,
@@ -260,10 +271,10 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                       ],
                     ),
                   ),
-                  _field('系统中的 SMB 共享名', _share, editable),
+                  _field('SMB 共享名', _share, editable),
                   ToggleSwitch(
                     checked: _writable,
-                    content: const Text('声明为可写（实际权限由 SMB 决定）'),
+                    content: const Text('允许写入共享目录'),
                     onChanged: editable
                         ? (value) => setState(() => _writable = value)
                         : null,
@@ -308,9 +319,14 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           _action(
-                            label: '打开 SMB 共享（由系统验证访问权限）',
+                            label: _opening == peer.key
+                                ? '正在连接 SMB 共享'
+                                : '打开 SMB 共享（由系统验证访问权限）',
                             icon: FluentIcons.open_folder_horizontal,
-                            onPressed: () => _open(peer),
+                            loading: _opening == peer.key,
+                            onPressed: _opening == null
+                                ? () => _open(peer)
+                                : null,
                           ),
                           _action(
                             label: '复制共享地址',

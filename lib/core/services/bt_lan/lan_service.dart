@@ -26,6 +26,7 @@ class BTLanService extends ChangeNotifier {
   bool changingPublisher = false;
   bool scanning = false;
   String? publisherError;
+  String? publisherStatus;
   List<LanShare> peers = const [];
 
   String get executable =>
@@ -64,12 +65,13 @@ class BTLanService extends ChangeNotifier {
     changingPublisher = true;
     _publisherSettled = Completer<void>();
     publisherError = null;
+    publisherStatus = '正在检查共享配置';
     notifyListeners();
     Process? process;
     try {
       if (!Directory(directory).isAbsolute ||
           !await Directory(directory).exists()) {
-        throw const FormatException('请选择已在系统中配置 SMB 共享的本地目录');
+        throw const FormatException('请选择存在的本地共享目录');
       }
       var config = BtsAppConfig();
       var deviceId = await config.read('lanDeviceId');
@@ -83,6 +85,7 @@ class BTLanService extends ChangeNotifier {
       }
       process = await _start([
         'serve',
+        '--configure',
         '--parent-stdin',
         '--directory',
         directory,
@@ -112,6 +115,17 @@ class BTLanService extends ChangeNotifier {
             if (ready.isCompleted) continue;
             try {
               var event = jsonDecode(line) as Map<String, dynamic>;
+              if (event['event'] == 'status') {
+                publisherStatus = switch (event['stage'] as String) {
+                  'checking' => '正在检查 SMB 共享与防火墙',
+                  'authorizing' => '等待系统管理员授权并配置共享',
+                  'verifying' => '正在复核 SMB 共享与防火墙',
+                  'accountRequired' => '请在系统设置中启用账户的 SMB 共享',
+                  _ => throw const FormatException('无效的共享配置阶段'),
+                };
+                notifyListeners();
+                continue;
+              }
               if (event['event'] != 'ready' || event['port'] != 45839) {
                 throw const FormatException('无效的 bt_lan 启动响应');
               }
@@ -145,9 +159,11 @@ class BTLanService extends ChangeNotifier {
           notifyListeners();
         }
       }());
-      await ready.future.timeout(const Duration(seconds: 5));
-      if (_publisher != process) throw StateError(publisherError!);
-      publishing = true;
+      // 系统授权包含人工操作；不能沿用仅启动广播进程的 5 秒超时。
+      await ready.future.timeout(const Duration(minutes: 5));
+      if (_publisher != process) {
+        throw StateError(publisherError ?? '发布已停止');
+      }
       await config.write(
         'lanPublisher',
         jsonEncode({
@@ -157,13 +173,19 @@ class BTLanService extends ChangeNotifier {
           'writable': writable,
         }),
       );
-    } catch (_) {
+      if (_closing || _publisher != process) {
+        throw StateError(publisherError ?? '发布已停止');
+      }
+      publishing = true;
+    } catch (error) {
       if (_publisher == process) _publisher = null;
       if (process != null) await _terminate(process);
       publishing = false;
+      publisherError = error.toString();
       rethrow;
     } finally {
       changingPublisher = false;
+      publisherStatus = null;
       _publisherSettled!.complete();
       _publisherSettled = null;
       notifyListeners();
@@ -228,10 +250,15 @@ class BTLanService extends ChangeNotifier {
 
   Future<void> shutdown() async {
     _closing = true;
+    // 授权尚未完成时也要终止服务，让 bt_lan 取消等待系统配置的子进程。
+    var settled = _publisherSettled?.future;
+    var publisher = _publisher;
+    _publisher = null;
+    if (publisher != null) await _terminate(publisher);
     var scanner = _scanner;
     _scanner = null;
     if (scanner != null) await _terminate(scanner);
-    await _publisherSettled?.future;
+    await settled;
     await stopPublishing();
   }
 
@@ -263,6 +290,22 @@ class BTLanService extends ChangeNotifier {
       throw StateError('共享不可用，请先在系统中连接 $address。');
     }
     return directory;
+  }
+
+  Future<void> checkSmbConnection(LanShare share) async {
+    try {
+      var socket = await Socket.connect(
+        share.address,
+        445,
+        timeout: const Duration(seconds: 4),
+      );
+      socket.destroy();
+    } on SocketException {
+      throw StateError(
+        '无法连接 ${share.address}:445。请检查发送端 SMB 服务和防火墙，'
+        '以及两端网络或跨网段路由是否互通。',
+      );
+    }
   }
 
   Future<String> validateDirectory(
