@@ -16,6 +16,7 @@ import '../../core/services/bt_lan/lan_share.dart';
 import '../../core/services/download_directory.dart';
 import '../../core/theme/bt_theme.dart';
 import '../../database/app/app_config.dart';
+import '../../ui/bt_dialog.dart';
 import '../../ui/bt_infobar.dart';
 import '../../widgets/common/bt_animations.dart';
 import '../../widgets/common/bt_icon_toggle_group.dart';
@@ -44,10 +45,31 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
   bool _choosing = false;
   int _role = 0;
   (String, String)? _opening;
+  (String, String)? _disconnecting;
+  LanExport? _lastExport;
+  Future<bool>? _shareCheck;
+  List<LanShare> _shares = const [];
+  Set<String>? _connected;
+  Object? _connectionError;
+  int _checkGeneration = 0;
+  bool _checkingConnections = false;
+  Timer? _afterOpen;
+  late final AppLifecycleListener _lifecycle;
+
+  bool get _busy => _opening != null || _disconnecting != null || _redeeming;
 
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(
+      onResume: () {
+        if (_role == 1 && !_busy) {
+          unawaited(_refreshConnections());
+        } else if (_role == 0 && !_service.changingPublisher) {
+          setState(() => _shareCheck = null);
+        }
+      },
+    );
     unawaited(_load());
   }
 
@@ -59,6 +81,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
         var saved = jsonDecode(value) as Map<String, dynamic>;
         _directory.text = saved['directory'] as String;
         _share.text = saved['shareName'] as String;
+        _lastExport = (directory: _directory.text, shareName: _share.text);
         _name.text = saved['deviceName'] as String;
         _writable = saved['writable'] as bool;
         _macAccount.text = saved['macAccount'] as String? ?? '';
@@ -72,6 +95,8 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
 
   @override
   void dispose() {
+    _afterOpen?.cancel();
+    _lifecycle.dispose();
     _directory.dispose();
     _share.dispose();
     _name.dispose();
@@ -94,20 +119,103 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
   }
 
   Future<void> _togglePublishing() async {
+    var stopping = _service.publishing;
     try {
-      if (_service.publishing) {
+      if (stopping) {
         await _service.stopPublishing();
       } else {
-        await _service.startPublishing(
+        var target = (
           directory: _directory.text.trim(),
           shareName: _share.text.trim(),
+        );
+        await _service.startPublishing(
+          directory: target.directory,
+          shareName: target.shareName,
           deviceName: _name.text.trim(),
           writable: _writable,
           macAccount: _macAccount.text.trim(),
         );
+        _lastExport = target;
       }
     } catch (error) {
-      if (mounted) await BtInfobar.error(context, '发布共享失败：$error');
+      if (mounted) {
+        await BtInfobar.error(
+          context,
+          '${stopping ? '停止广播' : '发布共享'}失败：$error',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _shareCheck = null);
+    }
+  }
+
+  Future<void> _closeShare(LanExport target) async {
+    var confirmed = await showConfirmAction(
+      context,
+      title: '关闭 SMB 共享「${target.shareName}」？',
+      content:
+          '${target.directory}\n\n'
+          '将停止广播并断开所有设备对此共享的访问。正在写入的数据可能丢失，请先停止下载并关闭文件。'
+          '本地目录和文件会保留。'
+          '${Platform.isWindows ? '此共享的访问权限设置也会被移除。' : ''}',
+      confirmText: '关闭共享',
+    );
+    if (!confirmed || !mounted) return;
+    try {
+      await _service.closeSystemShare(target);
+      if (!mounted) return;
+      setState(() => _shareCheck = Future.value(false));
+      await BtInfobar.success(context, '已关闭 SMB 共享「${target.shareName}」');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _shareCheck = null);
+      await BtInfobar.error(context, '未能关闭 SMB 共享：$error');
+    }
+  }
+
+  Future<void> _refreshConnections() async {
+    if (!mounted) return;
+    _afterOpen?.cancel();
+    var generation = ++_checkGeneration;
+    setState(() => _checkingConnections = true);
+    try {
+      var shares = await _service.savedShares();
+      if (!mounted || generation != _checkGeneration) return;
+      setState(() => _shares = shares);
+      var connected = await _service.connectedShares(shares);
+      if (!mounted || generation != _checkGeneration) return;
+      setState(() {
+        _connected = connected;
+        _connectionError = null;
+      });
+    } catch (error) {
+      if (!mounted || generation != _checkGeneration) return;
+      setState(() {
+        _connected = null;
+        _connectionError = error;
+      });
+    } finally {
+      if (mounted && generation == _checkGeneration) {
+        setState(() => _checkingConnections = false);
+      }
+    }
+  }
+
+  Future<void> _disconnect(LanShare peer) async {
+    if (_busy) return;
+    setState(() => _disconnecting = peer.key);
+    try {
+      await _service.disconnectSmb(peer);
+      if (mounted) {
+        unawaited(BtInfobar.success(context, '已断开本机与「${peer.shareName}」的连接'));
+      }
+    } catch (error) {
+      if (mounted) {
+        unawaited(BtInfobar.error(context, '断开 SMB 连接失败：$error'));
+      }
+    } finally {
+      if (mounted) await _refreshConnections();
+      if (mounted) setState(() => _disconnecting = null);
     }
   }
 
@@ -115,6 +223,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
     setState(() => _scanned = false);
     try {
       await _service.discover(host: _host.text);
+      await _refreshConnections();
       if (mounted) setState(() => _scanned = true);
     } catch (error) {
       if (mounted) await BtInfobar.error(context, '查找共享失败：$error');
@@ -122,14 +231,19 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
   }
 
   Future<void> _open(LanShare peer) async {
-    if (_opening != null) return;
+    if (_busy) return;
     setState(() => _opening = peer.key);
     try {
       await openSmbShare(context, peer);
-    } catch (error) {
-      if (mounted) await BtInfobar.error(context, '打开共享失败：$error');
     } finally {
-      if (mounted) setState(() => _opening = null);
+      if (mounted) await _refreshConnections();
+      if (mounted) {
+        setState(() => _opening = null);
+        // Explorer/Finder can finish mounting after the launch call returns.
+        if (_connected?.contains(peer.uncPath) == false) {
+          _afterOpen = Timer(const Duration(seconds: 2), _refreshConnections);
+        }
+      }
     }
   }
 
@@ -147,7 +261,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
   }
 
   Future<void> _redeem(LanShare peer) async {
-    if (_redeeming) return;
+    if (_busy) return;
     setState(() => _redeeming = true);
     var saved = false;
     try {
@@ -155,19 +269,24 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
       saved = true;
       if (!mounted) return;
       _authorizationCode.clear();
-      setState(() => _authorizingPeer = null);
       await _service.rootFor(peer);
       if (!mounted) return;
-      await BtInfobar.success(context, 'SMB 账号已连接并保存，可直接选择共享目录');
+      unawaited(BtInfobar.success(context, 'SMB 账号已连接并保存，可直接选择共享目录'));
     } catch (error) {
       if (!mounted) return;
       if (saved) {
-        await BtInfobar.warn(context, '授权已保存，连接共享失败，稍后可直接重试：$error');
+        unawaited(BtInfobar.warn(context, '授权已保存，连接共享失败，稍后可直接重试：$error'));
       } else {
-        await BtInfobar.error(context, 'SMB 授权失败：$error');
+        unawaited(BtInfobar.error(context, 'SMB 授权失败：$error'));
       }
     } finally {
-      if (mounted) setState(() => _redeeming = false);
+      if (mounted) await _refreshConnections();
+      if (mounted) {
+        setState(() {
+          if (saved) _authorizingPeer = null;
+          _redeeming = false;
+        });
+      }
     }
   }
 
@@ -208,6 +327,61 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
         child: TextBox(controller: controller, enabled: enabled),
       );
 
+  Widget _systemShareRow(LanExport target) => FutureBuilder<bool>(
+    future: _shareCheck ??= _service.systemShareEnabled(target),
+    builder: (context, snapshot) {
+      var checking = snapshot.connectionState != ConnectionState.done;
+      var enabled = snapshot.data;
+      var busy = _service.changingPublisher || checking || _choosing;
+      var status = _service.closingShare
+          ? '正在关闭'
+          : checking
+          ? '正在检查'
+          : switch (enabled) {
+              true => '已开启',
+              false => '已关闭',
+              null => '状态未知',
+            };
+      return Row(
+        children: [
+          Expanded(
+            child: Tooltip(
+              message: snapshot.error?.toString() ?? target.directory,
+              child: Text('SMB 共享$status · ${target.shareName}'),
+            ),
+          ),
+          _action(
+            label: checking ? '正在检查 SMB 共享' : '刷新 SMB 共享状态',
+            icon: FluentIcons.refresh,
+            loading: checking,
+            onPressed: busy ? null : () => setState(() => _shareCheck = null),
+          ),
+          _action(
+            label: _service.closingShare
+                ? '正在关闭 SMB 共享'
+                : enabled == false
+                ? 'SMB 共享已关闭'
+                : '关闭 SMB 共享并断开所有设备',
+            icon: FluentIcons.plug_disconnected,
+            loading: _service.closingShare,
+            onPressed: busy || enabled == false
+                ? null
+                : () => _closeShare(target),
+          ),
+        ],
+      );
+    },
+  );
+
+  String _connectionStatus(LanShare peer) {
+    if (_disconnecting == peer.key) return '正在断开';
+    if (_opening == peer.key) return '正在打开';
+    if (_redeeming && _authorizingPeer == peer.key) return '正在授权连接';
+    if (_connectionError != null) return '连接状态未知';
+    if (_connected == null) return '正在检查';
+    return _connected!.contains(peer.uncPath) ? '已连接' : '未连接';
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([_service, _service.authorization]),
@@ -220,18 +394,22 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
       var roleLocked =
           _service.publishing ||
           _service.changingPublisher ||
-          _service.scanning;
+          _service.scanning ||
+          _busy;
       var roleHint = _service.publishing || _service.changingPublisher
-          ? '请先停止发布再切换角色'
+          ? '请先停止广播再切换角色'
           : _service.scanning
           ? '查找完成后可切换角色'
+          : _busy
+          ? '操作完成后可切换角色'
           : null;
       String toggleLabel(String label, String? reason) =>
           reason == null ? label : '$label：$reason';
+      var discovered = {for (var peer in _service.peers) peer.key};
       return BTSettingSection(
         icon: FluentIcons.network_tower,
         title: '局域网共享',
-        subtitle: '在设备间共享目录',
+        subtitle: _role == 0 ? '发送端' : '接收端',
         initiallyExpanded: false,
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
@@ -253,7 +431,13 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
               ],
               onChanged: roleLocked
                   ? null
-                  : (value) => setState(() => _role = value),
+                  : (value) {
+                      setState(() {
+                        _role = value;
+                        _shareCheck = null;
+                      });
+                      if (value == 1) unawaited(_refreshConnections());
+                    },
             ),
           ],
         ),
@@ -273,7 +457,11 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                           runSpacing: 8,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            if (_service.publishing) ...[
+                            if (_service.closingShare)
+                              Text(_service.publishing ? '正在停止广播' : '未广播')
+                            else if (_service.changingPublisher)
+                              Text(_service.publisherStatus ?? '正在更新发布状态')
+                            else if (_service.publishing) ...[
                               const _PublishingStatus(),
                               const _PublisherAddresses(),
                               if (_service.authorization.status
@@ -309,7 +497,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                                   ],
                                 ),
                             ] else
-                              const Text('未发布'),
+                              const Text('未广播'),
                           ],
                         ),
                       ),
@@ -318,12 +506,14 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                         label: _service.changingPublisher
                             ? _service.publisherStatus ?? '正在更新发布状态'
                             : _service.publishing
-                            ? '停止发布'
-                            : '开始发布',
+                            ? '停止广播（保留 SMB 共享和现有连接）'
+                            : '开启 SMB 共享并广播',
                         icon: _service.publishing
                             ? FluentIcons.stop
                             : FluentIcons.play,
-                        loading: _service.changingPublisher,
+                        loading:
+                            _service.changingPublisher &&
+                            !_service.closingShare,
                         onPressed:
                             !_loaded || _choosing || _service.changingPublisher
                             ? null
@@ -331,13 +521,12 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                       ),
                     ],
                   ),
+                  if (_lastExport case var target?)
+                    Builder(builder: (_) => _systemShareRow(target)),
                   Text(
                     Platform.isWindows
-                        ? '发布时自动检查并配置 SMB 共享，缺失时请求管理员授权。'
-                              '接收端使用当前 Windows 账户及登录密码连接。'
-                              '停止发布不会关闭系统共享。'
-                        : '发布时检查并配置 SMB 共享，缺失时请求系统授权。'
-                              '账户启用与登录由系统完成。停止发布不会关闭系统共享。',
+                        ? '接收端可使用当前 Windows 账户及登录密码连接。停止广播后仍可通过共享地址访问。'
+                        : '账户启用与登录由系统完成。停止广播后仍可通过共享地址访问。',
                   ),
                   _field('设备名称', _name, editable),
                   InfoLabel(
@@ -383,8 +572,8 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                         Expanded(
                           child: TextBox(
                             controller: _host,
-                            enabled: !_service.scanning,
-                            onSubmitted: _service.scanning
+                            enabled: !_service.scanning && !_busy,
+                            onSubmitted: _service.scanning || _busy
                                 ? null
                                 : (_) => _discover(),
                           ),
@@ -394,17 +583,36 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                           label: _service.scanning ? '正在查找共享' : '查找共享',
                           icon: FluentIcons.search,
                           loading: _service.scanning,
-                          onPressed: _service.scanning ? null : _discover,
+                          onPressed: _service.scanning || _busy
+                              ? null
+                              : _discover,
+                        ),
+                        _action(
+                          label: _checkingConnections
+                              ? '正在检查 SMB 连接'
+                              : '刷新 SMB 连接状态',
+                          icon: FluentIcons.refresh,
+                          loading: _checkingConnections,
+                          onPressed:
+                              _service.scanning || _busy || _checkingConnections
+                              ? null
+                              : _refreshConnections,
                         ),
                       ],
                     ),
                   ),
-                  for (var peer in _service.peers) ...[
+                  if (_connectionError case var error?)
+                    InfoBar(
+                      title: Text('读取 SMB 连接状态失败：$error'),
+                      severity: InfoBarSeverity.warning,
+                    ),
+                  for (var peer in _shares) ...[
                     ListTile(
                       title: Text('${peer.deviceName} · ${peer.shareName}'),
                       subtitle: Text(
                         '${peer.address} · '
-                        'SMB · '
+                        'SMB ${_connectionStatus(peer)} · '
+                        '${discovered.contains(peer.key) ? '已发现' : '已保存'} · '
                         '${peer.writable ? '可写' : '只读'}',
                       ),
                       trailing: Row(
@@ -416,9 +624,24 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                                 : '打开 SMB 共享（由系统验证访问权限）',
                             icon: FluentIcons.open_folder_horizontal,
                             loading: _opening == peer.key,
-                            onPressed: _opening == null
+                            onPressed: !_busy && !_service.scanning
                                 ? () => _open(peer)
                                 : null,
+                          ),
+                          _action(
+                            label: _disconnecting == peer.key
+                                ? '正在断开 SMB 连接'
+                                : _connected?.contains(peer.uncPath) == false
+                                ? '本机未连接此共享'
+                                : '断开本机 SMB 连接（保留授权）',
+                            icon: FluentIcons.plug_disconnected,
+                            loading: _disconnecting == peer.key,
+                            onPressed:
+                                _busy ||
+                                    _service.scanning ||
+                                    _connected?.contains(peer.uncPath) == false
+                                ? null
+                                : () => _disconnect(peer),
                           ),
                           _action(
                             label: '复制共享地址',
@@ -430,7 +653,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                             _action(
                               label: '使用发送端的 SMB 授权码',
                               icon: FluentIcons.link,
-                              onPressed: _redeeming
+                              onPressed: _busy || _service.scanning
                                   ? null
                                   : () => setState(() {
                                       _authorizationCode.clear();
@@ -452,7 +675,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                               controller: _authorizationCode,
                               placeholder: '粘贴一次性 SMB 授权码',
                               obscureText: true,
-                              enabled: !_redeeming,
+                              enabled: !_busy && !_service.scanning,
                               onSubmitted: (_) => _redeem(peer),
                             ),
                           ),
@@ -460,7 +683,9 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                             label: '确认 SMB 授权',
                             icon: FluentIcons.accept,
                             loading: _redeeming,
-                            onPressed: _redeeming ? null : () => _redeem(peer),
+                            onPressed: _busy || _service.scanning
+                                ? null
+                                : () => _redeem(peer),
                           ),
                         ],
                       ),
@@ -513,7 +738,7 @@ class _PublishingStatus extends StatelessWidget {
             child: BTPulseAnimation(minScale: 0.8, maxScale: 1.2, child: dot),
           ),
         Text(
-          '正在发布',
+          '正在广播',
           style: TextStyle(color: color, fontWeight: FontWeight.w600),
         ),
       ],

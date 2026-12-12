@@ -1,3 +1,6 @@
+// Dart imports:
+import 'dart:io';
+
 // Package imports:
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,9 +9,39 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:bangumi_today/core/services/bt_lan/lan_authorization.dart';
 import 'package:bangumi_today/core/services/bt_lan/lan_service.dart';
 import 'package:bangumi_today/core/services/bt_lan/lan_share.dart';
+import 'package:bangumi_today/core/services/bt_lan/windows_smb_connection.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'SMB status reads the local redirector without opening a share',
+    () async {
+      var connections = await windowsSmbConnections();
+      for (var path in connections) {
+        expect(path, startsWith(r'\\'));
+        expect(path, path.toLowerCase());
+      }
+    },
+    skip: !Platform.isWindows,
+  );
+
+  test('failed share close releases the publisher lock for retry', () async {
+    var service = BTLanService(executable: 'missing-bt-lan-service');
+    addTearDown(service.dispose);
+    var target = (directory: Directory.current.path, shareName: 'Anime');
+    for (var attempt = 0; attempt < 2; attempt++) {
+      var closing = service.closeSystemShare(target);
+      expect(service.changingPublisher, isTrue);
+      expect(service.closingShare, isTrue);
+      await expectLater(closing, throwsA(isA<FileSystemException>()));
+      expect(service.changingPublisher, isFalse);
+      expect(service.closingShare, isFalse);
+      expect(service.publisherStatus, isNull);
+    }
+    // Stopping discovery must never require the share-management helper.
+    await service.stopPublishing();
+  });
 
   test(
     'concurrent reconnects with no credential settle and allow retry',

@@ -11,6 +11,9 @@ import 'package:flutter/foundation.dart';
 import '../../../database/app/app_config.dart';
 import 'lan_authorization.dart';
 import 'lan_share.dart';
+import 'windows_smb_connection.dart';
+
+typedef LanExport = ({String directory, String shareName});
 
 /// 应用托管的 bt_lan 子进程；离开设置页后继续发布，应用退出时停止。
 class BTLanService extends ChangeNotifier {
@@ -26,6 +29,7 @@ class BTLanService extends ChangeNotifier {
   bool _closing = false;
   bool publishing = false;
   bool changingPublisher = false;
+  bool closingShare = false;
   bool scanning = false;
   String? publisherError;
   String? publisherStatus;
@@ -206,9 +210,43 @@ class BTLanService extends ChangeNotifier {
     }
   }
 
-  Future<void> stopPublishing() async {
-    if (changingPublisher) return;
+  Future<bool> systemShareEnabled(LanExport target) =>
+      _systemShare(target, close: false);
+
+  Future<bool> _systemShare(LanExport target, {required bool close}) async {
+    var process = await _start([
+      close ? 'close-share' : 'share-status',
+      '--directory',
+      target.directory,
+      '--share',
+      target.shareName,
+    ]);
+    try {
+      var output = process.stdout.transform(utf8.decoder).join();
+      var diagnostics = process.stderr.transform(utf8.decoder).join();
+      var code = await process.exitCode.timeout(
+        close ? const Duration(minutes: 3) : const Duration(seconds: 15),
+      );
+      var result = await output;
+      var detail = (await diagnostics).trim();
+      if (code != 0) {
+        throw StateError(detail.isEmpty ? 'SMB 操作失败 ($code)' : detail);
+      }
+      return (jsonDecode(result) as Map<String, dynamic>)['shared'] as bool;
+    } finally {
+      process.kill();
+    }
+  }
+
+  Future<void> stopPublishing() => _stopPublishing(null);
+
+  Future<void> closeSystemShare(LanExport target) => _stopPublishing(target);
+
+  Future<void> _stopPublishing(LanExport? target) async {
+    if (changingPublisher) throw StateError('正在更新发布状态');
     changingPublisher = true;
+    closingShare = target != null;
+    publisherStatus = closingShare ? '正在关闭 SMB 共享' : '正在停止广播';
     _publisherSettled = Completer<void>();
     notifyListeners();
     try {
@@ -218,9 +256,16 @@ class BTLanService extends ChangeNotifier {
       if (process != null) await _terminate(process);
       publishing = false;
       publisherError = null;
-
       publisherAccount = null;
+      if (target != null) {
+        notifyListeners();
+        if (await _systemShare(target, close: true)) {
+          throw StateError('系统仍在共享此目录');
+        }
+      }
     } finally {
+      closingShare = false;
+      publisherStatus = null;
       changingPublisher = false;
       _publisherSettled!.complete();
       _publisherSettled = null;
@@ -325,21 +370,18 @@ class BTLanService extends ChangeNotifier {
       }
     }
     if (Platform.isWindows) {
-      result.addAll([
-        for (var peer in peers)
-          if (!writing || peer.writable) peer.uncPath,
-      ]);
+      // A periodic progress write must not reconnect a disconnected share.
+      if (writing) {
+        result.addAll(await connectedShares(peers.where((p) => p.writable)));
+      } else {
+        result.addAll(peers.map((peer) => peer.uncPath));
+      }
     } else if (Platform.isMacOS && peers.isNotEmpty) {
-      var mounts = await Process.run(
-        '/sbin/mount',
-        const <String>[],
-      ).timeout(const Duration(seconds: 4));
-      if (mounts.exitCode == 0) {
-        for (var peer in peers) {
-          if (writing && !peer.writable) continue;
-          var mounted = macLanMountPoint(mounts.stdout as String, peer);
-          if (mounted != null) result.add(mounted);
-        }
+      var mounts = await _macMounts();
+      for (var peer in peers) {
+        if (writing && !peer.writable) continue;
+        var mounted = macLanMountPoint(mounts, peer);
+        if (mounted != null) result.add(mounted);
       }
     }
     return result;
@@ -378,13 +420,51 @@ class BTLanService extends ChangeNotifier {
     return directory;
   }
 
-  Future<String?> _macMountFor(LanShare share) async {
+  Future<String> _macMounts() async {
     var result = await Process.run(
       '/sbin/mount',
       const <String>[],
     ).timeout(const Duration(seconds: 4));
-    if (result.exitCode != 0) return null;
-    return macLanMountPoint(result.stdout as String, share);
+    if (result.exitCode != 0) {
+      throw const FileSystemException('无法读取 SMB 挂载状态');
+    }
+    return result.stdout as String;
+  }
+
+  Future<String?> _macMountFor(LanShare share) async =>
+      macLanMountPoint(await _macMounts(), share);
+
+  /// Only inspect OS connection tables. Probing a UNC directory may reconnect.
+  Future<Set<String>> connectedShares(Iterable<LanShare> shares) async {
+    if (shares.isEmpty) return {};
+    if (Platform.isWindows) {
+      var connected = await windowsSmbConnections();
+      return {
+        for (var share in shares)
+          if (connected.contains(share.uncPath.toLowerCase())) share.uncPath,
+      };
+    }
+    var mounts = await _macMounts();
+    return {
+      for (var share in shares)
+        if (macLanMountPoint(mounts, share) != null) share.uncPath,
+    };
+  }
+
+  Future<void> disconnectSmb(LanShare share) async {
+    if (Platform.isWindows) {
+      await disconnectWindowsSmb(share.uncPath);
+    } else if (Platform.isMacOS) {
+      var mount = await _macMountFor(share);
+      if (mount == null) return;
+      var result = await Process.run('/usr/sbin/diskutil', ['unmount', mount]);
+      if (result.exitCode != 0) {
+        throw StateError('无法卸载共享，请先停止播放、下载并关闭相关文件');
+      }
+    }
+    if ((await connectedShares([share])).isNotEmpty) {
+      throw StateError('共享仍在连接，请检查占用文件或系统映射的网络驱动器');
+    }
   }
 
   Future<void> checkSmbConnection(LanShare share) async {
