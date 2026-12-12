@@ -30,10 +30,9 @@ This version is pinned to avoid the Windows ANGLE multi-engine crash in newer SD
 ([flutter/flutter#197347](https://github.com/flutter/flutter/issues/197347)).
 Older Flutter versions below the declared minimum are unsupported.
 
-Windows x64 is the current packaged release target. macOS arm64 has local build
-and bundle verification scripts, with macOS 13.0 as the deployment target;
-older-system and independent-machine validation remain pending. There is no
-macOS release workflow yet. Linux, mobile and web are not
+Packaging targets Windows x64 and macOS arm64. The macOS deployment target is
+15.0. Minimum-version and independent-machine validation remain pending.
+Linux, mobile and web are not
 current project targets. Windows builds require Visual Studio's **Desktop
 development with C++** workload, Windows SDK, CMake and vcpkg. The native build
 uses `VCPKG_ROOT`, `VCPKG_INSTALLATION_ROOT` or Visual Studio's bundled vcpkg.
@@ -148,7 +147,11 @@ dependencies, builds or validates the engine, then builds and verifies the app.
 `--skip-engine` reuses that environment variable or the default install path.
 Debug apps also use the Release engine. See `--help` for all options.
 Outputs are under `build/macos/Build/Products/{Release,Debug}/bangumi_today.app`.
-Release optimization alone does not make the app a verified distribution build.
+After bundle verification, Release builds create and verify
+`build/macos/BangumiToday_macos_arm64.dmg`. Open the image and drag
+`bangumi_today.app` to `Applications` to install. Use `--no-dmg` to skip packaging.
+Debug builds always skip it. The app retains its local signature. Developer ID
+signing and Apple notarization remain pending.
 
 The build script writes a full bundle manifest outside the app. To verify
 an existing bundle and record or compare its final signed contents:
@@ -167,8 +170,7 @@ dependencies/rpaths, executable permissions, engine hashes, licenses, SPDX
 metadata and valid local signatures. The full manifest records hashes, modes
 and symlinks; generate it after final signing to detect later changes.
 `--distribution` additionally requires Developer ID, Hardened Runtime and secure
-timestamps. It does not sign, notarize or package a DMG. Formal signing,
-notarization and macOS release CI remain pending.
+timestamps. The verifier itself does not sign, notarize or package a DMG.
 
 The build script forwards a fixed runpath setting through Flutter to Xcode,
 avoiding inherited CocoaPods paths to the local Swift toolchain. Existing Debug
@@ -286,8 +288,10 @@ and creates `BangumiToday_dev_<MSIX_VERSION>.msix` in the project root.
 prompt and firewall registration. Temporary `build_config.json` is removed in
 `finally`.
 
-The [`v*.*.*` tag workflow](./.github/workflows/release.yml) builds Windows ZIP,
-MSIX and Store-MSIX artifacts and creates a **draft** GitHub release. CI uses
+The [`v*.*.*` tag workflow](./.github/workflows/release.yml) builds the Windows
+ZIP, MSIX and Store-MSIX packages and `BangumiToday_<tag>_macos_arm64.dmg` in
+parallel. Once both builds succeed, CI creates a single **draft** GitHub release.
+CI uses
 `BANGUMI_APP_ID`, `BANGUMI_APP_SECRET`, `MSIX_CERTIFICATE_BASE64` and `SIGN_SECRET`
 secrets; the exported `BTMuli.cer` is a public certificate without a private key.
 Creating the Store artifact does not itself publish it to Microsoft Store.

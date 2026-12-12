@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a local arm64 app. Developer ID signing and notarization are separate.
+# Build an arm64 app and Release DMG. Developer ID signing and notarization are separate.
 set -euo pipefail
 
 usage() {
@@ -7,7 +7,8 @@ usage() {
 Usage: VCPKG_ROOT=/path/to/vcpkg ./scripts/build_macos.sh [options]
 
   --debug                       Build Debug instead of Release
-  --release                     Build Release (default)
+  --release                     Build Release and package a DMG (default)
+  --no-dmg                      Skip DMG packaging (Debug always skips it)
   --runtime-dir DIR             Reuse a complete engine runtime; do not build it
   --skip-engine                 Reuse BT_DOWNLOAD_RUNTIME_DIR or the default runtime
   --dart-define-from-file FILE  Use this JSON config (default: .dart-define.json)
@@ -42,6 +43,7 @@ need_value() {
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_dir="$(cd "$script_dir/.." && pwd)"
 mode=release
+package_dmg=true
 skip_engine=false
 runtime_dir="${BT_DOWNLOAD_RUNTIME_DIR:-}"
 [[ -z "$runtime_dir" ]] || skip_engine=true
@@ -55,6 +57,7 @@ while [[ "$#" -gt 0 ]]; do
     --help|-h) usage; exit 0 ;;
     --debug) mode=debug; shift ;;
     --release) mode=release; shift ;;
+    --no-dmg) package_dmg=false; shift ;;
     --runtime-dir)
       need_value "$@"
       runtime_dir="$2"
@@ -207,4 +210,21 @@ fi
 "$script_dir/verify_macos_bundle.sh" "$app_path" --write-manifest "$manifest_file"
 echo "Verified local app: $app_path"
 echo "Bundle inventory: $manifest_file"
-echo 'Developer ID signing, notarization and DMG packaging are still required for distribution.'
+
+if [[ "$mode" == release && "$package_dmg" == true ]]; then
+  dmg_dir="$repo_dir/build/macos"
+  dmg_path="$dmg_dir/BangumiToday_macos_arm64.dmg"
+  # Stage only the app and the install shortcut, never the entire Products directory.
+  staging="$(mktemp -d "$dmg_dir/.dmg.XXXXXX")"
+  trap 'rm -rf "$staging"' EXIT
+  mkdir "$staging/volume"
+  ditto "$app_path" "$staging/volume/$app_filename"
+  ln -s /Applications "$staging/volume/Applications"
+  hdiutil create -volname BangumiToday -srcfolder "$staging/volume" \
+    -fs HFS+ -format UDZO "$staging/package.dmg"
+  hdiutil verify "$staging/package.dmg"
+  # Keep the previous image intact if creation or verification fails.
+  mv -f "$staging/package.dmg" "$dmg_path"
+  echo "Verified DMG: $dmg_path"
+fi
+echo 'Developer ID signing and notarization are still required for distribution.'

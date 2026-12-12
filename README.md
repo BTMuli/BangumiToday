@@ -42,7 +42,7 @@ Update: 2026-11-01
 	<img src="https://get.microsoft.com/images/zh-cn%20dark.svg" width="200" alt="icon"/>
 </a>
 
-Windows x64 安装包与免安装 ZIP 也可从 [GitHub Releases](https://github.com/BTMuli/BangumiToday/releases/latest) 获取。macOS arm64 提供本地构建与 bundle 校验脚本，最低系统目标为 macOS 15.0；正式签名、公证、DMG 与发布工作流仍待完成，功能及验收范围见[贡献指南](./docs/贡献指南.md#macos-本地构建与校验)。
+Windows x64 安装包与免安装 ZIP 也可从 [GitHub Releases](https://github.com/BTMuli/BangumiToday/releases/latest) 获取。macOS arm64（macOS 15.0 及以上）支持本地和标签构建生成 DMG。当前构建尚未接入 Developer ID 签名和 Apple 公证，详见[贡献指南](./docs/贡献指南.md#macos-本地构建与校验)。
 
 ## 开始使用
 

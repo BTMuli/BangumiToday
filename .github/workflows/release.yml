@@ -5,18 +5,21 @@ on:
     tags:
       - "v*.*.*"
 
+permissions:
+  contents: read
+
+env:
+  PUB_HOSTED_URL: https://pub.dev
+  RELEASE_VERSION: ${{ github.ref_name }}
+
 jobs:
   build:
     name: Build Windows
     runs-on: windows-latest
-    permissions:
-      contents: write
     env:
       BANGUMI_APP_ID: ${{ secrets.BANGUMI_APP_ID }}
       BANGUMI_APP_SECRET: ${{ secrets.BANGUMI_APP_SECRET }}
       MSIX_CERTIFICATE_BASE64: ${{ secrets.MSIX_CERTIFICATE_BASE64 }}
-      PUB_HOSTED_URL: https://pub.dev
-      RELEASE_VERSION: ${{ github.ref_name }}
     steps:
       - name: 签出仓库
         uses: actions/checkout@v4
@@ -189,6 +192,71 @@ jobs:
             BangumiToday_${{ env.RELEASE_VERSION }}_Store.msix
             BTMuli.cer
 
+  macos:
+    name: Build macOS arm64
+    runs-on: macos-26
+    steps:
+      - name: 签出仓库
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: 初始化 Go 环境
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: repos/bt_lan/go.mod
+          cache: false
+
+      - name: 初始化 Flutter 环境
+        uses: subosito/flutter-action@v2
+        with:
+          channel: beta
+          flutter-version: '3.49.0-0.2.pre'
+          architecture: arm64
+
+      - name: 按下载引擎的基线准备 vcpkg
+        run: |
+          baseline="$(jq -er '."builtin-baseline"' repos/bt_download/vcpkg.json)"
+          export VCPKG_ROOT="$RUNNER_TEMP/vcpkg"
+          git init "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" fetch --depth=1 https://github.com/microsoft/vcpkg.git "$baseline"
+          git -C "$VCPKG_ROOT" checkout --detach FETCH_HEAD
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+          echo "VCPKG_ROOT=$VCPKG_ROOT" >> "$GITHUB_ENV"
+
+      - name: 构建并校验 macOS 应用与 DMG
+        env:
+          BANGUMI_APP_ID: ${{ secrets.BANGUMI_APP_ID }}
+          BANGUMI_APP_SECRET: ${{ secrets.BANGUMI_APP_SECRET }}
+        run: |
+          sed -i '' "s|https://pub.flutter-io.cn|$PUB_HOSTED_URL|g" pubspec.lock
+          config="$RUNNER_TEMP/build_config.json"
+          trap 'rm -f "$config"' EXIT
+          jq -n '{BANGUMI_APP_ID: env.BANGUMI_APP_ID, BANGUMI_APP_SECRET: env.BANGUMI_APP_SECRET}' > "$config"
+          unset BANGUMI_APP_ID BANGUMI_APP_SECRET
+          ./scripts/build_macos.sh --release --dart-define-from-file "$config"
+          mv build/macos/BangumiToday_macos_arm64.dmg "BangumiToday_${RELEASE_VERSION}_macos_arm64.dmg"
+
+      - name: 上传 DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: BangumiToday_${{ env.RELEASE_VERSION }}_macos_arm64
+          path: BangumiToday_${{ env.RELEASE_VERSION }}_macos_arm64.dmg
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Draft GitHub Release
+    needs: [build, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 下载两个平台的构建产物
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
       - name: 发行Release
         uses: softprops/action-gh-release@v2
         with:
@@ -196,8 +264,10 @@ jobs:
           draft: true
           prerelease: true
           generate_release_notes: false
+          fail_on_unmatched_files: true
           files: |
             BangumiToday_${{ env.RELEASE_VERSION }}.zip
             BangumiToday_${{ env.RELEASE_VERSION }}.msix
             BangumiToday_${{ env.RELEASE_VERSION }}_Store.msix
             BTMuli.cer
+            BangumiToday_${{ env.RELEASE_VERSION }}_macos_arm64.dmg
