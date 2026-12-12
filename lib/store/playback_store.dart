@@ -48,6 +48,7 @@ import '../models/playback/playback_janai_benchmark.dart';
 import '../models/playback/playback_rate.dart';
 import '../models/playback/playback_subtitle.dart';
 import '../models/playback/playback_upscale.dart';
+import '../models/playback/playback_watched_ranges.dart';
 import '../providers/bangumi_providers.dart';
 import '../providers/bmf_providers.dart';
 import '../providers/episode_mark_providers.dart';
@@ -240,6 +241,7 @@ class PlaybackStore extends ChangeNotifier {
   String? get openingFile => isOpening ? _operationFile : null;
 
   Player? get player => _mpv.player;
+  PlaybackWatchedRanges get watched => _mpv.watched;
 
   Future<String> readVideoProperty(String name) =>
       _mpv.diagnostics?.readProperty(name) ?? Future.value('');
@@ -594,6 +596,11 @@ class PlaybackStore extends ChangeNotifier {
         () => _mpv.player!.setSubtitleTrack(SubtitleTrack.no()),
       );
       _mpv.chapters?.reset(active: true);
+      watched.reset(
+        historyEndMs: previous != null && previous.completed
+            ? previous.durationMs
+            : position.inMilliseconds,
+      );
       await timing.measure(
         '打开媒体',
         () => _mpv.player!.open(Media(item.filePath, start: position)),
@@ -629,6 +636,8 @@ class PlaybackStore extends ChangeNotifier {
     }
     await _save();
   }
+
+  Future<void> seek(Duration target) => _mpv.seek(target);
 
   Future<void> jump(int nextIndex) => _serial(() async {
     if (nextIndex == index) return;

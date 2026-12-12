@@ -14,6 +14,7 @@ import '../../models/playback/playback_hires.dart';
 import '../../models/playback/playback_item.dart';
 import '../../models/playback/playback_subtitle.dart';
 import '../../models/playback/playback_upscale.dart';
+import '../../models/playback/playback_watched_ranges.dart';
 import '../logging/log_tool.dart';
 import '../platform_capabilities.dart';
 import 'native_playback_upscale_backend.dart';
@@ -120,11 +121,23 @@ class PlaybackMpvCoordinator {
   PlaybackDiagnostics? diagnostics;
   PlaybackJanaiVideoSource? janaiVideoSource;
   PlaybackChapters? chapters;
+  final watched = PlaybackWatchedRanges();
+  int _pendingSeeks = 0;
   NativeUpscaleAdapter? _trackReader;
   void Function()? _textureListener;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   Timer? _saveTimer;
   Timer? _idlePlayerTimer;
+
+  Future<void> seek(Duration target) async {
+    watched.interrupt();
+    _pendingSeeks++;
+    try {
+      await player?.seek(target);
+    } finally {
+      _pendingSeeks--;
+    }
+  }
 
   // media_kit exposes the shortened title but omits external-filename.
   Future<Map<String, String>> readSubtitlePaths() async =>
@@ -343,6 +356,7 @@ class PlaybackMpvCoordinator {
     _subscriptions.addAll([
       logs,
       created.stream.playing.listen((value) {
+        if (!value) watched.interrupt();
         createdDiagnostics.event('播放状态改变：playing=$value');
         upscaler?.playbackState(
           playing: value,
@@ -350,6 +364,7 @@ class PlaybackMpvCoordinator {
         );
       }),
       created.stream.buffering.listen((value) {
+        if (value) watched.interrupt();
         createdDiagnostics.event('缓冲状态改变：buffering=$value');
         upscaler?.playbackState(
           playing: created.state.playing,
@@ -384,9 +399,17 @@ class PlaybackMpvCoordinator {
       }),
       created.stream.position.listen((value) {
         var session = readSession();
-        if (!isClosed() && !session.loading && session.current != null) {
-          writePosition(value);
+        if (isClosed() || session.current == null) return;
+        // Frames can already play while audio and subtitles are being set up.
+        // Keep the persisted resume point protected until loading completes.
+        if (_pendingSeeks == 0 &&
+            created.state.playing &&
+            !created.state.buffering) {
+          watched.sample(value.inMilliseconds, rate: created.state.rate);
+        } else {
+          watched.interrupt();
         }
+        if (!session.loading) writePosition(value);
       }),
       created.stream.duration.listen((value) {
         // Duration may arrive only once, while open or subtitle loading is

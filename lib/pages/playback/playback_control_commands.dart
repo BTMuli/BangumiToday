@@ -152,7 +152,7 @@ extension _PlaybackControlCommands on _PlaybackVideoControlsState {
         var target = player.state.position + Duration(seconds: seconds);
         if (target < Duration.zero) target = Duration.zero;
         if (duration > Duration.zero && target > duration) target = duration;
-        await player.seek(target);
+        await store.seek(target);
         overlay.show(
           '${seconds < 0 ? '后退' : '前进'} ${seconds.abs()} 秒',
           seconds < 0
@@ -273,7 +273,7 @@ extension _PlaybackControlCommands on _PlaybackVideoControlsState {
   Future<void> _seekChapter(PlaybackChapter chapter) async {
     if (widget.store.loading || !mounted) return;
     widget.overlay.cancelUpscaleTransition(resume: true);
-    await widget.player.seek(chapter.start);
+    await widget.store.seek(chapter.start);
     widget.overlay.show(
       chapter.title,
       material.Icons.bookmark_outline_rounded,

@@ -348,6 +348,7 @@ extension _PlaybackControlBar on _PlaybackVideoControlsState {
                                     child: _PlaybackSeekBar(
                                       key: ValueKey(widget.store.current!.key),
                                       player: widget.player,
+                                      store: widget.store,
                                       visible: _chromeVisible,
                                       chapters: _availableChapters,
                                       onChapter: (chapter) => unawaited(

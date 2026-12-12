@@ -9,6 +9,7 @@ class _PlaybackSeekBar extends StatefulWidget {
   const _PlaybackSeekBar({
     super.key,
     required this.player,
+    required this.store,
     required this.visible,
     required this.chapters,
     required this.onChapter,
@@ -17,6 +18,7 @@ class _PlaybackSeekBar extends StatefulWidget {
   });
 
   final Player player;
+  final PlaybackStore store;
   final bool visible;
   final List<PlaybackChapter> chapters;
   final ValueChanged<PlaybackChapter> onChapter;
@@ -31,7 +33,9 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
   static const _trackHeight = 4.0;
   static const _thumbRadius = 6.0;
   static const _hitHeight = 24.0;
+  static const _historyOpacity = 0.38;
 
+  final _preview = OverlayPortalController();
   StreamSubscription<Duration>? _positionSub;
   StreamSubscription<Duration>? _durationSub;
   StreamSubscription<Duration>? _bufferSub;
@@ -42,7 +46,6 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
   double _positionMs = 0;
   double _durationMs = 0;
   double _bufferMs = 0;
-  double _dragMs = 0;
   double _trackWidth = 0;
 
   @override
@@ -52,7 +55,7 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
     _durationMs = widget.player.state.duration.inMilliseconds.toDouble();
     _bufferMs = widget.player.state.buffer.inMilliseconds.toDouble();
     _positionSub = widget.player.stream.position.listen((value) {
-      if (_dragging || !mounted) return;
+      if (!mounted) return;
       _updatePlayback(position: value.inMilliseconds.toDouble());
     });
     _durationSub = widget.player.stream.duration.listen((value) {
@@ -102,38 +105,50 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
 
   double get _fraction {
     if (_durationMs <= 0) return 0;
-    var value = _dragging ? _dragMs : _positionMs;
-    return (value / _durationMs).clamp(0.0, 1.0);
+    if (_dragging) return _hoverFraction;
+    return (_positionMs / _durationMs).clamp(0.0, 1.0);
   }
 
-  void _updateFromX(double dx) {
+  Duration _timeAt(double dx) => Duration(
+    milliseconds: ((dx / _trackWidth).clamp(0.0, 1.0) * _durationMs).round(),
+  );
+
+  void _updateFromX(double dx, {bool? hovering}) {
     if (_trackWidth <= 0) return;
     var fraction = (dx / _trackWidth).clamp(0.0, 1.0);
-    setState(() => _dragMs = fraction * _durationMs);
+    setState(() {
+      _hoverFraction = fraction;
+      if (hovering != null) _hovering = hovering;
+    });
+    if (!_preview.isShowing) _preview.show();
+  }
+
+  void _exit() {
+    setState(() => _hovering = false);
+    if (!_dragging) _preview.hide();
   }
 
   void _startDrag(DragStartDetails details) {
     if (_durationMs <= 0 || _trackWidth <= 0) return;
     _dragging = true;
     widget.onInteraction(true);
-    setState(() => _dragMs = _positionMs);
     _updateFromX(details.localPosition.dx);
   }
 
-  void _drag(DragUpdateDetails details) =>
-      _updateFromX(details.localPosition.dx);
+  void _drag(DragUpdateDetails details) {
+    if (_dragging) _updateFromX(details.localPosition.dx);
+  }
 
   Future<void> _endDrag() async {
     if (!_dragging) return;
-    var target = Duration(
-      milliseconds: _dragMs.clamp(0.0, _durationMs).round(),
-    );
+    var target = Duration(milliseconds: (_hoverFraction * _durationMs).round());
+    if (!_hovering) _preview.hide();
     setState(() {
       _dragging = false;
       _positionMs = target.inMilliseconds.toDouble();
     });
     try {
-      await widget.run(() => widget.player.seek(target));
+      await widget.run(() => widget.store.seek(target));
     } finally {
       if (mounted) widget.onInteraction(false);
     }
@@ -142,6 +157,7 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
   void _cancelDrag() {
     if (!_dragging) return;
     _dragging = false;
+    if (!_hovering) _preview.hide();
     if (mounted) setState(() {});
     widget.onInteraction(false);
   }
@@ -163,18 +179,6 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
     return nearest;
   }
 
-  String get _tooltip {
-    var milliseconds = _dragging ? _dragMs : _hoverFraction * _durationMs;
-    var time = Duration(milliseconds: milliseconds.round());
-    var chapter = _dragging
-        ? playbackChapterAt(widget.chapters, time)
-        : _nearChapter(_hoverFraction * _trackWidth) ??
-              playbackChapterAt(widget.chapters, time);
-    if (chapter == null) return _playbackTime(time);
-    return '${_playbackTime(time)} · ${chapter.title}'
-        '\n章节起点 ${_playbackTime(chapter.start)}（点击刻度跳转）';
-  }
-
   void _tap(TapUpDetails details) {
     if (_trackWidth <= 0 || _durationMs <= 0) return;
     var chapter = _nearChapter(details.localPosition.dx);
@@ -182,28 +186,95 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
       widget.onChapter(chapter);
       return;
     }
-    var fraction = (details.localPosition.dx / _trackWidth).clamp(0.0, 1.0);
-    var target = Duration(milliseconds: (fraction * _durationMs).round());
+    var target = _timeAt(details.localPosition.dx);
     setState(() => _positionMs = target.inMilliseconds.toDouble());
     widget.onInteraction(true);
     unawaited(
-      widget
-          .run(() async {
-            await widget.player.seek(target);
-          })
-          .whenComplete(() {
-            if (mounted) widget.onInteraction(false);
-          }),
+      widget.run(() => widget.store.seek(target)).whenComplete(() {
+        if (mounted) widget.onInteraction(false);
+      }),
+    );
+  }
+
+  Widget _buildPreview(BuildContext context, OverlayChildLayoutInfo info) {
+    var item = widget.store.current;
+    if (!widget.visible ||
+        !_tickersEnabled ||
+        _durationMs <= 0 ||
+        _trackWidth <= 0 ||
+        item == null ||
+        widget.store.loading) {
+      return const SizedBox.shrink();
+    }
+    var dx = _hoverFraction * _trackWidth;
+    var marker = _dragging ? null : _nearChapter(dx);
+    var time = _timeAt(dx);
+    var ms = time.inMilliseconds;
+    var watched = widget.store.watched;
+    var segment = watched.segmentAt(
+      ms,
+      buffered: _bufferMs > _positionMs && ms >= _positionMs && ms <= _bufferMs,
+    );
+    var historyEnd = Duration(milliseconds: watched.historyEndMs);
+    var accent = FluentTheme.of(context).accentColor;
+    var (status, color) = switch (segment) {
+      PlaybackSegment.watched => ('本次已播放', accent),
+      PlaybackSegment.history => (
+        '上次播到 ${_playbackTime(historyEnd)}',
+        accent.withValues(alpha: _historyOpacity),
+      ),
+      PlaybackSegment.buffered => ('未播放 · 已缓冲', material.Colors.white70),
+      PlaybackSegment.unplayed => ('本次未播放', material.Colors.white38),
+    };
+    var origin = info.childPaintTransform.getTranslation();
+    var width = _trackWidth.clamp(0.0, 208.0);
+    var left = (dx - width / 2).clamp(0.0, _trackWidth - width);
+    return IgnorePointer(
+      child: Stack(
+        children: [
+          Positioned(
+            left: origin.x + left,
+            bottom: info.overlaySize.height - origin.y + 4,
+            width: width,
+            child: _PlaybackSeekPreview(
+              filePath: item.filePath,
+              time: time,
+              frameTime: origin.y >= 204
+                  ? Duration(milliseconds: ms.clamp(0, _durationMs.toInt() - 1))
+                  : null,
+              chapter: marker ?? playbackChapterAt(widget.chapters, time),
+              onMarker: marker != null,
+              status: status,
+              statusColor: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _segment(num start, num end, Color color) {
+    double x(num ms) => (ms / _durationMs).clamp(0.0, 1.0) * _trackWidth;
+    return Positioned(
+      left: x(start),
+      width: x(end) - x(start),
+      top: 0,
+      bottom: 0,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: BorderRadius.circular(99),
+        ),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     var accent = FluentTheme.of(context).accentColor;
+    var watched = widget.store.watched;
     var fraction = _fraction;
-    var buffered = _durationMs > 0
-        ? (_bufferMs / _durationMs).clamp(0.0, 1.0)
-        : 0.0;
+    var thumbRadius = _hovering || _dragging ? _thumbRadius : 4.0;
     var trackHeight = _hovering || _dragging ? 6.0 : _trackHeight;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -211,18 +282,13 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
         cursor: _durationMs > 0
             ? SystemMouseCursors.click
             : SystemMouseCursors.basic,
-        onEnter: (_) => setState(() => _hovering = true),
-        onExit: (_) => setState(() => _hovering = false),
-        onHover: (event) {
-          if (_trackWidth > 0) {
-            setState(
-              () => _hoverFraction = (event.localPosition.dx / _trackWidth)
-                  .clamp(0.0, 1.0),
-            );
-          }
-        },
-        child: Tooltip(
-          message: _tooltip,
+        onEnter: (event) =>
+            _updateFromX(event.localPosition.dx, hovering: true),
+        onExit: (_) => _exit(),
+        onHover: (event) => _updateFromX(event.localPosition.dx),
+        child: OverlayPortal.overlayChildLayoutBuilder(
+          controller: _preview,
+          overlayChildBuilder: _buildPreview,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTapUp: _tap,
@@ -235,7 +301,6 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   _trackWidth = constraints.maxWidth;
-                  var playedWidth = constraints.maxWidth * fraction;
                   return Stack(
                     alignment: Alignment.centerLeft,
                     clipBehavior: Clip.none,
@@ -252,20 +317,21 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
                         child: Stack(
                           alignment: Alignment.centerLeft,
                           children: [
-                            Container(
-                              width: constraints.maxWidth * buffered,
-                              decoration: BoxDecoration(
-                                color: material.Colors.white24,
-                                borderRadius: BorderRadius.circular(99),
+                            if (_durationMs > 0 && _bufferMs > _positionMs)
+                              _segment(
+                                _positionMs,
+                                _bufferMs,
+                                material.Colors.white24,
                               ),
-                            ),
-                            Container(
-                              width: playedWidth,
-                              decoration: BoxDecoration(
-                                color: accent,
-                                borderRadius: BorderRadius.circular(99),
+                            if (_durationMs > 0 && watched.historyEndMs > 0)
+                              _segment(
+                                0,
+                                watched.historyEndMs,
+                                accent.withValues(alpha: _historyOpacity),
                               ),
-                            ),
+                            if (_durationMs > 0)
+                              for (var range in watched.ranges)
+                                _segment(range.start, range.end, accent),
                           ],
                         ),
                       ),
@@ -292,14 +358,24 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
                                 ),
                               ),
                             ),
-                      if (_hovering || _dragging)
-                        Align(
-                          alignment: Alignment(fraction * 2 - 1, 0),
+                      if (_hovering && !_dragging && _durationMs > 0)
+                        Positioned(
+                          left: _hoverFraction * _trackWidth - 1,
                           child: Container(
-                            width: _thumbRadius * 2,
-                            height: _thumbRadius * 2,
+                            width: 2,
+                            height: 14,
+                            color: Colors.white,
+                          ),
+                        ),
+                      if (_durationMs > 0)
+                        Positioned(
+                          left: fraction * _trackWidth - thumbRadius,
+                          child: Container(
+                            width: thumbRadius * 2,
+                            height: thumbRadius * 2,
                             decoration: BoxDecoration(
                               color: accent,
+                              border: Border.all(color: Colors.white),
                               shape: BoxShape.circle,
                               boxShadow: const [
                                 BoxShadow(

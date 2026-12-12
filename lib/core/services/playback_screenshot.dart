@@ -40,10 +40,26 @@ abstract final class PlaybackScreenshot {
       }
       return compute(_renderedFrame, (native.ctx.address, NativeLibrary.path));
     });
+    var image = await _decode(frame);
+    try {
+      var data = await image.toByteData(format: ui.ImageByteFormat.png);
+      return data?.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    } finally {
+      image.dispose();
+    }
+  }
+
+  /// Decode a local frame without seeking or configuring the active player.
+  /// The caller owns the returned image.
+  static Future<ui.Image?> preview(String file, Duration time) async {
+    var frame = await compute(_previewFrame, (NativeLibrary.path, file, time));
+    return frame == null ? null : _decode(frame);
+  }
+
+  static Future<ui.Image> _decode(_ScreenshotFrame frame) async {
     var buffer = await ui.ImmutableBuffer.fromUint8List(frame.pixels);
     ui.ImageDescriptor? descriptor;
     ui.Codec? codec;
-    ui.Image? image;
     try {
       descriptor = ui.ImageDescriptor.raw(
         buffer,
@@ -53,11 +69,8 @@ abstract final class PlaybackScreenshot {
         pixelFormat: ui.PixelFormat.rgba8888,
       );
       codec = await descriptor.instantiateCodec();
-      image = (await codec.getNextFrame()).image;
-      var data = await image.toByteData(format: ui.ImageByteFormat.png);
-      return data?.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      return (await codec.getNextFrame()).image;
     } finally {
-      image?.dispose();
       codec?.dispose();
       descriptor?.dispose();
       buffer.dispose();
@@ -67,12 +80,80 @@ abstract final class PlaybackScreenshot {
 
 typedef _ScreenshotFrame = ({int width, int height, Uint8List pixels});
 
+/// Use a short-lived, silent software decoder. No output surface, temporary
+/// files, user scripts, external tracks or playback shaders are needed.
+_ScreenshotFrame? _previewFrame((String, String, Duration) request) =>
+    using((arena) {
+      var (library, file, time) = request;
+      var dll = arena.using(DynamicLibrary.open(library), (lib) => lib.close());
+      var api = mpv.MPV(dll);
+      var handle = api.mpv_create();
+      if (handle == nullptr) return null;
+      arena.using(handle, api.mpv_terminate_destroy);
+      Pointer<Int8> string(String value) =>
+          value.toNativeUtf8(allocator: arena).cast();
+      var options = {
+        'config': 'no',
+        'load-scripts': 'no',
+        'vo': 'null',
+        'audio': 'no',
+        'sub': 'no',
+        'sub-auto': 'no',
+        'audio-file-auto': 'no',
+        'hwdec': 'no',
+        'vd-lavc-threads': '2',
+        'pause': 'yes',
+        'keep-open': 'yes',
+        'start': (time.inMilliseconds / 1000).toString(),
+        'vf': 'lavfi=[scale=320:180:force_original_aspect_ratio=decrease]',
+      };
+      for (var entry in options.entries) {
+        var code = api.mpv_set_option_string(
+          handle,
+          string(entry.key),
+          string(entry.value),
+        );
+        if (code < 0) return null;
+      }
+      if (api.mpv_initialize(handle) < 0) return null;
+      var args = arena<Pointer<Int8>>(3);
+      args[0] = string('loadfile');
+      args[1] = string(file);
+      if (api.mpv_command_async(handle, 1, args) < 0) return null;
+
+      var watch = Stopwatch()..start();
+      while (watch.elapsedMilliseconds < 3000) {
+        var event = api.mpv_wait_event(handle, 0.1).ref;
+        switch (event.event_id) {
+          case mpv.mpv_event_id.MPV_EVENT_PLAYBACK_RESTART:
+            return _readFrame(api, handle, 'video');
+          case mpv.mpv_event_id.MPV_EVENT_END_FILE:
+          case mpv.mpv_event_id.MPV_EVENT_SHUTDOWN:
+            return null;
+          case mpv.mpv_event_id.MPV_EVENT_COMMAND_REPLY:
+            if (event.error < 0) return null;
+        }
+      }
+      return null;
+    });
+
 /// Window screenshots use the active GPU shader chain at the output texture
 /// size. Flutter controls and overlays are outside mpv and are not captured.
 _ScreenshotFrame _renderedFrame((int, String) request) {
   var api = mpv.MPV(DynamicLibrary.open(request.$2));
   var handle = Pointer<mpv.mpv_handle>.fromAddress(request.$1);
-  var arguments = ['screenshot-raw', 'window', 'rgba'];
+  return _readFrame(api, handle, 'window');
+}
+
+_ScreenshotFrame _readFrame(
+  mpv.MPV api,
+  Pointer<mpv.mpv_handle> handle,
+  String mode,
+) {
+  // Use the same default BGR0 as media_kit for previews, including on the
+  // older macOS mpv. The Windows rendered screenshot supports explicit RGBA.
+  var preview = mode == 'video';
+  var arguments = ['screenshot-raw', mode, if (!preview) 'rgba'];
   var strings = arguments.map((value) => value.toNativeUtf8()).toList();
   var pointers = calloc<Pointer<Int8>>(arguments.length + 1);
   var result = calloc<mpv.mpv_node>();
@@ -111,10 +192,11 @@ _ScreenshotFrame _renderedFrame((int, String) request) {
     var data = fields['data'];
     if (width <= 0 ||
         height <= 0 ||
-        width * height > 16777216 ||
+        width * height > (preview ? 320 * 180 : 16777216) ||
         stride.abs() < width * 4 ||
         format?.format != mpv.mpv_format.MPV_FORMAT_STRING ||
-        format!.u.string.cast<Utf8>().toDartString() != 'rgba' ||
+        format!.u.string.cast<Utf8>().toDartString() !=
+            (preview ? 'bgr0' : 'rgba') ||
         data?.format != mpv.mpv_format.MPV_FORMAT_BYTE_ARRAY) {
       throw const FormatException('截图像素格式无效');
     }
@@ -131,6 +213,14 @@ _ScreenshotFrame _renderedFrame((int, String) request) {
         (y + 1) * width * 4,
         (source + y * stride).asTypedList(width * 4),
       );
+    }
+    if (preview) {
+      for (var i = 0; i < pixels.length; i += 4) {
+        var blue = pixels[i];
+        pixels[i] = pixels[i + 2];
+        pixels[i + 2] = blue;
+        pixels[i + 3] = 255;
+      }
     }
     return (width: width, height: height, pixels: pixels);
   } finally {
