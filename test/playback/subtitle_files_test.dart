@@ -467,6 +467,46 @@ void main() {
     expect(result.matches[recap.key], [files.last]);
   });
 
+  group('字幕轨道名称', () {
+    test('同名外挂只返回 ass 标题时，从字幕 ID 对应的完整文件名识别繁中', () {
+      const name =
+          '[KNA][Trinity_Seven][01][1920x1080][x264_Hi10P_AAC][BIG5].ass';
+      var file = path.join('videos', name);
+      var paths = playbackSubtitlePaths([
+        {'type': 'video', 'id': 1},
+        {'type': 'sub', 'id': 1, 'title': 'ass', 'external-filename': file},
+        {'type': 'audio', 'id': 1, 'external-filename': '01.flac'},
+        {'type': 'sub', 'id': 2, 'title': 'ass'},
+        {'type': 'sub', 'id': 3, 'external-filename': ' '},
+      ]);
+      expect(paths, {'1': file});
+      var title = path.basename(paths['1']!);
+      var label = playbackSubtitleLabel('1', title, null, codec: 'ass');
+      expect(label, (title: '繁体中文', description: name));
+      expect(label.compact, '繁体中文 · $name');
+      expect(playbackSubtitlePriority(title: title), 1);
+    });
+
+    test('仅含格式的标题不重复显示，保留语言或有意义的描述', () {
+      expect(playbackSubtitleLabel('1', 'ass', 'und', codec: 'ass'), (
+        title: '轨道 1（ASS）',
+        description: null,
+      ));
+      expect(
+        playbackSubtitleLabel('2', null, null, codec: 'ssa').compact,
+        '轨道 2（SSA）',
+      );
+      expect(playbackSubtitleLabel('3', 'ASS', 'sc').compact, '简体中文');
+      expect(
+        playbackSubtitleLabel('4', '注释', 'ja', codec: 'ass').compact,
+        '日语 · 注释',
+      );
+      expect(playbackSubtitleLabel('5', null, null).compact, '轨道 5');
+      expect(playbackSubtitleLabel('auto', null, null).compact, '自动选择');
+      expect(playbackSubtitleLabel('no', null, null).compact, '关闭');
+    });
+  });
+
   group('导入后的自动轨道选择', () {
     PlaybackSubtitleMetadata track(
       String id,

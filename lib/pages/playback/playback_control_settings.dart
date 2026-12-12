@@ -212,11 +212,7 @@ List<MenuFlyoutItemBase> _playbackSettingsItems(
     items: (_) => [
       for (var track in player.state.tracks.subtitle)
         ToggleMenuFlyoutItem(
-          text: _playbackSubtitleMenuLabel(
-            player,
-            track,
-            automatic: store.automaticSubtitles,
-          ),
+          text: _playbackSubtitleMenuLabel(player, track, store),
           value: track.id == 'auto'
               ? store.automaticSubtitles
               : !store.automaticSubtitles &&
@@ -296,29 +292,20 @@ Widget _playbackAudioMenuLabel(
 
 Widget _playbackSubtitleMenuLabel(
   Player player,
-  SubtitleTrack track, {
-  required bool automatic,
-}) {
-  var selecting = track.id == 'auto' && automatic;
+  SubtitleTrack track,
+  PlaybackStore store,
+) {
+  var selecting = track.id == 'auto' && store.automaticSubtitles;
   if (selecting) {
     track = player.state.tracks.subtitle.firstWhere(
       (track) => track.id == player.state.track.subtitle.id,
       orElse: () => player.state.track.subtitle,
     );
   }
-  // The resolved row keeps "自动选择" as its title and shows the track it
-  // resolved to on the second line, like "播放速度 / 1×", instead of joining
-  // both into one title with " · ".
-  if (selecting && track.id != 'auto') {
-    return _PlaybackMenuLabel(
-      '自动选择',
-      description: playbackSubtitleTrackLabel(
-        track.id,
-        track.title,
-        track.language,
-      ),
-    );
-  }
-  var label = playbackSubtitleLabel(track.id, track.title, track.language);
-  return _PlaybackMenuLabel(label.title, description: label.description);
+  var label = store.subtitleLabel(track);
+  var text = selecting && track.id != 'auto'
+      ? _PlaybackMenuLabel('自动选择', description: label.compact)
+      : _PlaybackMenuLabel(label.title, description: label.description);
+  var file = store.subtitlePath(track.id);
+  return file == null ? text : Tooltip(message: file, child: text);
 }

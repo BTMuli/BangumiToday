@@ -150,7 +150,6 @@ class PlaybackStore extends ChangeNotifier {
       completed: completed,
       loading: loading,
       clearingPlayback: _clearingPlayback,
-      manualSubtitles: _manualSubtitles,
       position: position,
       duration: duration,
       playlist: playlist,
@@ -166,7 +165,7 @@ class PlaybackStore extends ChangeNotifier {
     saveProgress: _save,
     refreshHistory: refreshHistory,
     openIndex: _openIndexByNumber,
-    autoSelectSubtitle: _autoSelectSubtitle,
+    refreshSubtitleTracks: _refreshSubtitleTracks,
     finishSession: _session.finish,
     writeHistory: historyStore.write,
     emitCompletion: _emitCompletion,
@@ -199,6 +198,7 @@ class PlaybackStore extends ChangeNotifier {
   late final _subtitleFiles = PlaybackSubtitleFiles(settingsStore);
   final _loadedSubtitleFiles = <String>{};
   final _importedSubtitlePaths = <String, String>{};
+  Map<String, String> _externalSubtitlePaths = const {};
   Object? _viewportOwner;
   bool _viewportFullscreen = false;
   final _viewports = <Object, ({PlaybackViewport value, bool fullscreen})>{};
@@ -245,6 +245,23 @@ class PlaybackStore extends ChangeNotifier {
       _mpv.diagnostics?.readProperty(name) ?? Future.value('');
   List<PlaybackChapter> get chapters => _mpv.chapters?.chapters ?? const [];
   bool get automaticSubtitles => !_manualSubtitles;
+
+  String? subtitlePath(String id) =>
+      _externalSubtitlePaths[id] ?? _importedSubtitlePaths[id];
+
+  String? _subtitleTitle(SubtitleTrack track) {
+    var file = subtitlePath(track.id);
+    return file == null ? track.title : path.basename(file);
+  }
+
+  PlaybackSubtitleLabel subtitleLabel(SubtitleTrack track) =>
+      playbackSubtitleLabel(
+        track.id,
+        _subtitleTitle(track),
+        track.language,
+        codec: track.codec,
+      );
+
   VideoController? get video => _mpv.video;
   PlaybackUpscaler? get upscaler => _mpv.upscaler;
   PlaybackUpscaleMode get upscaleMode => _upscale.selectedMode;
@@ -546,6 +563,7 @@ class PlaybackStore extends ChangeNotifier {
       _manualSubtitles = true;
       _loadedSubtitleFiles.clear();
       _importedSubtitlePaths.clear();
+      _externalSubtitlePaths = const {};
       _mpv.chapters?.reset();
       _mpv.janaiVideoSource?.reset();
       await timing.measure(
@@ -585,7 +603,7 @@ class PlaybackStore extends ChangeNotifier {
       await timing.measure('选择音轨', _audio.selectTrack);
       _audio.scheduleRefresh();
       await timing.measure('加载外部字幕', _loadImportedSubtitles);
-      await timing.measure('选择字幕', _autoSelectSubtitle);
+      await timing.measure('选择字幕', _refreshSubtitleTracks);
       await timing.measure(
         '读取章节',
         () => _mpv.chapters?.refresh() ?? Future<void>.value(),
@@ -652,6 +670,20 @@ class PlaybackStore extends ChangeNotifier {
     return screenshot;
   }
 
+  Future<void> _refreshSubtitleTracks() async {
+    var player = _mpv.player;
+    if (_closed || player == null || current == null) return;
+    try {
+      _externalSubtitlePaths = await _mpv.readSubtitlePaths();
+    } catch (error) {
+      // Missing metadata must not interrupt playback or manual selection.
+      BTLogTool.warn('读取外挂字幕路径失败：$error');
+    }
+    if (_closed) return;
+    await _autoSelectSubtitle();
+    _notify();
+  }
+
   Future<void> _autoSelectSubtitle() async {
     var player = _mpv.player;
     if (_closed || player == null || _manualSubtitles || current == null) {
@@ -661,9 +693,7 @@ class PlaybackStore extends ChangeNotifier {
       player.state.tracks.subtitle.map(
         (track) => (
           id: track.id,
-          title: _importedSubtitlePaths.containsKey(track.id)
-              ? path.basename(_importedSubtitlePaths[track.id]!)
-              : track.title,
+          title: _subtitleTitle(track),
           language: track.language,
           isDefault: track.isDefault,
         ),

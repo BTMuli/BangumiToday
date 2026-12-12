@@ -152,6 +152,21 @@ typedef PlaybackSubtitleMetadata = ({
   bool? isDefault,
 });
 
+/// mpv numbers each track type separately. An audio stream can share a
+/// subtitle's ID, and neither ID is the position in the track list.
+Map<String, String> playbackSubtitlePaths(Object? tracks) {
+  if (tracks is! List) return const {};
+  return {
+    for (var track in tracks)
+      if (track case {
+        'type': 'sub',
+        'id': int id,
+        'external-filename': String file,
+      } when file.trim().isNotEmpty)
+        '$id': file,
+  };
+}
+
 /// Ignore pseudo tracks. Imported/default tracks win within a language tier.
 String preferredPlaybackSubtitle(
   Iterable<PlaybackSubtitleMetadata> tracks, {
@@ -189,14 +204,31 @@ String preferredPlaybackSubtitle(
 }
 
 /// Put the language first, with filenames/descriptions on a separate line.
-({String title, String? description}) playbackSubtitleLabel(
+typedef PlaybackSubtitleLabel = ({String title, String? description});
+
+PlaybackSubtitleLabel playbackSubtitleLabel(
   String id,
   String? title,
-  String? language,
-) {
+  String? language, {
+  String? codec,
+}) {
   if (id == 'auto') return (title: '自动选择', description: null);
   if (id == 'no') return (title: '关闭', description: null);
   var name = (title ?? '').trim();
+  var format = (codec ?? '').trim().toLowerCase();
+  var lowerName = name.toLowerCase();
+  if (lowerName == format ||
+      const {
+        'ass',
+        'ssa',
+        'srt',
+        'subrip',
+        'vtt',
+        'webvtt',
+      }.contains(lowerName)) {
+    if (format.isEmpty) format = lowerName;
+    name = '';
+  }
   var lang = (language ?? '').trim();
   var inferred = _subtitleLanguage(language: lang, title: name);
   var label = inferred?.label;
@@ -205,7 +237,7 @@ String preferredPlaybackSubtitle(
       !const ['und', 'unknown', 'none'].contains(lang.toLowerCase())) {
     label = lang;
   }
-  label ??= '轨道 $id';
+  label ??= format.isEmpty ? '轨道 $id' : '轨道 $id（${format.toUpperCase()}）';
   var translatedName = _subtitleLanguageCode(name)?.label ?? name;
   return (
     title: label,
@@ -216,8 +248,6 @@ String preferredPlaybackSubtitle(
   );
 }
 
-/// Compact representation for the video information overlay.
-String playbackSubtitleTrackLabel(String id, String? title, String? language) {
-  var label = playbackSubtitleLabel(id, title, language);
-  return [label.title, ?label.description].join(' · ');
+extension PlaybackSubtitleLabelText on PlaybackSubtitleLabel {
+  String get compact => [title, ?description].join(' · ');
 }

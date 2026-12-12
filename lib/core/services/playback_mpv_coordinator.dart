@@ -12,10 +12,12 @@ import '../../models/playback/playback_completion.dart';
 import '../../models/playback/playback_geometry.dart';
 import '../../models/playback/playback_hires.dart';
 import '../../models/playback/playback_item.dart';
+import '../../models/playback/playback_subtitle.dart';
 import '../../models/playback/playback_upscale.dart';
 import '../logging/log_tool.dart';
 import '../platform_capabilities.dart';
 import 'native_playback_upscale_backend.dart';
+import 'native_upscale_adapter.dart';
 import 'playback_audio.dart';
 import 'playback_audio_controller.dart';
 import 'playback_cache.dart';
@@ -34,7 +36,6 @@ typedef PlaybackMpvSession = ({
   bool completed,
   bool loading,
   bool clearingPlayback,
-  bool manualSubtitles,
   Duration position,
   Duration duration,
   List<PlaybackItem> playlist,
@@ -58,7 +59,7 @@ class PlaybackMpvCoordinator {
     required this.saveProgress,
     required this.refreshHistory,
     required this.openIndex,
-    required this.autoSelectSubtitle,
+    required this.refreshSubtitleTracks,
     required this.finishSession,
     required this.writeHistory,
     required this.emitCompletion,
@@ -92,7 +93,7 @@ class PlaybackMpvCoordinator {
   final Future<void> Function({bool refreshHistory}) saveProgress;
   final Future<void> Function() refreshHistory;
   final Future<void> Function(int index) openIndex;
-  final Future<void> Function() autoSelectSubtitle;
+  final Future<void> Function() refreshSubtitleTracks;
   final PlaybackCompletion? Function({
     required Duration position,
     required Duration duration,
@@ -119,10 +120,15 @@ class PlaybackMpvCoordinator {
   PlaybackDiagnostics? diagnostics;
   PlaybackJanaiVideoSource? janaiVideoSource;
   PlaybackChapters? chapters;
+  NativeUpscaleAdapter? _trackReader;
   void Function()? _textureListener;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   Timer? _saveTimer;
   Timer? _idlePlayerTimer;
+
+  // media_kit exposes the shortened title but omits external-filename.
+  Future<Map<String, String>> readSubtitlePaths() async =>
+      playbackSubtitlePaths(await _trackReader?.read('track-list'));
 
   // A paused or completed file still owns its Player. Only unloaded media can
   // release the native render context without interrupting a viewing session.
@@ -173,6 +179,7 @@ class PlaybackMpvCoordinator {
     // Detach synchronously so shutdown cannot take ownership of this Player
     // while listener cancellation or native disposal is still pending.
     player = null;
+    _trackReader = null;
     video = null;
     upscaler = null;
     diagnostics?.close();
@@ -304,6 +311,7 @@ class PlaybackMpvCoordinator {
       return;
     }
     player = created;
+    _trackReader = NativeUpscaleAdapter(created.platform as NativePlayer);
     chapters = createdChapters;
     janaiVideoSource = janaiSource;
     // Keep the same GPU decoder for plain playback, Anime4K and AnimeJaNai.
@@ -370,7 +378,7 @@ class PlaybackMpvCoordinator {
               return;
             }
             await audio.selectTrack();
-            if (!readSession().manualSubtitles) await autoSelectSubtitle();
+            await refreshSubtitleTracks();
           }).catchError((Object _) {}),
         );
       }),
@@ -553,6 +561,7 @@ class PlaybackMpvCoordinator {
     var releasing = player;
     var upscaleInstance = upscaler;
     player = null;
+    _trackReader = null;
     video = null;
     return (player: releasing, upscale: upscaleInstance);
   }

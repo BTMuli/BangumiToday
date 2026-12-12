@@ -407,11 +407,7 @@ class _PlaybackVideoInfoState extends State<_PlaybackVideoInfo> {
                         _line('HiRes', widget.store.hiRes.status, pink),
                         _line(
                           '字幕',
-                          playbackSubtitleTrackLabel(
-                            subtitle.id,
-                            subtitle.title,
-                            subtitle.language,
-                          ),
+                          widget.store.subtitleLabel(subtitle).compact,
                           blue,
                         ),
                         const SizedBox(height: 10),
