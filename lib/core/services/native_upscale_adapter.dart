@@ -1,11 +1,21 @@
+// media_kit has no public library-path getter. The worker must load the
+// same binary as the owning player, including bundled macOS builds.
+// ignore_for_file: implementation_imports
+
 // Dart imports:
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi';
+import 'dart:isolate';
 
 // Package imports:
 import 'package:ffi/ffi.dart';
 import 'package:media_kit/generated/libmpv/bindings.dart' as mpv;
 import 'package:media_kit/media_kit.dart';
+import 'package:media_kit/src/player/native/core/native_library.dart';
+
+// Project imports:
+import '../../models/playback/playback_upscale.dart';
 
 class NativeUpscaleException implements Exception {
   const NativeUpscaleException(this.operation, this.code, this.message);
@@ -20,10 +30,25 @@ class NativeUpscaleException implements Exception {
 
 class _VideoRefresh {
   final result = Completer<void>();
-  int? seekRequest;
-  bool seekAccepted = false;
   bool seeking = false;
 }
+
+// Only the string API accepts a command list. It is synchronous, so keep the
+// native call off the UI isolate and pass only the path, address and command.
+Future<int> _runFilterCommands(String library, int client, String commands) =>
+    Isolate.run(
+      () => using((arena) {
+        var dll = arena.using(
+          DynamicLibrary.open(library),
+          (lib) => lib.close(),
+        );
+        var api = mpv.MPV(dll);
+        return api.mpv_command_string(
+          Pointer<mpv.mpv_handle>.fromAddress(client),
+          commands.toNativeUtf8(allocator: arena).cast(),
+        );
+      }),
+    );
 
 /// Uses a weak client to keep async replies separate from media_kit. Native
 /// requests never wait for the playback core on the Flutter isolate. Callers
@@ -47,8 +72,10 @@ class NativeUpscaleAdapter {
 
   Future<void> close() {
     _closed = true;
-    _videoRefresh?.result.completeError(StateError('播放器在刷新视频帧时关闭'));
-    _videoRefresh = null;
+    var refresh = _videoRefresh;
+    if (refresh != null && !refresh.result.isCompleted) {
+      refresh.result.complete();
+    }
     if (_requests.isEmpty) _destroy();
     return _closedResult.future;
   }
@@ -133,24 +160,19 @@ class NativeUpscaleAdapter {
       var event = _player.mpv.mpv_wait_event(_client, 0).ref;
       if (event.event_id == mpv.mpv_event_id.MPV_EVENT_NONE) break;
       if (event.event_id == mpv.mpv_event_id.MPV_EVENT_SEEK) {
-        var refresh = _videoRefresh;
-        if (refresh?.seekAccepted == true) refresh!.seeking = true;
+        _videoRefresh?.seeking = true;
         continue;
       }
       if (event.event_id == mpv.mpv_event_id.MPV_EVENT_PLAYBACK_RESTART) {
         var refresh = _videoRefresh;
-        if (refresh?.seeking == true) {
-          _videoRefresh = null;
-          refresh!.result.complete();
+        if (refresh != null && refresh.seeking && !refresh.result.isCompleted) {
+          refresh.result.complete();
         }
         continue;
       }
       var request = _requests[event.reply_userdata];
       if (request == null || event.event_id != request.reply) continue;
       _requests.remove(event.reply_userdata);
-      if (_videoRefresh?.seekRequest == event.reply_userdata) {
-        _videoRefresh!.seekAccepted = event.error >= 0;
-      }
       try {
         _checkResult(request.operation, event.error);
         Object? value;
@@ -179,6 +201,8 @@ class NativeUpscaleAdapter {
   }
 
   void _destroy() {
+    // The command worker may still hold the weak client's address.
+    if (_videoRefresh != null) return;
     // mpv_destroy waits for pending replies. Only destroy after draining them,
     // and let Player.release await this before destroying the playback core.
     if (_client != nullptr) {
@@ -192,9 +216,7 @@ class NativeUpscaleAdapter {
   }
 
   /// Only used for short playback configuration commands, never media loading.
-  Future<void> command(List<String> arguments) => _command(arguments);
-
-  Future<void> _command(List<String> arguments, {_VideoRefresh? refresh}) {
+  Future<void> command(List<String> arguments) {
     if (arguments.isEmpty ||
         arguments.length > 16 ||
         arguments.any((value) => value.contains('\u0000'))) {
@@ -213,10 +235,7 @@ class NativeUpscaleAdapter {
         return _request(
           command.first,
           mpv.mpv_event_id.MPV_EVENT_COMMAND_REPLY,
-          (id) {
-            refresh?.seekRequest = id;
-            return _player.mpv.mpv_command_async(_client, id, pointers);
-          },
+          (id) => _player.mpv.mpv_command_async(_client, id, pointers),
         ).then<void>((_) {});
       } finally {
         for (var value in strings) {
@@ -312,12 +331,11 @@ class NativeUpscaleAdapter {
     });
   }
 
-  /// Refresh paused filters at the displayed position with a normal exact seek.
-  /// mpv's automatic VERY_EXACT refresh disables pre-target frame dropping,
-  /// making AI filters infer the entire preceding GOP before showing a frame.
-  /// A property reply only confirms the chain; keep the old-frame cover until
-  /// PLAYBACK_RESTART confirms the refreshed picture.
+  /// Queue the exact seek in the same command list as vf. Otherwise mpv can
+  /// start its automatic VERY_EXACT refresh before Dart receives the vf reply
+  /// and run inference over the preceding GOP before processing our seek.
   Future<void> setVideoFilters(String value) => _withPlayer(() async {
+    if (value.contains('\u0000')) throw ArgumentError.value(value, 'value');
     var refreshPausedFrame =
         await read('pause') == true && await read('idle-active') == false;
     if (!refreshPausedFrame) {
@@ -328,38 +346,42 @@ class NativeUpscaleAdapter {
     if (position is! num || !position.isFinite || position < 0) {
       throw StateError('无法确认暂停画面的刷新位置');
     }
+    // media_kit disables this by default. Only skip pre-target frames for the
+    // filter refresh, leaving ordinary seeking and playback settings intact.
+    var enableDrop = await read('hr-seek-framedrop') == false;
     if (_videoRefresh != null) throw StateError('视频滤镜刷新尚未完成');
     // Discard already queued restart events before arming this mutation.
     _drain();
+    _checkOpen();
     var refresh = _VideoRefresh();
     _videoRefresh = refresh;
     try {
-      await Future.wait<void>([
-        // Observe shutdown errors immediately, including while the native
-        // mutation is pending. Its reply must settle before a timeout can
-        // return control to the caller's filter rollback.
-        refresh.result.future,
-        () async {
-          await setString('vf', value);
-          // Ignore the automatic refresh's restart: only the seek queued after
-          // this command's reply can confirm the final displayed frame.
-          await _command([
-            'seek',
-            position.toString(),
-            'absolute+exact',
-          ], refresh: refresh);
-          // A cold AI context can take several seconds to load its engine and
-          // produce the first frame. Start the presentation budget only after
-          // the ordered mutations have replied, so a late reply cannot queue
-          // a seek after this operation has already timed out and rolled back.
-          await refresh.result.future.timeout(
-            const Duration(seconds: 30),
-            onTimeout: () => throw TimeoutException('暂停视频滤镜刷新超时'),
-          );
-        }(),
-      ], eagerError: true);
+      // raw disables property expansion. Double-quoted C escapes keep the
+      // complete filter (including Windows paths) a single mpv argument.
+      var code = await _runFilterCommands(
+        NativeLibrary.path,
+        _client.address,
+        [
+          if (enableDrop) 'no-osd set hr-seek-framedrop yes',
+          'no-osd raw set vf ${jsonEncode(value)}',
+          'no-osd seek $position absolute+exact',
+        ].join('; '),
+      );
+      _checkResult('refresh vf', code);
+      await refresh.result.future.timeout(
+        playbackFilterRefreshTimeout,
+        onTimeout: () => throw TimeoutException('暂停视频滤镜刷新超时'),
+      );
+      // A command list can succeed even if its individual vf command failed.
+      // The coordinator also verifies the installed label, slot and selector.
+      var filters = await read('vf');
+      if (filters is! List || filters.isEmpty != value.isEmpty) {
+        throw StateError('视频滤镜未按预期更新');
+      }
     } finally {
-      if (identical(_videoRefresh, refresh)) _videoRefresh = null;
+      _videoRefresh = null;
+      if (_closed && _requests.isEmpty) _destroy();
+      if (enableDrop && !_closed) await setString('hr-seek-framedrop', 'no');
     }
   });
 

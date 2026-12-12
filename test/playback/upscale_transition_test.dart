@@ -11,6 +11,29 @@ import 'package:bangumi_today/models/playback/playback_janai_status.dart';
 import 'package:bangumi_today/models/playback/playback_upscale.dart';
 
 void main() {
+  test('AI 过渡覆盖暂停滤镜刷新和纹理确认时间，普通着色器保留原超时', () {
+    const ai = PlaybackUpscaleMode.janaiQuality;
+    const shader = PlaybackUpscaleMode.standard;
+    const off = PlaybackUpscaleMode.off;
+    var minimum = playbackFilterRefreshTimeout + const Duration(seconds: 3);
+    for (var (from, to) in [
+      (null, ai),
+      (ai, off),
+      (shader, ai),
+      (ai, shader),
+    ]) {
+      expect(playbackUpscaleTransitionTimeout(from, to), greaterThan(minimum));
+    }
+    expect(
+      playbackUpscaleTransitionTimeout(null, shader),
+      const Duration(seconds: 5),
+    );
+    expect(
+      playbackUpscaleTransitionTimeout(shader, off),
+      const Duration(seconds: 5),
+    );
+  });
+
   test('暂停全屏启用 AI 等待新滤镜帧和纹理，但不等待诊断计数', () async {
     var backend = _Backend()..publishOutput = false;
     var filterFrame = Completer<void>();

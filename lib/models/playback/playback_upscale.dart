@@ -1,6 +1,21 @@
 // Dart imports:
 import 'dart:math' as math;
 
+/// A cold inference session may take seconds to present its first frame.
+const playbackFilterRefreshTimeout = Duration(seconds: 30);
+
+/// Keep the cover through the native refresh, then allow time for texture
+/// publication. Shader-only transitions have no paused video filter seek.
+Duration playbackUpscaleTransitionTimeout(
+  PlaybackUpscaleMode? from,
+  PlaybackUpscaleMode to,
+) {
+  const presentation = Duration(seconds: 5);
+  return to.isJanai || (from?.isJanai ?? false)
+      ? playbackFilterRefreshTimeout + presentation
+      : presentation;
+}
+
 /// Quality changes the CNN size, independently of the requested output size.
 ///
 /// The first four modes install GLSL shader presets through the renderer; the

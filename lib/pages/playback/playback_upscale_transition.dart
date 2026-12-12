@@ -90,9 +90,14 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
       if (waiting) _deadline = Timer(const Duration(seconds: 5), _discard);
       return;
     }
-    if (_previousFrame.value != null &&
-        widget.mode == _targetMode &&
-        _revealingEpoch != _epoch) {
+    if (_previousFrame.value == null || widget.mode == null) return;
+    if (widget.mode != _targetMode) {
+      // A newer viewport can settle back on the original mode without ever
+      // applying the captured target. Release its pause as soon as it settles.
+      _discard();
+      return;
+    }
+    if (_revealingEpoch != _epoch) {
       _revealingEpoch = _epoch;
       unawaited(_reveal(_epoch));
     }
@@ -175,8 +180,14 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
       _turningOff.value = mode == PlaybackUpscaleMode.off;
       _previousFrame.value = image;
       BTLogTool.info('超分过渡：旧画面已保留，目标=${mode.name}');
-      // A failed or interrupted native apply must never leave a frozen cover.
-      _deadline = Timer(const Duration(seconds: 5), _discard);
+      var timeout = playbackUpscaleTransitionTimeout(
+        store.upscaler?.configuredMode,
+        mode,
+      );
+      _deadline = Timer(timeout, () {
+        BTLogTool.warn('超分过渡等待画面超时，目标=${mode.name}');
+        _discard();
+      });
       // Paint the full old frame before allowing the native chain to change.
       await WidgetsBinding.instance.endOfFrame.timeout(
         const Duration(milliseconds: 350),

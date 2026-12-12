@@ -32,33 +32,18 @@ class _HeadlessPlayer extends Fake implements NativePlayer {
       Future.value();
 }
 
-/// Simulates a busy playback core delivering the filter reply late. All
+/// Simulates a busy playback core presenting the filtered frame late. All
 /// commands, seeks and frames still run against the bundled libmpv.
-class _DelayedFilterReplyMpv extends bindings.MPV {
-  _DelayedFilterReplyMpv(super.library);
+class _DelayedRestartMpv extends bindings.MPV {
+  _DelayedRestartMpv(super.library);
 
-  Duration filterReplyDelay = Duration.zero;
-  int? _filterRequest;
+  Duration restartDelay = Duration.zero;
+  Timer? _restartTimer;
   final _delayed = calloc<bindings.mpv_event>();
   final _none = calloc<bindings.mpv_event>();
   bool _ready = false;
   Pointer<NativeFunction<Void Function(Pointer<Void>)>> _wakeup = nullptr;
   Pointer<Void> _wakeupData = nullptr;
-
-  @override
-  // ignore: non_constant_identifier_names
-  int mpv_set_property_async(
-    Pointer<bindings.mpv_handle> ctx,
-    int replyUserdata,
-    Pointer<Int8> name,
-    int format,
-    Pointer<Void> data,
-  ) {
-    if (name.cast<Utf8>().toDartString() == 'vf') {
-      _filterRequest = replyUserdata;
-    }
-    return super.mpv_set_property_async(ctx, replyUserdata, name, format, data);
-  }
 
   @override
   // ignore: non_constant_identifier_names
@@ -83,24 +68,25 @@ class _DelayedFilterReplyMpv extends bindings.MPV {
       return _delayed;
     }
     var event = super.mpv_wait_event(ctx, timeout);
-    if (filterReplyDelay > Duration.zero &&
+    if (restartDelay > Duration.zero &&
         event.ref.event_id ==
-            bindings.mpv_event_id.MPV_EVENT_SET_PROPERTY_REPLY &&
-        event.ref.reply_userdata == _filterRequest) {
+            bindings.mpv_event_id.MPV_EVENT_PLAYBACK_RESTART) {
       _delayed.ref
         ..event_id = event.ref.event_id
         ..error = event.ref.error
         ..reply_userdata = event.ref.reply_userdata;
-      Timer(filterReplyDelay, () {
+      _restartTimer = Timer(restartDelay, () {
         _ready = true;
         _wakeup.asFunction<void Function(Pointer<Void>)>()(_wakeupData);
       });
+      restartDelay = Duration.zero;
       return _none;
     }
     return event;
   }
 
   void dispose() {
+    _restartTimer?.cancel();
     calloc.free(_delayed);
     calloc.free(_none);
   }
@@ -115,7 +101,8 @@ void main() {
 
   setUp(() {
     if (!available) return;
-    var api = _DelayedFilterReplyMpv(DynamicLibrary.open(dll.absolute.path));
+    MediaKit.ensureInitialized(libmpv: dll.absolute.path);
+    var api = _DelayedRestartMpv(DynamicLibrary.open(dll.absolute.path));
     var core = api.mpv_create();
     expect(core, isNot(nullptr));
     for (var entry in {'vo': 'null', 'ao': 'null', 'config': 'no'}.entries) {
@@ -140,7 +127,7 @@ void main() {
       await close().timeout(const Duration(seconds: 3));
     }
     player.mpv.mpv_terminate_destroy(player.ctx);
-    (player.mpv as _DelayedFilterReplyMpv).dispose();
+    (player.mpv as _DelayedRestartMpv).dispose();
     player.disposed = true;
   });
 
@@ -166,10 +153,10 @@ void main() {
     timeout: const Timeout(Duration(seconds: 10)),
   );
 
-  for (var delay in [Duration.zero, const Duration(seconds: 4)]) {
+  for (var delay in [Duration.zero, const Duration(milliseconds: 5200)]) {
     test(
       '暂停滤镜切换等待处理后画面呈现，开关后仍保持原播放位置和暂停状态 '
-      '(reply delay: ${delay.inSeconds}s)',
+      '(restart delay: ${delay.inMilliseconds}ms)',
       () async {
         // A seekable Y4M clip exercises mpv's exact paused-frame refresh
         // without launching Flutter, a window, or an output device.
@@ -187,6 +174,10 @@ void main() {
         }
         await sink.close();
         await adapter.setString('pause', 'yes');
+        // Match media_kit and force one second of decoder pre-roll even for
+        // this all-keyframe clip. Count frames that actually reach the filter.
+        await adapter.setString('hr-seek-framedrop', 'no');
+        await adapter.setString('hr-seek-demuxer-offset', '1');
         await adapter.command(['loadfile', clip.absolute.path, 'replace']);
         for (var i = 0; i < 100; i++) {
           try {
@@ -211,8 +202,28 @@ void main() {
         }
         var position = (await adapter.read('time-pos')) as num;
         expect(position, closeTo(1.125, 0.001));
-        (player.mpv as _DelayedFilterReplyMpv).filterReplyDelay = delay;
-        await adapter.setVideoFilters('lavfi=[scale=128:128]');
+        var api = player.mpv as _DelayedRestartMpv;
+        using((arena) {
+          var level = 'v'.toNativeUtf8(allocator: arena);
+          expect(api.mpv_request_log_messages(player.ctx, level.cast()), 0);
+        });
+        api.restartDelay = delay;
+        var elapsed = Stopwatch()..start();
+        await adapter.setVideoFilters('lavfi=[showinfo,scale=128:128]');
+        expect(elapsed.elapsed, greaterThanOrEqualTo(delay));
+        expect(await adapter.read('hr-seek-framedrop'), isFalse);
+        var frames = 0;
+        while (true) {
+          var event = api.mpv_wait_event(player.ctx, 0).ref;
+          if (event.event_id == bindings.mpv_event_id.MPV_EVENT_NONE) break;
+          if (event.event_id != bindings.mpv_event_id.MPV_EVENT_LOG_MESSAGE) {
+            continue;
+          }
+          var log = event.data.cast<bindings.mpv_event_log_message>().ref;
+          var line = log.text.cast<Utf8>().toDartString();
+          if (line.contains('showinfo') && line.contains('pts_time:')) frames++;
+        }
+        expect(frames, inInclusiveRange(1, 4));
         expect(await adapter.read('video-out-params/w'), 128);
         expect(await adapter.read('video-out-params/h'), 128);
         expect(await adapter.read('seeking'), isFalse);
@@ -220,10 +231,17 @@ void main() {
         expect(await adapter.read('time-pos'), closeTo(position, 0.001));
 
         await adapter.setVideoFilters('');
+        expect(await adapter.read('hr-seek-framedrop'), isFalse);
         expect(await adapter.read('video-out-params/w'), 64);
         expect(await adapter.read('video-out-params/h'), 64);
         expect(await adapter.read('pause'), isTrue);
         expect(await adapter.read('time-pos'), closeTo(position, 0.001));
+
+        await expectLater(
+          adapter.setVideoFilters('invalid-test-filter'),
+          throwsStateError,
+        );
+        expect(await adapter.read('hr-seek-framedrop'), isFalse);
       },
       skip: !available,
       timeout: const Timeout(Duration(seconds: 20)),
