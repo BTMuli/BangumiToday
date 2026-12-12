@@ -330,7 +330,7 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
                                 accent.withValues(alpha: _historyOpacity),
                               ),
                             if (_durationMs > 0)
-                              for (var range in watched.ranges)
+                              for (var range in watched.displayRanges)
                                 _segment(range.start, range.end, accent),
                           ],
                         ),

@@ -9,6 +9,23 @@ class PlaybackWatchedRanges {
 
   Iterable<({int start, int end})> get ranges => _ranges;
 
+  /// Hide brief gaps after resuming without changing watch history.
+  Iterable<({int start, int end})> get displayRanges sync* {
+    const minGapMs = 250;
+    if (_ranges.isEmpty) return;
+    var current = _ranges.first;
+    for (var i = 1; i < _ranges.length; i++) {
+      var next = _ranges[i];
+      if (next.start - current.end < minGapMs) {
+        current = (start: current.start, end: next.end);
+      } else {
+        yield current;
+        current = next;
+      }
+    }
+    yield current;
+  }
+
   /// Snapshot taken before opening the file. Periodic saves must not move it.
   int get historyEndMs => _historyEndMs;
 

@@ -67,6 +67,23 @@ void main() {
     expect(watched.contains(800), isFalse);
   });
 
+  test('绘制时只合并不足 250 毫秒的间隙，保留原始记录', () {
+    play(0, 500);
+    watched.interrupt();
+    play(550, 850);
+    watched.interrupt();
+    play(1099, 1299);
+    watched.interrupt();
+    play(1549, 1849);
+
+    expect(watched.displayRanges, [
+      (start: 0, end: 1299),
+      (start: 1549, end: 1849),
+    ]);
+    expect(watched.segmentAt(525, buffered: false), PlaybackSegment.unplayed);
+    expect(watched.ranges, hasLength(4));
+  });
+
   test('回看保留后面的播放区间，补看后合并重叠区间', () {
     play(1200, 1600);
     play(0, 400);
