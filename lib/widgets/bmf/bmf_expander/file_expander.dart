@@ -34,6 +34,7 @@ class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
   final BTFileTool fileTool = BTFileTool();
   late BtDownloadState _downloadStore;
   List<String> files = [];
+  SubjectLocalFileFilter _fileFilter = SubjectLocalFileFilter.video;
   bool _sortDescending = false;
   final Map<String, int> _fileSizes = {};
   final Map<String, List<BtTaskFileDetail>> _taskFileDetails = {};
@@ -142,6 +143,12 @@ class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
       _sortDescending = !_sortDescending;
       files = files.reversed.toList();
     });
+  }
+
+  void _changeFileFilter(SubjectLocalFileFilter filter) {
+    setState(() => _fileFilter = filter);
+    var controller = widget.contentScrollController;
+    if (controller != null && controller.hasClients) controller.jumpTo(0);
   }
 
   /// 刷新该目录下引擎任务的文件详情缓存。
@@ -274,45 +281,55 @@ class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
       fileDetailsByTaskId: _taskFileDetails,
       dirFileNames: files,
     );
+    var visibleFiles = widget.embedded
+        ? files.where(_fileFilter.includes).toList()
+        : files;
     var header = Row(
       children: [
-        Text(
-          widget.embedded
-              ? widget.showEmbeddedTitle
-                    ? '本地文件 · ${files.length} 个'
-                    : '${files.length} 个文件'
-              : '下载目录',
-          style: widget.embedded
-              ? BTTypography.caption(context)
-              : BTTypography.subtitle(context),
+        Expanded(
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (widget.embedded) ...[
+                LocalFileFilterToggle(
+                  value: _fileFilter,
+                  onChanged: _changeFileFilter,
+                ),
+                Text(
+                  widget.showEmbeddedTitle
+                      ? '本地文件 · ${visibleFiles.length} 个'
+                      : '${visibleFiles.length} 个文件',
+                  style: BTTypography.caption(context),
+                ),
+              ] else ...[
+                Text('下载目录', style: BTTypography.subtitle(context)),
+                if (files.isNotEmpty) _buildCountBadge(context, files.length),
+              ],
+              if (_dirState?.hasIncompleteFiles == true)
+                _buildDownloadingBadge(
+                  context,
+                  '${_dirState!.incompleteFileCount} 个下载中',
+                )
+              else if (_dirState?.hasActiveTasks == true)
+                _buildDownloadingBadge(
+                  context,
+                  '${_dirState!.activeTaskCount} 个任务下载中',
+                ),
+              Tooltip(
+                message: widget.downloadDir.isEmpty
+                    ? '未设置下载目录'
+                    : widget.downloadDir,
+                child: Icon(
+                  FluentIcons.info,
+                  size: 14,
+                  color: BTColors.textTertiary(context),
+                ),
+              ),
+            ],
+          ),
         ),
-        if (!widget.embedded && files.isNotEmpty) ...[
-          SizedBox(width: 8),
-          _buildCountBadge(context, files.length),
-        ],
-        if (_dirState != null && _dirState!.hasIncompleteFiles) ...[
-          SizedBox(width: 8),
-          _buildDownloadingBadge(
-            context,
-            '${_dirState!.incompleteFileCount} 个下载中',
-          ),
-        ] else if (_dirState != null && _dirState!.hasActiveTasks) ...[
-          SizedBox(width: 8),
-          _buildDownloadingBadge(
-            context,
-            '${_dirState!.activeTaskCount} 个任务下载中',
-          ),
-        ],
-        SizedBox(width: 8),
-        Tooltip(
-          message: widget.downloadDir.isEmpty ? '未设置下载目录' : widget.downloadDir,
-          child: Icon(
-            FluentIcons.info,
-            size: 14,
-            color: BTColors.textTertiary(context),
-          ),
-        ),
-        const Spacer(),
         Tooltip(
           message: _sortDescending ? '文件名倒序，点击切换为正序' : '文件名正序，点击切换为倒序',
           child: IconButton(
@@ -380,12 +397,12 @@ class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
         return _buildEmbeddedResourcePanel(
           context,
           header: header,
-          sliver: files.isEmpty
-              ? SliverToBoxAdapter(child: buildContent())
+          sliver: visibleFiles.isEmpty
+              ? SliverToBoxAdapter(child: _buildEmptyFiles())
               : SliverList.builder(
-                  itemCount: files.length,
+                  itemCount: visibleFiles.length,
                   itemBuilder: (context, index) =>
-                      buildFileItem(context, files[index]),
+                      buildFileItem(context, visibleFiles[index]),
                 ),
           controller: widget.contentScrollController,
           toolbar: widget.toolbar,

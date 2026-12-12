@@ -32,13 +32,18 @@ extension _BmfFileList on _BmfFileExpanderState {
     );
   }
 
+  Widget _buildEmptyFiles() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Text(
+        files.isEmpty ? '没有找到任何文件' : '没有${_fileFilter.label}文件',
+        style: BTTypography.body(context),
+      ),
+    );
+  }
+
   Widget buildContent() {
-    if (files.isEmpty) {
-      return Padding(
-        padding: EdgeInsets.symmetric(vertical: 8),
-        child: Text('没有找到任何文件', style: BTTypography.body(context)),
-      );
-    }
+    if (files.isEmpty) return _buildEmptyFiles();
 
     if (!widget.contentScrollable || files.length <= 6) {
       return Column(

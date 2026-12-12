@@ -1,23 +1,5 @@
 part of '../subject_detail_resources.dart';
 
-extension on SubjectLocalFileFilter {
-  String get label => switch (this) {
-    SubjectLocalFileFilter.all => '全部',
-    SubjectLocalFileFilter.video => '视频',
-    SubjectLocalFileFilter.subtitle => '字幕',
-    SubjectLocalFileFilter.image => '图像',
-    SubjectLocalFileFilter.other => '其他',
-  };
-
-  IconData get icon => switch (this) {
-    SubjectLocalFileFilter.all => MdiIcons.fileMultipleOutline,
-    SubjectLocalFileFilter.video => MdiIcons.fileVideoOutline,
-    SubjectLocalFileFilter.subtitle => MdiIcons.subtitlesOutline,
-    SubjectLocalFileFilter.image => MdiIcons.imageOutline,
-    SubjectLocalFileFilter.other => MdiIcons.fileOutline,
-  };
-}
-
 extension _ResourceFiles on _SubjectDetailResourcesState {
   void _applyFiles(SubjectLocalFiles snapshot) {
     _files = snapshot.files;
@@ -86,16 +68,8 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
                 runSpacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  BTIconToggleGroup<SubjectLocalFileFilter>(
+                  LocalFileFilterToggle(
                     value: _fileFilter,
-                    options: [
-                      for (var filter in SubjectLocalFileFilter.values)
-                        BTIconToggleOption(
-                          value: filter,
-                          label: filter.label,
-                          icon: filter.icon,
-                        ),
-                    ],
                     onChanged: (filter) => _update(() => _fileFilter = filter),
                   ),
                   _iconAction(
