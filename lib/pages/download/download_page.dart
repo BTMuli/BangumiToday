@@ -563,21 +563,60 @@ class _DownloadTaskPane extends ConsumerWidget {
         ),
     };
     var groups = groupDownloadTasks(filteredTasks, subjectIds);
+    // 批量选择只临时展开，不改变用户记录的折叠状态。
+    var collapsed = selecting
+        ? const <int>{}
+        : ref.watch(downloadCollapsedSubjectsProvider);
+    var slivers = <Widget>[];
+    var start = 0;
+    for (var index = 0; index < groups.length; index++) {
+      var group = groups[index];
+      if (group.subjectId == null || collapsed.contains(group.subjectId)) {
+        continue;
+      }
+      if (start < index) slivers.add(_cardList(groups.sublist(start, index)));
+      slivers.add(
+        SliverPadding(
+          key: ValueKey(group.key),
+          padding: const EdgeInsets.only(top: 14),
+          sliver: _DownloadSubjectGroup(
+            group: group,
+            selectionMode: selecting,
+            selectedIds: selectedIds,
+            onToggleSelect: onToggleSelect,
+            onToggleGroupSelect: onToggleGroupSelect,
+          ),
+        ),
+      );
+      start = index + 1;
+    }
+    if (start < groups.length) slivers.add(_cardList(groups.sublist(start)));
+    return CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+          sliver: SliverMainAxisGroup(slivers: slivers),
+        ),
+      ],
+    );
+  }
+
+  // 未关联任务和折叠分组无需吸顶，连续卡片仍按需构建。
+  Widget _cardList(List<DownloadTaskGroup> groups) {
     var itemIndices = {
       for (var index = 0; index < groups.length; index++)
         groups[index].key: index,
     };
-    return ListView.separated(
-      padding: EdgeInsets.fromLTRB(16, 14, 16, 24),
+    return SliverList.builder(
       itemCount: groups.length,
-      separatorBuilder: (_, _) => SizedBox(height: 14),
-      findItemIndexCallback: (key) =>
+      findChildIndexCallback: (key) =>
           itemIndices[(key as ValueKey<String>).value],
       itemBuilder: (context, index) {
         var group = groups[index];
         var task = group.tasks.first;
-        return RepaintBoundary(
+        return Padding(
           key: ValueKey(group.key),
+          padding: const EdgeInsets.only(top: 14),
           child: group.subjectId == null
               ? _DownloadTaskTile(
                   taskId: task.id,
@@ -585,12 +624,18 @@ class _DownloadTaskPane extends ConsumerWidget {
                   selected: selectedIds.contains(task.id),
                   onSelect: () => onToggleSelect(task.id),
                 )
-              : _DownloadSubjectGroup(
-                  group: group,
-                  selectionMode: selecting,
-                  selectedIds: selectedIds,
-                  onToggleSelect: onToggleSelect,
-                  onToggleGroupSelect: onToggleGroupSelect,
+              : BTCard(
+                  padding: EdgeInsets.zero,
+                  useAcrylic: false,
+                  useReveal: false,
+                  shadowLevel: BTShadowLevel.subtle,
+                  child: ClipRRect(
+                    borderRadius: BTRadius.largeBR,
+                    child: _DownloadSubjectHeader(
+                      group: group,
+                      expanded: false,
+                    ),
+                  ),
                 ),
         );
       },
@@ -617,6 +662,7 @@ String _taskTitle(BtTaskSnapshot task) {
 
 class _DownloadTaskTile extends ConsumerWidget {
   const _DownloadTaskTile({
+    super.key,
     required this.taskId,
     required this.selectionMode,
     required this.selected,
