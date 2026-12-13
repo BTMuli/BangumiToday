@@ -811,34 +811,54 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage> {
   Widget _buildPosterStage(String posterUrl) => Stack(
     fit: StackFit.expand,
     children: [
-      Center(
-        child: BtBangumiCover(
-          imageUrl: posterUrl,
-          fit: BoxFit.contain,
-          maxRequestEdge: BangumiCoverUrl.detailMaxEdge,
-          errorBuilder: (context, {err}) => const SizedBox.shrink(),
+      // 只让封面在操作区上方淡出，保留两侧和底部连续的窗口材质。
+      ShaderMask(
+        blendMode: BlendMode.dstIn,
+        shaderCallback: (bounds) {
+          var height = bounds.height.clamp(0.0, 240.0);
+          var fade = Rect.fromLTWH(
+            0,
+            bounds.height - height,
+            bounds.width,
+            height,
+          );
+          return const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              Color(0xFF000000),
+              Color(0xE6000000),
+              Color(0x80000000),
+              Color(0x1A000000),
+              Color(0x00000000),
+            ],
+            stops: [0, 0.15, 0.375, 0.6, 0.75],
+          ).createShader(fade);
+        },
+        child: Center(
+          child: BtBangumiCover(
+            imageUrl: posterUrl,
+            fit: BoxFit.contain,
+            maxRequestEdge: BangumiCoverUrl.detailMaxEdge,
+            errorBuilder: (context, {err}) => const SizedBox.shrink(),
+          ),
         ),
       ),
       Positioned(
         left: 0,
         right: 0,
         bottom: 0,
-        child: Container(
-          // 底部文案压在封面图上，用整宽渐变压暗保证可读。
-          padding: const EdgeInsets.fromLTRB(24, 56, 24, 28),
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Color(0x00000000), Color(0xCC000000)],
-            ),
-          ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 28),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text(
+              Text(
                 '选择视频，开始观看',
-                style: TextStyle(color: Colors.white, fontSize: 14),
+                style: TextStyle(
+                  color: _stageForeground(context),
+                  fontSize: 14,
+                ),
               ),
               const SizedBox(height: 12),
               _buildEmptyStageActions(),
