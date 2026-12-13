@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
+ENGINE_VERSION = json.loads((ROOT / "repos/bt_download/vcpkg.json").read_text(encoding="utf-8"))["version-semver"]
 
 
 def module(name, path):
@@ -51,7 +52,7 @@ class EngineBundleTest(unittest.TestCase):
             share.mkdir(parents=True)
             (share / "copyright").write_text(f"{name} license text\n")
         (self.installed / "vcpkg/status").write_text("\n\n".join(records))
-        metadata.generate(self.runtime, self.installed, "arm64-osx", "0.4.0")
+        metadata.generate(self.runtime, self.installed, "arm64-osx", ENGINE_VERSION)
         self.contents = self.work / "番组 Today.app/Contents"
 
     def manifest(self):
@@ -63,6 +64,8 @@ class EngineBundleTest(unittest.TestCase):
     def test_metadata_contains_all_installed_dependency_licenses(self):
         sbom = json.loads((self.runtime / "sbom.spdx.json").read_text())
         self.assertEqual(sbom["spdxVersion"], "SPDX-2.3")
+        engine = next(p for p in sbom["packages"] if p["name"] == "bt_download")
+        self.assertEqual(engine["versionInfo"], ENGINE_VERSION)
         self.assertIn("boost-asio", [p["name"] for p in sbom["packages"]])
         self.assertTrue((self.runtime / "licenses/boost-asio.txt").is_file())
         self.assertEqual(self.manifest()["architecture"], "arm64")
@@ -92,19 +95,19 @@ class EngineBundleTest(unittest.TestCase):
         info.mkdir()
         inventory = info / "boost-uninstall_1.91.0_arm64-osx.list"
         inventory.write_text("arm64-osx/\narm64-osx/share/boost/\narm64-osx/share/boost/vcpkg-cmake-wrapper.cmake\narm64-osx/share/boost-uninstall/vcpkg.spdx.json\narm64-osx/share/boost-uninstall/vcpkg_abi_info.txt\n")
-        metadata.generate(self.runtime, self.installed, "arm64-osx", "0.4.0")
+        metadata.generate(self.runtime, self.installed, "arm64-osx", ENGINE_VERSION)
         sbom = json.loads((self.runtime / "sbom.spdx.json").read_text())
         package = next(p for p in sbom["packages"] if p["name"] == "boost-uninstall")
         self.assertIn("Build-only package", package["comment"])
         self.assertFalse((self.runtime / "licenses/boost-uninstall.txt").exists())
         inventory.write_text(inventory.read_text() + "arm64-osx/lib/libunexpected.a\n")
         with self.assertRaisesRegex(FileNotFoundError, "copyright"):
-            metadata.generate(self.runtime, self.installed, "arm64-osx", "0.4.0")
+            metadata.generate(self.runtime, self.installed, "arm64-osx", ENGINE_VERSION)
 
     def test_runtime_dependency_without_copyright_still_fails_metadata_generation(self):
         (self.installed / "arm64-osx/share/curl/copyright").unlink()
         with self.assertRaisesRegex(FileNotFoundError, "copyright"):
-            metadata.generate(self.runtime, self.installed, "arm64-osx", "0.4.0")
+            metadata.generate(self.runtime, self.installed, "arm64-osx", ENGINE_VERSION)
 
     @patch.object(embedding, "validate_native")
     def test_embed_is_repeatable_and_preserves_other_app_resources(self, native):
@@ -144,7 +147,7 @@ class EngineBundleTest(unittest.TestCase):
         (self.runtime / "licenses/curl.txt").unlink()
         with self.assertRaises(ValueError):
             embedding.validate_runtime(self.runtime)
-        metadata.generate(self.runtime, self.installed, "arm64-osx", "0.4.0")
+        metadata.generate(self.runtime, self.installed, "arm64-osx", ENGINE_VERSION)
         (self.runtime / "unbundled.dylib").write_bytes(b"external")
         with self.assertRaisesRegex(ValueError, "unlisted"):
             embedding.validate_runtime(self.runtime)
