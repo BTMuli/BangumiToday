@@ -2,6 +2,7 @@ part of '../download_page.dart';
 
 class _DownloadSubjectGroup extends StatelessWidget {
   const _DownloadSubjectGroup({
+    required this.tabIndex,
     required this.group,
     required this.selectionMode,
     required this.selectedIds,
@@ -9,6 +10,7 @@ class _DownloadSubjectGroup extends StatelessWidget {
     required this.onToggleGroupSelect,
   });
 
+  final int tabIndex;
   final DownloadTaskGroup group;
   final bool selectionMode;
   final Set<String> selectedIds;
@@ -49,6 +51,7 @@ class _DownloadSubjectGroup extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _DownloadSubjectHeader(
+                  tabIndex: tabIndex,
                   group: group,
                   expanded: true,
                   loadSubject: loadSubject,
@@ -115,6 +118,7 @@ class _DownloadSubjectGroup extends StatelessWidget {
 
 class _DownloadSubjectHeader extends ConsumerWidget {
   const _DownloadSubjectHeader({
+    required this.tabIndex,
     required this.group,
     required this.expanded,
     this.loadSubject = true,
@@ -122,6 +126,7 @@ class _DownloadSubjectHeader extends ConsumerWidget {
     this.onToggleGroupSelect,
   });
 
+  final int tabIndex;
   final DownloadTaskGroup group;
   final bool expanded;
   final bool loadSubject;
@@ -176,7 +181,7 @@ class _DownloadSubjectHeader extends ConsumerWidget {
       onPressed: selectionMode
           ? toggleSelection
           : () => ref
-                .read(downloadCollapsedSubjectsProvider.notifier)
+                .read(downloadCollapsedSubjectsProvider(tabIndex).notifier)
                 .toggle(subjectId),
       builder: (context, states) => DownloadRateBackground(
         taskIds: [for (var task in tasks) task.id],

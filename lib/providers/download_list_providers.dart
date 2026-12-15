@@ -1,12 +1,12 @@
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-/// 按条目记录折叠状态，仅在本次运行期间保留。
+/// 每个下载标签页独立记录折叠的条目，仅在本次运行期间保留。
 ///
 /// 不自动释放，避免滚动回收、搜索过滤和页面切换重置用户的选择。
 final downloadCollapsedSubjectsProvider =
-    NotifierProvider<DownloadCollapsedSubjects, Set<int>>(
-      DownloadCollapsedSubjects.new,
+    NotifierProvider.family<DownloadCollapsedSubjects, Set<int>, int>(
+      (tabIndex) => DownloadCollapsedSubjects(),
     );
 
 class DownloadCollapsedSubjects extends Notifier<Set<int>> {

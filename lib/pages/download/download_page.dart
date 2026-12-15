@@ -566,7 +566,7 @@ class _DownloadTaskPane extends ConsumerWidget {
     // 批量选择只临时展开，不改变用户记录的折叠状态。
     var collapsed = selecting
         ? const <int>{}
-        : ref.watch(downloadCollapsedSubjectsProvider);
+        : ref.watch(downloadCollapsedSubjectsProvider(tabIndex));
     var slivers = <Widget>[];
     var start = 0;
     for (var index = 0; index < groups.length; index++) {
@@ -580,6 +580,7 @@ class _DownloadTaskPane extends ConsumerWidget {
           key: ValueKey(group.key),
           padding: const EdgeInsets.only(top: 14),
           sliver: _DownloadSubjectGroup(
+            tabIndex: tabIndex,
             group: group,
             selectionMode: selecting,
             selectedIds: selectedIds,
@@ -632,6 +633,7 @@ class _DownloadTaskPane extends ConsumerWidget {
                   child: ClipRRect(
                     borderRadius: BTRadius.largeBR,
                     child: _DownloadSubjectHeader(
+                      tabIndex: tabIndex,
                       group: group,
                       expanded: false,
                     ),
