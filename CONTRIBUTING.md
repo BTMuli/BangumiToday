@@ -131,6 +131,24 @@ share native fullscreen. Closing the player saves progress, stops playback and
 hides it. Native changes require a rebuild and restart for manual acceptance;
 the agent has not launched or driven the app to verify this behavior.
 
+## Local build and installation
+
+Prepare the host toolchain and configuration, quit any running copy of the app,
+then run [`dev_build.ps1`](./dev_build.ps1) from the repository root. It builds
+and verifies a Release package for the host OS, then installs it without launching it.
+
+```powershell
+./dev_build.ps1
+./dev_build.ps1 -SkipInstall
+./dev_build.ps1 -EngineRuntimePath "/path/to/runtime"
+```
+
+Use `-SkipInstall` for packaging only or `-EngineRuntimePath` to reuse a complete
+download engine runtime for the host. See below for Windows MSIX signing and
+version settings. On Apple Silicon Macs, use PowerShell 7 with
+`pwsh -File ./dev_build.ps1` or run `./scripts/build_macos.sh --release --install`
+directly. macOS uses `.dart-define.json` and needs no Windows signing settings.
+
 ## macOS local builds and verification
 
 With the toolchain, pinned submodule and `.dart-define.json` prepared, run:
@@ -149,7 +167,10 @@ Debug apps also use the Release engine. See `--help` for all options.
 Outputs are under `build/macos/Build/Products/{Release,Debug}/bangumi_today.app`.
 After bundle verification, Release builds create and verify
 `build/macos/BangumiToday_macos_arm64.dmg`. Open the image and drag
-`bangumi_today.app` to `Applications` to install. Use `--no-dmg` to skip packaging.
+`bangumi_today.app` to `Applications` to install. Alternatively, `--install` installs
+the verified Release app directly. First installs use `/Applications` when writable
+and `~/Applications` otherwise. Updates replace an existing app in place only if
+its name and bundle ID match and it is no longer running. Use `--no-dmg` to skip packaging.
 Debug builds always skip it. The app retains its local signature. Developer ID
 signing and Apple notarization remain pending.
 
@@ -284,9 +305,12 @@ and the four-part `MSIX_VERSION` from the ignored `.env`, and uses `BTMuli.pfx`.
 OAuth values come from `.dart-define.json` when it exists, otherwise from `.env`.
 It prepares playback resources, builds or reuses the engine, verifies the bundle
 and creates `BangumiToday_dev_<MSIX_VERSION>.msix` in the project root.
-`-SkipInstall -SkipFirewallRule` skips its installation
-prompt and firewall registration. Temporary `build_config.json` is removed in
-`finally`.
+If the installed version matches, the script increments the revision in `.env`
+automatically. Use `-SelectVersion` to choose the increment interactively.
+Versions below the installed version are rejected. Successful installations
+register the download engine firewall rule unless `-SkipFirewallRule` is set.
+`-SkipInstall` also skips firewall registration. Temporary `build_config.json`
+is removed in `finally`.
 
 The [`v*.*.*` tag workflow](./.github/workflows/release.yml) builds the Windows
 ZIP, MSIX and Store-MSIX packages and `BangumiToday_<tag>_macos_arm64.dmg` in

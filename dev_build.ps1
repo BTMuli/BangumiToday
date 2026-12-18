@@ -1,10 +1,25 @@
+<#
+.SYNOPSIS
+Build, verify and install a local Release package on Windows or Apple Silicon macOS.
+.PARAMETER EngineRuntimePath
+Reuse a complete bt_download runtime for the host platform.
+.PARAMETER SkipInstall
+Create the MSIX or DMG without installing it or registering a firewall rule.
+.PARAMETER SkipFirewallRule
+Skip the Windows download engine firewall rule.
+.PARAMETER SelectVersion
+On Windows, choose the next MSIX version interactively when the installed
+version matches .env. By default only the revision is incremented.
+#>
 [CmdletBinding()]
 param(
     [string]$EngineRuntimePath,
 
     [switch]$SkipInstall,
 
-    [switch]$SkipFirewallRule
+    [switch]$SkipFirewallRule,
+
+    [switch]$SelectVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -85,7 +100,7 @@ function Set-DotEnvValue {
     )
 
     $content = [IO.File]::ReadAllText($Path)
-    $pattern = "(?m)^\s*$([regex]::Escape($Name))\s*=.*$"
+    $pattern = "(?m)^[ \t]*$([regex]::Escape($Name))[ \t]*=[^\r\n]*"
     if (-not [regex]::IsMatch($content, $pattern)) {
         throw "Missing $Name in $Path"
     }
@@ -386,6 +401,24 @@ Write-Output 'OK'
 $projectRoot = $PSScriptRoot
 $envPath = Join-Path $projectRoot '.env'
 $dartInputPath = Join-Path $projectRoot '.dart-define.json'
+
+# Windows PowerShell 5.1 does not define the PowerShell Core platform flags.
+if ($PSVersionTable.PSEdition -ne 'Desktop' -and -not $IsWindows) {
+    if (-not $IsMacOS) {
+        throw 'Local builds require Windows or Apple Silicon macOS.'
+    }
+    $buildArguments = @((Join-Path $projectRoot 'scripts/build_macos.sh'), '--release')
+    if ($EngineRuntimePath) {
+        $buildArguments += @('--runtime-dir', $EngineRuntimePath)
+    }
+    if (-not $SkipInstall) {
+        $buildArguments += '--install'
+    }
+    Invoke-NativeCommand -FilePath '/bin/bash' -Arguments $buildArguments `
+        -Description 'Building BangumiToday for macOS...'
+    return
+}
+
 $engineSourcePath = Join-Path $projectRoot 'repos\bt_download'
 $bundlePath = Join-Path $projectRoot 'build\windows\x64\runner\Release'
 $verifyScriptPath = Join-Path $projectRoot `
@@ -431,7 +464,15 @@ if ($version -lt $installedVersion) {
 }
 
 if ($version -eq $installedVersion) {
-    $selectedVersion = Select-MsixVersionIncrement -CurrentVersion $version
+    $selectedVersion = if ($SelectVersion) {
+        Select-MsixVersionIncrement -CurrentVersion $version
+    }
+    elseif ($version.Revision -ge 65535) {
+        throw 'MSIX revision is at its limit. Increase MSIX_VERSION in .env.'
+    }
+    else {
+        [version]::new($version.Major, $version.Minor, $version.Build, $version.Revision + 1)
+    }
     if ($null -eq $selectedVersion) {
         Write-Output 'Build cancelled.'
         return
@@ -511,31 +552,22 @@ try {
     }
     Write-Output "Created MSIX: $msixPath"
 
-    $installedThisRun = $false
-    if (-not $SkipInstall) {
-        $install = Read-Host 'Install the new package? (y/n)'
-        if ($install -eq 'y') {
-            Write-Output "Installing BangumiToday $version..."
-            Add-AppxPackage -Path $msixPath
-            Write-Output "Installed BangumiToday $version."
-            $installedThisRun = $true
-        }
+    if ($SkipInstall) {
+        return
     }
 
+    Write-Output "Installing BangumiToday $version..."
+    Add-AppxPackage -Path $msixPath
+    $installedPackage = Get-AppxPackage -Name 'BangumiToday'
+    if (-not $installedPackage -or [version]$installedPackage.Version -ne $version) {
+        throw "Could not verify installation of BangumiToday $version."
+    }
+    Write-Output "Installed BangumiToday $version."
+
     if (-not $SkipFirewallRule) {
-        $installedPackage = Get-AppxPackage -Name 'BangumiToday'
-        if ($null -eq $installedPackage) {
-            Write-Warning `
-                'BangumiToday is not installed; skipping firewall rule registration.'
-        }
-        elseif (-not $installedThisRun) {
-            Write-Output 'The package was not installed by this build; skipping firewall rule registration.'
-        }
-        else {
-            $installedEnginePath = Join-Path `
-                $installedPackage.InstallLocation 'bt_download\bt_download.exe'
-            Register-FirewallRule -EngineExecutablePath $installedEnginePath
-        }
+        $installedEnginePath = Join-Path `
+            $installedPackage.InstallLocation 'bt_download\bt_download.exe'
+        Register-FirewallRule -EngineExecutablePath $installedEnginePath
     }
 }
 finally {

@@ -9,6 +9,7 @@ Usage: VCPKG_ROOT=/path/to/vcpkg ./scripts/build_macos.sh [options]
   --debug                       Build Debug instead of Release
   --release                     Build Release and package a DMG (default)
   --no-dmg                      Skip DMG packaging (Debug always skips it)
+  --install                     Install the verified Release app locally
   --runtime-dir DIR             Reuse a complete engine runtime; do not build it
   --skip-engine                 Reuse BT_DOWNLOAD_RUNTIME_DIR or the default runtime
   --dart-define-from-file FILE  Use this JSON config (default: .dart-define.json)
@@ -44,6 +45,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_dir="$(cd "$script_dir/.." && pwd)"
 mode=release
 package_dmg=true
+install_app=false
 skip_engine=false
 runtime_dir="${BT_DOWNLOAD_RUNTIME_DIR:-}"
 [[ -z "$runtime_dir" ]] || skip_engine=true
@@ -58,6 +60,7 @@ while [[ "$#" -gt 0 ]]; do
     --debug) mode=debug; shift ;;
     --release) mode=release; shift ;;
     --no-dmg) package_dmg=false; shift ;;
+    --install) install_app=true; shift ;;
     --runtime-dir)
       need_value "$@"
       runtime_dir="$2"
@@ -89,6 +92,8 @@ while [[ "$#" -gt 0 ]]; do
   esac
 done
 
+[[ "$install_app" == false || "$mode" == release ]] ||
+  fail '--install requires a Release build.'
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] ||
   fail 'Run this script natively on Apple Silicon macOS (not through Rosetta).'
 for required_tool in flutter python3 xcrun; do
@@ -226,5 +231,8 @@ if [[ "$mode" == release && "$package_dmg" == true ]]; then
   # Keep the previous image intact if creation or verification fails.
   mv -f "$staging/package.dmg" "$dmg_path"
   echo "Verified DMG: $dmg_path"
+fi
+if [[ "$install_app" == true ]]; then
+  python3 "$script_dir/install_macos_app.py" "$app_path" "$manifest_file"
 fi
 echo 'Developer ID signing and notarization are still required for distribution.'

@@ -38,13 +38,19 @@ Before committing, run locally:
 
 ## Release build (local: `dev_build.ps1`)
 
-1. Reads `.env` for sign secret and version; refuses to build lower than the installed version and prompts to bump `MSIX_VERSION` when equal.
+The script detects the host and installs the verified Release build by default. Use `-SkipInstall` for packaging only or `-EngineRuntimePath <dir>` to reuse a complete native runtime.
+
+On Apple Silicon macOS, `pwsh -File ./dev_build.ps1` delegates to `scripts/build_macos.sh --release --install` with `.dart-define.json`. The shell entry point also works without PowerShell. It verifies the app and DMG before installation. Existing installations are replaced in place after checking the staged copy. First installs prefer `/Applications` and fall back to `~/Applications` when necessary.
+
+On Windows:
+
+1. Reads `.env` for sign secret and version. Rejects lower versions and increments the revision of `MSIX_VERSION` on equality. Use `-SelectVersion` for interactive selection.
 2. Writes a temporary `build_config.json` with app id/secret (removed in `finally`).
 3. Builds `repos/bt_download` via CMake preset `windows-x64-release` and installs the runtime (reuse an existing runtime with `-EngineRuntimePath <dir>`). Engine tests are opt-in and stay out of this path: the shipped presets force `BT_DOWNLOAD_BUILD_TESTS=OFF`, so neither `dev_build.ps1` nor `release.yml` builds or runs them. Run them by hand with `cmake --preset windows-x64-debug-tests && cmake --build --preset windows-x64-debug-tests && ctest --preset windows-x64-debug-tests`.
 4. Sets `BT_DOWNLOAD_RUNTIME_DIR`, then `flutter build windows --release --dart-define-from-file=build_config.json`.
 5. Verifies the bundle with `scripts/verify_windows_bundle.ps1` (exe present, `bt_download/` runtime files + SPDX-2.3 SBOM, and optional SHA-256 parity against the source runtime).
 6. `scripts/package_windows_msix.ps1` stages the App Installer configuration and calls `msix:create` with the final four-part version and the signing certificate. It produces `BangumiToday_dev_<v>.msix` in the project root.
-7. Optionally installs via `Add-AppxPackage` and registers the firewall rule.
+7. Unless `-SkipInstall` is set, installs via `Add-AppxPackage`, verifies the installed version and registers the firewall rule (unless `-SkipFirewallRule` is set).
 
 ## CI release (`.github/workflows/release.yml`)
 
