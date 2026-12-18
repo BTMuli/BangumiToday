@@ -315,7 +315,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "echo \"$PRODUCT_NAME.app\" > \"$PROJECT_DIR\"/Flutter/ephemeral/.app_filename && \"$FLUTTER_ROOT\"/packages/flutter_tools/bin/macos_assemble.sh embed\n";
+			shellScript = "set -e\nif [ \"$CONFIGURATION\" = Release ]; then\n  # The prebuilt Flutter engine carries a host-only rpath. Remove it from the build copy before Flutter embeds and signs it.\n  framework=\"$BUILT_PRODUCTS_DIR/FlutterMacOS.framework/Versions/A/FlutterMacOS\"\n  load_commands=\"$(/usr/bin/otool -l \"$framework\")\"\n  if printf '%s\\n' \"$load_commands\" | /usr/bin/grep -Fq 'path /usr/local/lib/. (offset '; then\n    /usr/bin/install_name_tool -delete_rpath '/usr/local/lib/.' \"$framework\"\n  fi\nfi\necho \"$PRODUCT_NAME.app\" > \"$PROJECT_DIR\"/Flutter/ephemeral/.app_filename && \"$FLUTTER_ROOT\"/packages/flutter_tools/bin/macos_assemble.sh embed\n";
 		};
 		33CC111E2044C6BF0003C045 /* ShellScript */ = {
 			isa = PBXShellScriptBuildPhase;
