@@ -1,4 +1,4 @@
-const btEngineProtocolVersion = '1.10';
+const btEngineProtocolVersion = '1.11';
 const btEngineMaxProtocolFrameBytes = 1024 * 1024;
 
 T? _requiredNullable<T>(Map<String, dynamic> json, String key) {
@@ -78,6 +78,7 @@ class BtTaskSnapshot {
     required this.seedStopReason,
     required this.pauseReason,
     required this.progress,
+    required this.checkingProgress,
     required this.downloadRate,
     required this.uploadRate,
     required this.peers,
@@ -87,6 +88,12 @@ class BtTaskSnapshot {
   });
 
   factory BtTaskSnapshot.fromJson(Map<String, dynamic> json) {
+    var checkingProgress = (json['checkingProgress'] as num).toDouble();
+    if (!checkingProgress.isFinite ||
+        checkingProgress < 0 ||
+        checkingProgress > 1) {
+      throw const FormatException('checkingProgress 必须在 0 到 1 之间');
+    }
     var downloadMilliseconds = json['downloadMilliseconds'] as int;
     if (downloadMilliseconds < 0) {
       throw const FormatException('downloadMilliseconds 必须是非负整数');
@@ -113,6 +120,7 @@ class BtTaskSnapshot {
       seedStopReason: json['seedStopReason'] as String?,
       pauseReason: json['pauseReason'] as String?,
       progress: (json['progress'] as num?)?.toDouble() ?? 0,
+      checkingProgress: checkingProgress,
       downloadRate: (json['downloadRate'] as num?)?.toInt() ?? 0,
       uploadRate: (json['uploadRate'] as num?)?.toInt() ?? 0,
       peers: (json['peers'] as num?)?.toInt() ?? 0,
@@ -148,6 +156,7 @@ class BtTaskSnapshot {
   final String? seedStopReason;
   final String? pauseReason;
   final double progress;
+  final double checkingProgress;
   final int downloadRate;
   final int uploadRate;
   final int peers;
@@ -201,6 +210,7 @@ class BtTaskSnapshot {
         seedStopReason == other.seedStopReason &&
         pauseReason == other.pauseReason &&
         progress == other.progress &&
+        checkingProgress == other.checkingProgress &&
         downloadRate == other.downloadRate &&
         uploadRate == other.uploadRate &&
         peers == other.peers &&
@@ -232,6 +242,7 @@ class BtTaskSnapshot {
       seedStopReason,
       pauseReason,
       progress,
+      checkingProgress,
       downloadRate,
       uploadRate,
       peers,

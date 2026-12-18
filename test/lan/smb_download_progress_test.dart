@@ -30,6 +30,7 @@ BtTaskSnapshot _task(String directory, String state) =>
       'totalBytes': 332,
       'downloadedBytes': 157,
       'downloadMilliseconds': 0,
+      'checkingProgress': 0,
     });
 
 void main() {

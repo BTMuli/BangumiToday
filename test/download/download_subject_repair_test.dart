@@ -308,6 +308,7 @@ void main() {
           'uploadEnabled': true,
           'savePath': r'C:\Downloads',
           'downloadMilliseconds': 0,
+          'checkingProgress': 0,
         }),
     ];
     var groups = groupDownloadTasks(tasks, {

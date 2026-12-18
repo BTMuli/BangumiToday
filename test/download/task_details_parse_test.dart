@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 // Project imports:
 import 'package:bangumi_today/core/services/bt_engine/protocol.dart';
+import 'package:bangumi_today/pages/download/download_task_helpers.dart';
 
 Map<String, dynamic> _taskJson() => {
   'id': 't1',
@@ -12,6 +13,7 @@ Map<String, dynamic> _taskJson() => {
   'uploadEnabled': true,
   'savePath': r'C:\Downloads',
   'downloadMilliseconds': 1000,
+  'checkingProgress': 0,
   'totalBytes': 100,
   'downloadedBytes': 40,
 };
@@ -44,6 +46,30 @@ Map<String, dynamic> _detailsJson() => {
 };
 
 void main() {
+  test('校验进度独立刷新，保留下载进度', () {
+    var json = _taskJson()
+      ..['state'] = 'checking'
+      ..['progress'] = 0.4
+      ..['checkingProgress'] = 0.125;
+    var task = BtTaskSnapshot.fromJson(json);
+    expect(task.progress, 0.4);
+    expect(downloadTaskStateLabel(task), '校验中 12.5%');
+    json['checkingProgress'] = 0.25;
+    expect(BtTaskSnapshot.fromJson(json), isNot(task));
+    json['state'] = 'downloading';
+    json['checkingProgress'] = 0;
+    expect(downloadTaskStateLabel(BtTaskSnapshot.fromJson(json)), '下载中');
+  });
+
+  test('校验进度必须存在且在有效范围内', () {
+    var json = _taskJson()..remove('checkingProgress');
+    expect(() => BtTaskSnapshot.fromJson(json), throwsA(isA<TypeError>()));
+    for (var value in [-0.01, 1.01, double.nan]) {
+      json['checkingProgress'] = value;
+      expect(() => BtTaskSnapshot.fromJson(json), throwsFormatException);
+    }
+  });
+
   test('BtTaskDetails.fromJson 解析任务与文件计数', () {
     var details = BtTaskDetails.fromJson(_detailsJson());
     expect(details.task.id, 't1');

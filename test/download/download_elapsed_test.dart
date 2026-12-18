@@ -12,6 +12,7 @@ Map<String, dynamic> _task(String id, int elapsed) => {
   'uploadEnabled': true,
   'savePath': r'C:\Downloads',
   'downloadMilliseconds': elapsed,
+  'checkingProgress': 0,
 };
 
 void main() {

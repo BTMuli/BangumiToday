@@ -4,6 +4,21 @@ import 'package:flutter/foundation.dart';
 // Project imports:
 import '../../core/services/bt_engine/protocol.dart';
 
+String downloadTaskStateLabel(BtTaskSnapshot task) {
+  return switch (task.state) {
+    'metadata' => '获取元数据',
+    'checking' => '校验中 ${(task.checkingProgress * 100).toStringAsFixed(1)}%',
+    'queued' => '排队中',
+    'downloading' => '下载中',
+    'seeding' => '做种中',
+    'paused' => '已暂停',
+    'stopped' => '已停止',
+    'completed' => '已完成',
+    'error' => '发生错误',
+    _ => task.state,
+  };
+}
+
 class DownloadTaskGroup {
   DownloadTaskGroup({
     required this.subjectId,

@@ -19,6 +19,7 @@ Map<String, dynamic> _task({
   'uploadEnabled': true,
   'savePath': r'C:\Downloads',
   'downloadMilliseconds': 1000,
+  'checkingProgress': 0,
   'downloadRate': downloadRate,
   'uploadRate': 0,
   'downloadedBytes': downloadedBytes,
