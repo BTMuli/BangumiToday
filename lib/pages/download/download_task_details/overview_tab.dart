@@ -23,7 +23,7 @@ class _OverviewTab extends StatelessWidget {
             title: '基本信息',
             child: Column(
               children: [
-                _DetailRow(label: '任务状态', value: _stateLabel(task.state)),
+                _DetailRow(label: '任务状态', value: downloadTaskStateLabel(task)),
                 _DetailRow(
                   label: '下载耗时',
                   value: _durationLabel(task.downloadMilliseconds ~/ 1000),

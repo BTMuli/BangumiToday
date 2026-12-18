@@ -731,21 +731,6 @@ IconData _taskStateIcon(String state) {
   };
 }
 
-String _stateLabel(String state) {
-  return switch (state) {
-    'metadata' => '获取元数据',
-    'checking' => '校验中',
-    'queued' => '排队中',
-    'downloading' => '下载中',
-    'seeding' => '做种中',
-    'paused' => '已暂停',
-    'stopped' => '已停止',
-    'completed' => '已完成',
-    'error' => '发生错误',
-    _ => state,
-  };
-}
-
 String _etaLabel(BtTaskSnapshot task) {
   var seconds = downloadTaskRemainingSeconds(task);
   return seconds == null ? '—' : formatDownloadDuration(seconds);

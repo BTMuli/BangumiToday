@@ -23,6 +23,7 @@ import '../../ui/bt_infobar.dart';
 import '../playback/playback_actions.dart';
 import 'download_file_pager.dart';
 import 'download_file_rates.dart';
+import 'download_task_helpers.dart';
 
 part 'download_task_details/empty_state.dart';
 part 'download_task_details/files_tab.dart';
@@ -768,7 +769,7 @@ class _DetailsHero extends StatelessWidget {
                 ),
               ),
               SizedBox(width: 10),
-              _StateBadge(state: task.state, color: color),
+              _StateBadge(label: downloadTaskStateLabel(task), color: color),
             ],
           ),
           SizedBox(height: 16),
@@ -935,9 +936,9 @@ class _HeroMetric extends StatelessWidget {
 }
 
 class _StateBadge extends StatelessWidget {
-  const _StateBadge({required this.state, required this.color});
+  const _StateBadge({required this.label, required this.color});
 
-  final String state;
+  final String label;
   final Color color;
 
   @override
@@ -950,7 +951,7 @@ class _StateBadge extends StatelessWidget {
         border: Border.all(color: color.withValues(alpha: 0.2)),
       ),
       child: Text(
-        _stateLabel(state),
+        label,
         style: BTTypography.caption(
           context,
         ).copyWith(color: color, fontWeight: FontWeight.w600),
@@ -1021,21 +1022,6 @@ IconData _taskStateIcon(String state) {
     'error' => FluentIcons.error,
     'metadata' || 'checking' => FluentIcons.processing,
     _ => FluentIcons.clock,
-  };
-}
-
-String _stateLabel(String state) {
-  return switch (state) {
-    'metadata' => '获取元数据',
-    'checking' => '校验中',
-    'queued' => '排队中',
-    'downloading' => '下载中',
-    'seeding' => '做种中',
-    'paused' => '已暂停',
-    'stopped' => '已停止',
-    'completed' => '已完成',
-    'error' => '发生错误',
-    _ => state,
   };
 }
 

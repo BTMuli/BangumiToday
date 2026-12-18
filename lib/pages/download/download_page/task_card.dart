@@ -118,7 +118,7 @@ class _DownloadTaskCard extends StatelessWidget {
                             ),
                             SizedBox(width: 12),
                             _TaskStateBadge(
-                              state: task.state,
+                              label: downloadTaskStateLabel(task),
                               color: stateColor,
                             ),
                             if (!selectionMode &&
@@ -371,9 +371,9 @@ class _TaskCover extends StatelessWidget {
 }
 
 class _TaskStateBadge extends StatelessWidget {
-  const _TaskStateBadge({required this.state, required this.color});
+  const _TaskStateBadge({required this.label, required this.color});
 
-  final String state;
+  final String label;
   final Color color;
 
   @override
@@ -386,7 +386,7 @@ class _TaskStateBadge extends StatelessWidget {
         border: Border.all(color: color.withValues(alpha: 0.2)),
       ),
       child: Text(
-        _stateLabel(state),
+        label,
         style: BTTypography.caption(
           context,
         ).copyWith(color: color, fontWeight: FontWeight.w600),
