@@ -302,7 +302,10 @@ class PlaybackTensorRtResources {
         : !status.hasSamePresentation(native);
     if (status == null) _cancellingBuild = false;
     var previous = native;
-    if (status == null || status.compiling) {
+    // The upscaler handles frame failures. A successful engine build may
+    // still have a completion notice and log when the first frame arrives.
+    var inferenceFailed = status?.phase == 'inference_failed';
+    if (status == null || status.compiling || inferenceFailed) {
       _buildNoticeTimer?.cancel();
       _buildCompleted = false;
       _noticeDismissed = false;
@@ -318,11 +321,14 @@ class PlaybackTensorRtResources {
       _buildCompleted = true;
       _holdBuildNotice(const Duration(seconds: 8));
     }
-    if (status?.buildLog.isNotEmpty == true) {
+    if (inferenceFailed) {
+      _buildLog = '';
+      _buildLines = const [];
+    } else if (status?.buildLog.isNotEmpty == true) {
       if (_buildLog != status!.buildLog) _buildLines = const [];
       _buildLog = status.buildLog;
     }
-    if (status?.buildLines.isNotEmpty == true) {
+    if (!inferenceFailed && status?.buildLines.isNotEmpty == true) {
       _buildLines = status!.buildLines;
     }
     if (status?.phase == 'resources_missing') {

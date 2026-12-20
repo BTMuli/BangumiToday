@@ -1165,13 +1165,13 @@ class PlaybackUpscaler {
       janaiStatus = status;
       if (presentationChanged) onChanged();
       if (status != null &&
-          (status.phase == 'failed' ||
+          (status.failed ||
               (status.active && status.backend != backend.janaiBackendName))) {
         if (status.reason == _nativeFrameBudgetFailure) {
           _performanceFailureRate = _dropMonitor.rate;
         }
         _lastFailure = StateError(
-          status.phase == 'failed' && status.reason.isNotEmpty
+          status.failed && status.reason.isNotEmpty
               ? status.reason
               : 'AI 超分后端与当前播放配置不一致',
         );

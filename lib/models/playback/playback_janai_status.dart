@@ -37,6 +37,7 @@ class PlaybackJanaiStatus {
   final double predictionMilliseconds;
   bool get preparing => phase == 'preparing';
   bool get compiling => preparing && buildRequired;
+  bool get failed => phase == 'failed' || phase == 'inference_failed';
   bool get active => phase == 'active' && frames > 0;
 
   /// Counters and GPU timings are sampled by the OSD's own timer. Only changes
@@ -98,6 +99,7 @@ class PlaybackJanaiStatus {
           'configured',
           'active',
           'failed',
+          'inference_failed',
           'passthrough',
         ].contains(fields['phase']) ||
         ![

@@ -429,7 +429,8 @@ void PublishStats(aji_ctx& state, const char* phase, bool force) noexcept try {
   // exception, including when the user's writable directory is unavailable.
 }
 
-int Fail(aji_ctx* state, const char* reason) noexcept {
+int Fail(aji_ctx* state, const char* reason,
+         const char* phase = "inference_failed") noexcept {
   if (state) {
     try {
       std::lock_guard<std::mutex> lock(state->mutex);
@@ -437,7 +438,7 @@ int Fail(aji_ctx* state, const char* reason) noexcept {
       state->status_reason = reason;
       state->last_error = reason;
       state->Log(kLogError, reason);
-      PublishStats(*state, "failed", true);
+      PublishStats(*state, phase, true);
     } catch (...) {
     }
   }
@@ -559,9 +560,9 @@ AJI_EXPORT int aji_set_slot(aji_ctx* c, int slot) try {
          "Shim slot set to " + std::to_string(slot));
   return AJI_OK;
 } catch (const std::exception& error) {
-  return Fail(c, error.what());
+  return Fail(c, error.what(), "failed");
 } catch (...) {
-  return Fail(c, "Unexpected slot configuration failure");
+  return Fail(c, "Unexpected slot configuration failure", "failed");
 }
 
 AJI_EXPORT int aji_configure(aji_ctx* c, int w, int h, double fps, int* out_w,
@@ -702,9 +703,9 @@ AJI_EXPORT int aji_configure(aji_ctx* c, int w, int h, double fps, int* out_w,
   PublishStats(*c, "configured", true);
   return 1;
 } catch (const std::exception& error) {
-  return Fail(c, error.what());
+  return Fail(c, error.what(), "failed");
 } catch (...) {
-  return Fail(c, "Unexpected pipeline configuration failure");
+  return Fail(c, "Unexpected pipeline configuration failure", "failed");
 }
 
 AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
@@ -721,21 +722,21 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
     c->status_reason = "不支持的帧格式";
     c->Log(kLogError,
            "Unsupported frame format: " + std::to_string(in->format));
-    PublishStats(*c, "failed", true);
+    PublishStats(*c, "inference_failed", true);
     return AJI_ERR_FORMAT;
   }
   const auto matrix = ToColorMatrix(in->matrix);
   if (matrix == ColorMatrix::kNone || in->range != AJI_RANGE_LIMITED) {
     c->status_reason = "AI 超分仅支持 BT.601 或 BT.709 有限范围视频";
     c->Log(kLogError, c->status_reason);
-    PublishStats(*c, "failed", true);
+    PublishStats(*c, "inference_failed", true);
     return AJI_ERR_FORMAT;
   }
   if (in->width != c->width || in->height != c->height ||
       out->width != c->width * 2 || out->height != c->height * 2) {
     c->status_reason = "帧尺寸与配置不一致";
     c->Log(kLogError, "Frame dimensions do not match the configured stream");
-    PublishStats(*c, "failed", true);
+    PublishStats(*c, "inference_failed", true);
     return AJI_ERR_SHAPE;
   }
   auto* input_texture = static_cast<ID3D11Texture2D*>(in->plane[0]);
@@ -780,7 +781,7 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
     if (!c->pipeline) {
       c->status_reason = reason;
       c->Log(kLogError, "Cannot prepare the shim pipeline: " + reason);
-      PublishStats(*c, "failed", true);
+      PublishStats(*c, "inference_failed", true);
       return AJI_ERR_ENGINE;
     }
     c->pipeline_format = format;
@@ -797,14 +798,14 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
     ++c->frames_failed;
     c->status_reason = error.what();
     c->Log(kLogError, std::string("Inference failed: ") + error.what());
-    PublishStats(*c, "failed", true);
+    PublishStats(*c, "inference_failed", true);
     return AJI_ERR;
   }
   ++c->frames_inferred;
   if (c->pipeline->fallback_recommended()) {
     c->status_reason = "AnimeJaNai exceeded the frame budget for three windows";
     c->Log(kLogError, c->status_reason);
-    PublishStats(*c, "failed", true);
+    PublishStats(*c, "inference_failed", true);
     return AJI_ERR_ENGINE;
   }
   c->status_reason.clear();
