@@ -6,13 +6,95 @@ import 'package:flutter_test/flutter_test.dart';
 
 // Project imports:
 import 'package:bangumi_today/core/services/playback_upscaler.dart';
+import 'package:bangumi_today/models/playback/playback_export.dart';
 import 'package:bangumi_today/models/playback/playback_janai_frame_rate.dart';
 import 'package:bangumi_today/models/playback/playback_janai_status.dart';
 import 'package:bangumi_today/models/playback/playback_upscale.dart';
 
 const _budgetFailure = 'AnimeJaNai exceeded the frame budget for three windows';
 
+PlaybackVideoSource _dvd({
+  String? matrix = 'bt.601',
+  String levels = 'limited',
+}) => playbackVideoSource(
+  width: 853,
+  height: 480,
+  pixelWidth: 720,
+  pixelHeight: 480,
+  gamma: 'bt.1886',
+  colorMatrix: matrix,
+  colorLevels: levels,
+)!;
+
 void main() {
+  test('BT.601 有限范围 DVD 用解码尺寸准备引擎，按显示比例播放和导出', () async {
+    var backend = _Backend();
+    var upscaler = _createUpscaler(backend);
+    upscaler.source(_dvd());
+    await _enableQuality(upscaler, backend);
+    expect(backend.preparedSource, _dvd());
+    expect(upscaler.plan.output, (width: 1919, height: 1080));
+    expect(upscaler.warning, isNull);
+    expect(
+      playbackExportSize(
+        _dvd(),
+        PlaybackUpscaleMode.janaiQuality,
+        PlaybackExportResolution.qhd,
+      ),
+      (width: 2558, height: 1440),
+    );
+  });
+
+  test('等待解码色彩，拒绝全范围和 BT.2020，不误编译，同尺寸兼容片源自动恢复', () async {
+    var backend = _Backend();
+    var upscaler = _createUpscaler(backend);
+    upscaler.source(_dvd(matrix: null));
+    upscaler.preferences(PlaybackUpscaleMode.janaiSmooth);
+    await _settle();
+    expect(upscaler.plan.reason, contains('等待确认'));
+    expect(upscaler.warning, isNull);
+    for (var source in [_dvd(levels: 'full'), _dvd(matrix: 'bt.2020-ncl')]) {
+      upscaler.source(source);
+      await _settle();
+      expect(upscaler.warning, contains(source.colorMatrix!.toUpperCase()));
+      expect(upscaler.selectedMode, PlaybackUpscaleMode.off);
+      expect(upscaler.restorableMode, isNull);
+      expect(backend.preparations, isEmpty);
+      expect(backend.installs, isEmpty);
+      expect(
+        playbackUpscaleSourceUnavailable(
+          source,
+          PlaybackUpscaleMode.high,
+          janaiBackend: PlaybackJanaiBackend.tensorrt,
+        ),
+        isNull,
+      );
+      expect(
+        () => playbackExportSize(
+          source,
+          PlaybackUpscaleMode.janaiSmooth,
+          PlaybackExportResolution.qhd,
+        ),
+        throwsStateError,
+      );
+    }
+    upscaler.source(_dvd(matrix: 'BT.709'));
+    await _until(() => backend.preparations.isNotEmpty);
+    backend.preparations.single.complete();
+    await _until(() => backend.installedSlot == 1);
+    expect(upscaler.warning, isNull);
+  });
+
+  test('Core ML 仍只接受 BT.709 有限范围', () async {
+    var backend = _Backend()..coreMl = true;
+    var upscaler = _createUpscaler(backend);
+    upscaler.source(_dvd());
+    upscaler.preferences(PlaybackUpscaleMode.janaiQuality);
+    await _settle();
+    expect(backend.preparations, isEmpty);
+    expect(upscaler.warning, contains('仅支持 BT.709'));
+  });
+
   test('Core ML 准备状态只读快照，不发送 TensorRT poll 命令', () async {
     var backend = _Backend()..coreMl = true;
     var upscaler = _createUpscaler(backend);
@@ -116,7 +198,13 @@ void main() {
     expect(backend.cacheEpoch, 1);
     await upscaler.resetMedia();
     upscaler.mediaReady(
-      playbackVideoSource(width: 1280, height: 720, gamma: 'bt.1886'),
+      playbackVideoSource(
+        width: 1280,
+        height: 720,
+        gamma: 'bt.1886',
+        colorMatrix: 'bt.709',
+        colorLevels: 'limited',
+      ),
     );
     await _until(
       () => upscaler.configuredMode == PlaybackUpscaleMode.janaiQuality,
@@ -131,7 +219,13 @@ void main() {
     await upscaler.resetMedia();
     backend.cacheEpoch++;
     upscaler.mediaReady(
-      playbackVideoSource(width: 1280, height: 720, gamma: 'bt.1886'),
+      playbackVideoSource(
+        width: 1280,
+        height: 720,
+        gamma: 'bt.1886',
+        colorMatrix: 'bt.709',
+        colorLevels: 'limited',
+      ),
     );
     await _until(() => backend.preparations.length == 2);
     backend.preparations.last.complete();
@@ -296,7 +390,13 @@ PlaybackUpscaler _createUpscaler(_Backend backend) {
   upscaler.log('vo/gpu', 'info', "GL_RENDERER='NVIDIA Test'");
   upscaler.viewport((width: 1920, height: 1080, dpr: 1));
   upscaler.mediaReady(
-    playbackVideoSource(width: 1280, height: 720, gamma: 'bt.1886'),
+    playbackVideoSource(
+      width: 1280,
+      height: 720,
+      gamma: 'bt.1886',
+      colorMatrix: 'bt.709',
+      colorLevels: 'limited',
+    ),
   );
   return upscaler;
 }
@@ -329,7 +429,8 @@ class _Backend extends PlaybackUpscaleBackend {
   @override
   String get janaiFilterName => coreMl ? 'bt_animejanai' : 'animejanai';
   @override
-  String get janaiBackendName => coreMl ? 'coreml' : 'tensorrt';
+  PlaybackJanaiBackend get janaiBackend =>
+      coreMl ? PlaybackJanaiBackend.coreml : PlaybackJanaiBackend.tensorrt;
   @override
   bool get nativeFrameSelection => coreMl;
   @override
@@ -348,6 +449,7 @@ class _Backend extends PlaybackUpscaleBackend {
   final commands = <List<String>>[];
   late final PlaybackUpscaler upscaler;
   final preparations = <Completer<void>>[];
+  PlaybackVideoSource? preparedSource;
   final installs = <int?>[];
   int? installedSlot;
   PlaybackJanaiFrameRate? _frameRate;
@@ -366,6 +468,7 @@ class _Backend extends PlaybackUpscaleBackend {
     PlaybackVideoSource source,
     String renderer,
   ) {
+    preparedSource = source;
     var preparation = Completer<void>();
     preparations.add(preparation);
     return preparation.future.then((_) {
@@ -426,7 +529,7 @@ class _Backend extends PlaybackUpscaleBackend {
     }
     return PlaybackJanaiStatus(
       phase: 'active',
-      backend: janaiBackendName,
+      backend: janaiBackend.name,
       reason: '',
       backendReason: '',
       frames: _frames,

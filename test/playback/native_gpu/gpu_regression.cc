@@ -14,10 +14,42 @@
 #include "gpu_copy_wait.h"
 #include "gpu_test_support.h"
 #include "inference/frame_budget.h"
+#include "inference/frame_contract.h"
 
 namespace {
 using namespace playback_gpu_test;
 using Clock = std::chrono::steady_clock;
+
+void CheckColorConversion() {
+  using namespace bangumi::inference;
+  FrameDescription frame;
+  frame.coded_width = frame.visible_width = 720;
+  frame.coded_height = frame.visible_height = 480;
+  frame.range = ColorRange::kLimited;
+  for (auto format : {PixelFormat::kNv12, PixelFormat::kP010}) {
+    frame.format = format;
+    frame.matrix = ColorMatrix::kNone;
+    Require(!ValidateFrameDescription(frame).empty(), "Unknown matrix accepted");
+    frame.matrix = ColorMatrix::kBt601;
+    const auto plan = MakeFramePlan(frame);
+    Require(plan.visible_width == 720 && plan.model_width == 768 &&
+                plan.model_height == 480,
+            "DVD model dimensions must use the decoded grid");
+    const auto sd = MakeColorConversion(frame);
+    Require(sd.kr == 0.299f && sd.kg == 0.587f && sd.kb == 0.114f,
+            "Incorrect BT.601 matrix");
+    frame.matrix = ColorMatrix::kBt709;
+    const auto hd = MakeColorConversion(frame);
+    Require(hd.kr == 0.2126f && hd.kg == 0.7152f && hd.kb == 0.0722f,
+            "Incorrect BT.709 matrix");
+    const float scale = format == PixelFormat::kP010 ? 256.f : 1.f;
+    for (const auto& color : {sd, hd}) {
+      Require(color.y_offset == 16 * scale && color.y_scale == 219 * scale &&
+                  color.c_offset == 128 * scale && color.c_scale == 224 * scale,
+              "Incorrect limited-range conversion");
+    }
+  }
+}
 
 void CheckBudget() {
   using bangumi::inference::FrameBudgetMonitor;
@@ -176,6 +208,7 @@ void CheckPendingCopy(ID3D11Device* device, ID3D11DeviceContext* context) {
 
 int main() {
   try {
+    CheckColorConversion();
     CheckBudget();
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;

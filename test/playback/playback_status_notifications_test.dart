@@ -99,6 +99,32 @@ void main() {
     expect(resources.visible, isFalse);
   });
 
+  test('首帧推理失败清除编译成功提示和日志，不显示重试编译', () {
+    var resources = PlaybackTensorRtResources(onChanged: () {});
+    addTearDown(resources.dispose);
+    resources.observe(_status(phase: 'preparing', buildRequired: true));
+    resources.observe(
+      _status(phase: 'configured', buildRequired: true, lines: ['引擎已就绪']),
+    );
+    expect(resources.buildCompleted, isTrue);
+    var failure = PlaybackJanaiStatus.parse('''
+schemaVersion=1
+phase=inference_failed
+backend=none
+backendReason=
+reason=不支持的帧格式
+framesInferred=0
+lastGpuMs=0
+sourceFps=24
+buildRequired=1
+''');
+    expect(failure.failed, isTrue);
+    resources.observe(failure.withBuildLines(['引擎已就绪']));
+    expect(resources.visible, isFalse);
+    expect(resources.lines, isEmpty);
+    expect(resources.buildCompleted, isFalse);
+  });
+
   test('缓存校验失败仍显示错误和重试提示', () {
     var resources = PlaybackTensorRtResources(onChanged: () {});
     addTearDown(resources.dispose);

@@ -412,7 +412,13 @@ PlaybackUpscaler _createUpscaler(
   upscaler.log('vo/gpu', 'info', "GL_RENDERER='NVIDIA Test'");
   upscaler.viewport(viewport);
   upscaler.mediaReady(
-    playbackVideoSource(width: 1280, height: 720, gamma: 'bt.1886'),
+    playbackVideoSource(
+      width: 1280,
+      height: 720,
+      gamma: 'bt.1886',
+      colorMatrix: 'bt.709',
+      colorLevels: 'limited',
+    ),
   );
   return upscaler;
 }

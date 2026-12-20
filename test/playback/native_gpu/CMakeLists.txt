@@ -6,6 +6,7 @@ endif()
 get_filename_component(REPO_ROOT "../../.." ABSOLUTE)
 add_executable(playback_gpu_regression
   gpu_regression.cc
+  "${REPO_ROOT}/windows/playback/inference/frame_contract.cc"
   "${REPO_ROOT}/windows/playback/inference/frame_budget.cc")
 target_compile_features(playback_gpu_regression PRIVATE cxx_std_17)
 target_compile_definitions(playback_gpu_regression PRIVATE
