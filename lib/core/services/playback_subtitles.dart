@@ -55,6 +55,10 @@ abstract final class PlaybackSubtitles {
       'sub-font': 'Sarasa Mono SC',
       'embeddedfonts': 'yes',
       'sub-ass-override': 'no',
+      // ASS scripts laid out for the displayed frame already use square
+      // pixels. Keep the video's anamorphic correction out of glyph widths.
+      // The pinned macOS mpv lacks this independent override.
+      if (Platform.isWindows) 'sub-ass-video-aspect-override': '1:1',
       'blend-subtitles': 'no',
       // The store selects by language/title once tracks become available.
       'sid': 'no',
