@@ -20,7 +20,7 @@ enum class PixelFormat {
   kP010,  // 10-bit 4:2:0 in 16-bit containers, R16 / R16G16 plane views.
 };
 
-enum class ColorMatrix { kNone, kBt709 };
+enum class ColorMatrix { kNone, kBt709, kBt601 };
 enum class ColorRange { kNone, kLimited };
 
 // Input descriptions as read from the decoder's video parameters. The bridge
@@ -36,9 +36,8 @@ struct FrameDescription {
   // coded against 1080 visible).
   uint32_t visible_width = 0;
   uint32_t visible_height = 0;
-  // Anything that would make the model input differ from the visible luma grid.
+  // mpv retains the sample aspect ratio across the uniform 2x filter.
   bool rotated = false;
-  bool non_square_pixels = false;
   bool hdr = false;
   // Chroma sample location in luma sample units: horizontal offset of chroma
   // sample i (2i + x_offset) and vertical position of chroma row j
@@ -61,7 +60,7 @@ struct FramePlan {
   uint64_t model_output_bytes = 0;
 };
 
-// First-release budget: SDR BT.709 limited 4:2:0, output within 3840x2160.
+// SDR BT.601/BT.709 limited 4:2:0, output within 3840x2160.
 inline constexpr uint32_t kMaxOutputWidth = 3840;
 inline constexpr uint32_t kMaxOutputHeight = 2160;
 // 128 luma samples keep FP16 row pitches 256-byte aligned after the model's

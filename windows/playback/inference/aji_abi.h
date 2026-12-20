@@ -9,8 +9,8 @@
 // unlicensed `animejanai-inference` project was copied.
 //
 // The shim runs the project's own frame bridge (frame_pipeline.*) and supports
-// only what the first release verified: DirectML, NV12/P010, BT.709 limited
-// range, SDR, unrotated, 2x output within 3840x2160. `aji_configure` reports
+// unrotated SDR NV12/P010 with BT.601 or BT.709 limited range and 2x output
+// within 3840x2160. `aji_configure` reports
 // passthrough (0) for geometry outside that budget and `aji_infer` reports
 // AJI_ERR_FORMAT for colour contracts the bridge has not verified; the
 // coordinator is expected to keep the filter disabled for such media.

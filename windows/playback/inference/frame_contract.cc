@@ -17,13 +17,12 @@ uint32_t AlignUp(uint32_t value, uint32_t granularity) {
 std::string ValidateFrameDescription(const FrameDescription& frame) {
   if (frame.format == PixelFormat::kNone)
     return "Unsupported pixel format";
-  if (frame.matrix != ColorMatrix::kBt709)
-    return "Only BT.709 video is supported";
+  if (frame.matrix != ColorMatrix::kBt709 && frame.matrix != ColorMatrix::kBt601)
+    return "Only BT.601 and BT.709 video are supported";
   if (frame.range != ColorRange::kLimited)
     return "Only limited-range video is supported";
   if (frame.hdr) return "HDR video is not supported";
   if (frame.rotated) return "Rotated video is not supported";
-  if (frame.non_square_pixels) return "Non-square pixels are not supported";
   if (frame.visible_width == 0 || frame.visible_height == 0)
     return "Unknown video dimensions";
   if (frame.coded_width < frame.visible_width ||
@@ -63,6 +62,13 @@ FramePlan MakeFramePlan(const FrameDescription& frame) {
 
 ColorConversion MakeColorConversion(const FrameDescription& frame) {
   ColorConversion conversion;
+  if (frame.matrix == ColorMatrix::kBt601) {
+    conversion.kr = 0.299f;
+    conversion.kg = 0.587f;
+    conversion.kb = 0.114f;
+  } else if (frame.matrix != ColorMatrix::kBt709) {
+    throw std::invalid_argument("Unsupported YUV color matrix");
+  }
   conversion.chroma_x_offset = frame.chroma_x_offset;
   conversion.chroma_y_offset = frame.chroma_y_offset;
   switch (frame.format) {

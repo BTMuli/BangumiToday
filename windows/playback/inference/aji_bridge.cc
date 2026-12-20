@@ -156,8 +156,9 @@ struct aji_ctx {
 
   std::unique_ptr<FramePipeline> pipeline;
   PixelFormat pipeline_format = PixelFormat::kNone;
+  ColorMatrix pipeline_matrix = ColorMatrix::kNone;
+  int pipeline_siting = 0;
   FramePlan plan;
-  ColorConversion color;
 
   // Input plane views, cached per texture.
   ComPtr<ID3D11Texture2D> input_texture;
@@ -266,6 +267,17 @@ PixelFormat ToPixelFormat(int format) {
   }
 }
 
+ColorMatrix ToColorMatrix(int matrix) {
+  switch (matrix) {
+    case AJI_MATRIX_BT601:
+      return ColorMatrix::kBt601;
+    case AJI_MATRIX_BT709:
+      return ColorMatrix::kBt709;
+    default:
+      return ColorMatrix::kNone;
+  }
+}
+
 bool CreatePlaneViews(aji_ctx& state, ID3D11Texture2D* texture,
                       PixelFormat format) {
   if (state.input_texture.Get() == texture) return true;
@@ -315,7 +327,8 @@ void DescribePlan(aji_ctx& state) {
     text += "  input: " + std::to_string(state.plan.visible_width) + "x" +
             std::to_string(state.plan.visible_height) + " (" +
             (state.pipeline_format == PixelFormat::kP010 ? "P010" : "NV12") +
-            ", BT.709 limited)\n";
+            (state.pipeline_matrix == ColorMatrix::kBt601
+                 ? ", BT.601 limited)\n" : ", BT.709 limited)\n");
     text += "  model input: " + std::to_string(state.plan.model_width) + "x" +
             std::to_string(state.plan.model_height) + " (padded)\n";
     text += "  output: " + std::to_string(state.plan.visible_width * 2) + "x" +
@@ -577,6 +590,8 @@ AJI_EXPORT int aji_configure(aji_ctx* c, int w, int h, double fps, int* out_w,
   }
   FrameDescription frame;
   frame.format = PixelFormat::kNv12;  // refined when the first frame arrives
+  // configure() only knows the geometry. The frame supplies the actual
+  // conversion matrix and range in aji_infer().
   frame.matrix = ColorMatrix::kBt709;
   frame.range = ColorRange::kLimited;
   frame.coded_width = static_cast<uint32_t>(w);
@@ -709,9 +724,10 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
     PublishStats(*c, "failed", true);
     return AJI_ERR_FORMAT;
   }
-  if (in->matrix != AJI_MATRIX_BT709 || in->range != AJI_RANGE_LIMITED) {
-    c->status_reason = "色彩契约不符（仅 BT.709 limited）";
-    c->Log(kLogError, "The shim only verified BT.709 limited-range input");
+  const auto matrix = ToColorMatrix(in->matrix);
+  if (matrix == ColorMatrix::kNone || in->range != AJI_RANGE_LIMITED) {
+    c->status_reason = "AI 超分仅支持 BT.601 或 BT.709 有限范围视频";
+    c->Log(kLogError, c->status_reason);
     PublishStats(*c, "failed", true);
     return AJI_ERR_FORMAT;
   }
@@ -728,7 +744,11 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
     c->Log(kLogError, "Cannot create views for the input frame planes");
     return AJI_ERR;
   }
-  if (!c->pipeline || c->pipeline_format != format) {
+  if (!c->pipeline || c->pipeline_format != format ||
+      c->pipeline_matrix != matrix || c->pipeline_siting != in->siting) {
+    // Release the prepared TensorRT session before reattaching it to the
+    // converter with new shader constants, even on same-size matrix changes.
+    c->pipeline.reset();
     FramePipeline::Config config;
     config.runtime_directory = c->runtime_dir;
     config.model = c->slot_models[c->slot];
@@ -739,7 +759,7 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
     if (config.model.is_relative())
       config.model = c->model_dir / config.model.filename();
     config.frame.format = format;
-    config.frame.matrix = ColorMatrix::kBt709;
+    config.frame.matrix = matrix;
     config.frame.range = ColorRange::kLimited;
     config.frame.coded_width = static_cast<uint32_t>(c->width);
     config.frame.coded_height = static_cast<uint32_t>(c->height);
@@ -764,9 +784,10 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
       return AJI_ERR_ENGINE;
     }
     c->pipeline_format = format;
+    c->pipeline_matrix = matrix;
+    c->pipeline_siting = in->siting;
     c->pipeline->ConfigureFrameRate(c->offline ? 0 : c->fps);
     c->plan = c->pipeline->plan();
-    c->color = MakeColorConversion(config.frame);
     DescribePlan(*c);
   }
   try {
