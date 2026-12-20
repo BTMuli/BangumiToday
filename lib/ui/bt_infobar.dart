@@ -30,12 +30,14 @@ class BtInfobarType {
       ? const Duration(seconds: 3)
       : const Duration(milliseconds: 1600);
 
-  InfoBar buildInfoBar() {
+  InfoBar buildInfoBar(BuildContext overlayContext) {
     var label = count > 1 ? '$text（×$count）' : text;
     return InfoBar(
       title: Text(
         label,
-        style: BTTypography.body(context).copyWith(fontWeight: FontWeight.w500),
+        style: BTTypography.body(
+          overlayContext,
+        ).copyWith(fontWeight: FontWeight.w500),
       ),
       severity: severity,
     );
@@ -47,7 +49,7 @@ class BtInfobarType {
       context,
       alignment: Alignment.bottomCenter,
       duration: displayDuration,
-      builder: (_, _) => buildInfoBar(),
+      builder: (overlayContext, _) => buildInfoBar(overlayContext),
     );
   }
 }

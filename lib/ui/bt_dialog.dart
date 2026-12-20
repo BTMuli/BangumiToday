@@ -18,14 +18,14 @@ Future<String?> showInput(
   var controller = TextEditingController();
   if (value.isNotEmpty) controller.text = value;
 
-  void submit() {
-    Navigator.of(context).pop(controller.text);
+  void submit(BuildContext dialogContext) {
+    Navigator.of(dialogContext).pop(controller.text);
   }
 
   return await showDialog(
     barrierDismissible: true,
     context: context,
-    builder: (_) => _BTContentDialog(
+    builder: (context) => _BTContentDialog(
       title: title,
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -38,7 +38,7 @@ Future<String?> showInput(
             controller: controller,
             autofocus: true,
             unfocusedColor: BTColors.divider(context),
-            onSubmitted: (_) => submit(),
+            onSubmitted: (_) => submit(context),
           ),
         ],
       ),
@@ -48,7 +48,11 @@ Future<String?> showInput(
           onPressed: () => Navigator.of(context).pop(null),
           isPrimary: false,
         ),
-        BtDialogAction(text: '提交', onPressed: submit, isPrimary: true),
+        BtDialogAction(
+          text: '提交',
+          onPressed: () => submit(context),
+          isPrimary: true,
+        ),
       ],
     ),
   );
@@ -78,7 +82,7 @@ Future<bool> showConfirmAction(
   var confirm = await showDialog(
     barrierDismissible: true,
     context: context,
-    builder: (_) => _BTContentDialog(
+    builder: (context) => _BTContentDialog(
       title: title,
       content: Text(content, style: BTTypography.body(context)),
       actions: [
@@ -107,7 +111,7 @@ Future<void> showRespErr(
   await showDialog(
     barrierDismissible: true,
     context: context,
-    builder: (_) => _BTContentDialog(
+    builder: (context) => _BTContentDialog(
       title: title ?? (resp.code == 0 ? '请求成功' : '请求失败'),
       content: RespErrWidget(resp),
       icon: resp.code == 0 ? FluentIcons.check_mark : FluentIcons.error_badge,

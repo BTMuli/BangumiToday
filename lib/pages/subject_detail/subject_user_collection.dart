@@ -266,18 +266,12 @@ class _SubjectUserCollectionState extends ConsumerState<SubjectUserCollection>
         .updateCollectionSubject(subject.id, type: type);
     if (!mounted) return;
     if (resp.code != 0) {
-      if (mounted) await showRespErr(resp, context);
+      await showRespErr(resp, context);
     } else {
-      collectionType = type;
+      setState(() => collectionType = type);
       widget.provider.set(true, type: type);
-      if (mounted) {
-        await BtInfobar.success(
-          context,
-          '条目 ${subject.id} 状态更新为 ${type.label}',
-        );
-      }
-      setState(() {});
-      await init();
+      await BtInfobar.success(context, '条目 ${subject.id} 状态更新为 ${type.label}');
+      if (mounted) await init();
     }
   }
 
@@ -330,7 +324,7 @@ class _SubjectUserCollectionState extends ConsumerState<SubjectUserCollection>
   }
 
   /// 构建收藏详情
-  Widget buildCollectionDetail(BuildContext context) {
+  Widget buildCollectionDetail() {
     assert(userCollection != null);
     var empty = '缺失数据';
     var date = empty;
@@ -367,31 +361,34 @@ class _SubjectUserCollectionState extends ConsumerState<SubjectUserCollection>
     );
   }
 
-  MenuFlyoutItem buildFlyoutItemDetail(BuildContext context) {
-    var color = FluentTheme.of(context).accentColor;
+  MenuFlyoutItem buildFlyoutItemDetail() {
     return MenuFlyoutItem(
       leading: const Icon(FluentIcons.info),
       text: const Text('查看详情'),
       onPressed: () async {
+        if (!mounted) return;
         if (userCollection == null) {
           await BtInfobar.error(context, '未获取到收藏信息');
           return;
         }
+        var detail = buildCollectionDetail();
+        var url = '${BtrBangumiApi.siteBaseUrl}/subject/${subject.id}';
         await showDialog(
           barrierDismissible: true,
           context: context,
-          builder: (_) => ContentDialog(
+          builder: (context) => ContentDialog(
             title: const Text('收藏详情'),
-            content: buildCollectionDetail(context),
+            content: detail,
             actions: [
               IconButton(
                 onPressed: () async {
-                  await launchUrlString(
-                    '${BtrBangumiApi.siteBaseUrl}/subject/${subject.id}',
-                  );
+                  await launchUrlString(url);
                   if (context.mounted) Navigator.of(context).pop();
                 },
-                icon: Icon(FluentIcons.edge_logo, color: color),
+                icon: Icon(
+                  FluentIcons.edge_logo,
+                  color: FluentTheme.of(context).accentColor,
+                ),
               ),
               Button(
                 onPressed: () => Navigator.of(context).pop(),
@@ -424,17 +421,18 @@ class _SubjectUserCollectionState extends ConsumerState<SubjectUserCollection>
             buildSubjStat(context, BangumiCollectionType.dropped),
           ],
         ),
-        buildFlyoutItemDetail(context),
+        buildFlyoutItemDetail(),
       ],
     );
   }
 
   /// 添加到收藏列表
-  Future<void> addToCollection(BuildContext context) async {
+  Future<void> addToCollection() async {
+    if (!mounted) return;
     var resp = await ref
         .read(bangumiRepositoryProvider)
         .addCollectionSubject(subject.id);
-    if (!mounted || !context.mounted) return;
+    if (!mounted) return;
     if (resp.code != 0) {
       await showRespErr(resp, context, title: '添加收藏失败');
       return;
@@ -449,17 +447,16 @@ class _SubjectUserCollectionState extends ConsumerState<SubjectUserCollection>
   Widget buildUnCollection(BuildContext context) {
     if (widget.compact) {
       var child = const Text('加入收藏');
-      Future<void> onPressed() async => addToCollection(context);
       if (widget.filled) {
         return FilledButton(
           key: const ValueKey('subject-collect-add'),
-          onPressed: onPressed,
+          onPressed: addToCollection,
           child: child,
         );
       }
       return Button(
         key: const ValueKey('subject-collect-add'),
-        onPressed: onPressed,
+        onPressed: addToCollection,
         child: child,
       );
     }
@@ -475,7 +472,7 @@ class _SubjectUserCollectionState extends ConsumerState<SubjectUserCollection>
                 size: 20,
                 color: FluentTheme.of(context).accentColor,
               ),
-              onLongPress: () async => addToCollection(context),
+              onLongPress: addToCollection,
               onPressed: () {
                 controller.showFlyout(
                   autoModeConfiguration: FlyoutAutoConfiguration(
@@ -488,14 +485,14 @@ class _SubjectUserCollectionState extends ConsumerState<SubjectUserCollection>
                   dismissWithEsc: true,
                   builder: (context) => MenuFlyout(
                     items: [
-                      buildFlyoutItemDetail(context),
+                      buildFlyoutItemDetail(),
                       MenuFlyoutItem(
                         leading: Icon(
                           FluentIcons.add_bookmark,
                           color: FluentTheme.of(context).accentColor,
                         ),
                         text: const Text('添加到收藏列表'),
-                        onPressed: () async => await addToCollection(context),
+                        onPressed: addToCollection,
                       ),
                     ],
                   ),
@@ -523,18 +520,16 @@ class _SubjectUserCollectionState extends ConsumerState<SubjectUserCollection>
       title: '确认评分',
       content: '确认将条目 ${subject.id} 评分更新为 $value 分吗？',
     );
-    if (!confirm) return;
+    if (!confirm || !mounted) return;
     var resp = await ref
         .read(bangumiRepositoryProvider)
         .updateCollectionSubject(subject.id, rate: value);
+    if (!mounted) return;
     if (resp.code != 0) {
-      if (mounted) await showRespErr(resp, context);
+      await showRespErr(resp, context);
     } else {
-      if (mounted) {
-        await BtInfobar.success(context, '条目 ${subject.id} 评分更新为 $value 分');
-      }
-      setState(() {});
-      await init();
+      await BtInfobar.success(context, '条目 ${subject.id} 评分更新为 $value 分');
+      if (mounted) await init();
     }
   }
 

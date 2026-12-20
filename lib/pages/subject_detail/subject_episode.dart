@@ -133,44 +133,54 @@ class _SubjectEpisodeState extends ConsumerState<SubjectEpisode> {
 
   /// 刷新用户章节信息
   Future<void> freshUserEpisodes() async {
+    var subject = widget.subject;
+    var episodeId = episode.id;
     var marking = ref.read(episodeMarkProvider.notifier);
     var account = marking.currentAccount();
     var progressVersion = marking.progressVersion;
     var resp = await ref
         .read(bangumiRepositoryProvider)
-        .getCollectionEpisode(episode.id);
+        .getCollectionEpisode(episodeId);
     if (resp.code != 0) {
       if (mounted) await showRespErr(resp, context, title: '获取 $text 章节信息失败');
       return;
     }
     marking.receiveSubjectProgress(
-      widget.subject,
+      subject,
       [resp.data!],
       account: account,
       since: progressVersion,
     );
-    userEpisode = resp.data;
-    setState(() {});
+    if (!mounted || widget.subject != subject || episode.id != episodeId) {
+      return;
+    }
+    setState(() => userEpisode = resp.data);
   }
 
   /// 更新章节收藏状态
   Future<void> updateType(BangumiEpisodeCollectionType type) async {
+    if (!mounted) return;
+    var subject = widget.subject;
+    var currentEpisode = episode;
     var marking = ref.read(episodeMarkProvider.notifier);
     var account = marking.currentAccount();
     var resp = await ref
         .read(bangumiRepositoryProvider)
-        .updateCollectionEpisode(type: type, episode: episode.id);
+        .updateCollectionEpisode(type: type, episode: currentEpisode.id);
     if (resp.code != 0) {
       if (mounted) await showRespErr(resp, context, title: '更新章节 $text 状态失败');
       return;
     }
-    marking.receiveSubjectProgress(widget.subject, [
-      BangumiUserEpisodeCollection(episode: episode, type: type),
+    marking.receiveSubjectProgress(subject, [
+      BangumiUserEpisodeCollection(episode: currentEpisode, type: type),
     ], account: account);
-    if (mounted) {
-      await BtInfobar.success(context, '成功更新章节 $text 状态为 ${type.label}');
+    if (!mounted ||
+        widget.subject != subject ||
+        episode.id != currentEpisode.id) {
+      return;
     }
-    setState(() => userEpisode!.type = type);
+    setState(() => userEpisode?.type = type);
+    await BtInfobar.success(context, '成功更新章节 $text 状态为 ${type.label}');
   }
 
   /// 更新章节收藏状态-快速
@@ -185,24 +195,7 @@ class _SubjectEpisodeState extends ConsumerState<SubjectEpisode> {
     } else {
       target = BangumiEpisodeCollectionType.none;
     }
-    var marking = ref.read(episodeMarkProvider.notifier);
-    var account = marking.currentAccount();
-    var resp = await ref
-        .read(bangumiRepositoryProvider)
-        .updateCollectionEpisode(type: target, episode: episode.id);
-    if (resp.code != 0) {
-      if (mounted) {
-        await showRespErr(resp, context, title: '更新章节 $text 状态失败');
-      }
-      return;
-    }
-    marking.receiveSubjectProgress(widget.subject, [
-      BangumiUserEpisodeCollection(episode: episode, type: target),
-    ], account: account);
-    if (mounted) {
-      await BtInfobar.success(context, '成功更新章节 $text 状态为 ${target.label}');
-    }
-    setState(() => userEpisode!.type = target);
+    await updateType(target);
   }
 
   /// 获取当前状态对应的图标
