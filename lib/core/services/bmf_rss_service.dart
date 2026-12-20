@@ -21,6 +21,7 @@ import '../utils/async_pool.dart';
 import '../utils/keyed_request_pool.dart';
 import '../utils/rss_date.dart';
 import 'notification_service.dart';
+import 'notification_visibility.dart';
 import 'rss_fetch_scheduler.dart';
 import 'rss_freshness.dart';
 
@@ -466,6 +467,7 @@ class BmfRssService {
     if (!_isCurrent(epoch)) return;
     var items = feed.items;
     var notifications = <int, String>{};
+    var updatedSubscriptions = <int>{};
     var itemCount = 0;
     for (var update in updates) {
       var bmf = summaries[update.subscription.bmfId];
@@ -481,6 +483,7 @@ class BmfRssService {
         ),
       );
       if (update.newItems.isNotEmpty) {
+        updatedSubscriptions.add(update.subscription.id);
         notifications[bmf.subject] = bmf.title ?? '动画 ${bmf.subject}';
         itemCount += update.newItems.length;
       }
@@ -493,6 +496,7 @@ class BmfRssService {
     if (notifications.isNotEmpty) {
       try {
         await BTNotifierTool.showMini(
+          target: RssUpdate(updatedSubscriptions),
           title: 'RSS 订阅更新',
           body: '${notifications.values.join('、')} 有 $itemCount 条更新',
           onClick: () {

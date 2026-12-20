@@ -14,6 +14,7 @@ import '../../core/services/bmf_rss_service.dart';
 import '../../core/services/download_directory.dart';
 import '../../core/services/download_service.dart';
 import '../../core/services/file_service.dart';
+import '../../core/services/notification_visibility.dart';
 import '../../core/theme/bt_theme.dart';
 import '../../core/utils/playback_episode_files.dart';
 import '../../core/utils/playback_episode_match.dart';
@@ -69,8 +70,16 @@ class SubjectDetailResources extends ConsumerStatefulWidget {
       _SubjectDetailResourcesState();
 }
 
-class _SubjectDetailResourcesState
-    extends ConsumerState<SubjectDetailResources> {
+class _SubjectDetailResourcesState extends ConsumerState<SubjectDetailResources>
+    with BTNotificationView {
+  @override
+  bool displaysNotification(BTNotificationTarget target) =>
+      !_showFiles &&
+      _initialized &&
+      _loadError == null &&
+      target is RssUpdate &&
+      target.onlyFor(_rss.selectedSubscriptionId);
+
   late AppBmfModel _bmf = _emptyModel();
   late final BmfRssData _rss = BmfRssData(bmf: _bmf);
   final _sourceFlyout = FlyoutController();

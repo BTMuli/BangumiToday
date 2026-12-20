@@ -9,10 +9,12 @@ import 'package:local_notifier/local_notifier.dart';
 
 // Project imports:
 import '../logging/log_tool.dart';
+import 'notification_visibility.dart';
 
 typedef BTNotificationAction = ({String label, VoidCallback onClick});
 typedef _QueuedNotification = ({
   LocalNotification notification,
+  BTNotificationTarget? target,
   Future<void> Function()? prepare,
 });
 
@@ -35,33 +37,48 @@ class BTNotifierQueue extends ChangeNotifier {
   Future<void> initTimer() async {
     _timer = Timer.periodic(const Duration(seconds: 5), (timer) async {
       if (_showing) return;
-      if (_notifications.isEmpty) {
-        timer.cancel();
-        return;
-      }
       _showing = true;
-      var entry = _notifications.first;
       try {
-        await entry.prepare?.call().catchError((Object error) {
-          BTLogTool.warn('加载通知操作失败：$error');
-        });
-        await entry.notification.show();
+        while (_notifications.isNotEmpty) {
+          var entry = _notifications.removeAt(0);
+          if (await _showIfNeeded(entry)) break;
+          // LocalNotification 构造时就注册了监听，跳过展示时需要解绑。
+          localNotifier.removeListener(entry.notification);
+        }
       } catch (error) {
         BTLogTool.error('显示系统通知失败：$error');
       } finally {
-        _notifications.removeAt(0);
+        if (_notifications.isEmpty) timer.cancel();
         _showing = false;
         notifyListeners();
       }
     });
   }
 
+  /// 排队和加载下载操作期间都可能切换页面。
+  Future<bool> _showIfNeeded(_QueuedNotification entry) async {
+    if (BTNotificationVisibility.covers(entry.target)) return false;
+    if (entry.prepare != null) {
+      await entry.prepare!().catchError((Object error) {
+        BTLogTool.warn('加载通知操作失败：$error');
+      });
+      if (BTNotificationVisibility.covers(entry.target)) return false;
+    }
+    await entry.notification.show();
+    return true;
+  }
+
   /// 添加通知
   Future<void> add(
     LocalNotification notification, {
+    BTNotificationTarget? target,
     Future<void> Function()? prepare,
   }) async {
-    _notifications.add((notification: notification, prepare: prepare));
+    _notifications.add((
+      notification: notification,
+      target: target,
+      prepare: prepare,
+    ));
     if (_timer == null || !_timer!.isActive) {
       await initTimer();
     }
@@ -91,14 +108,15 @@ class BTNotifierTool {
   static Future<void> showMini({
     required String title,
     required String body,
+    BTNotificationTarget? target,
     void Function()? onClick,
     Future<List<BTNotificationAction>> Function()? loadActions,
   }) async {
+    if (BTNotificationVisibility.covers(target)) return;
     var notification = LocalNotification(title: title, body: body);
     notification.onClick = onClick;
     Future<void> prepare() async {
-      if (loadActions == null) return;
-      var actions = await loadActions();
+      var actions = await loadActions!();
       notification.actions = [
         for (var action in actions) LocalNotificationAction(text: action.label),
       ];
@@ -108,6 +126,10 @@ class BTNotifierTool {
       };
     }
 
-    await _notifications.add(notification, prepare: prepare);
+    await _notifications.add(
+      notification,
+      target: target,
+      prepare: loadActions == null ? null : prepare,
+    );
   }
 }

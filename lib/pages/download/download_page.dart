@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 // Project imports:
 import '../../core/services/bt_engine_client.dart';
 import '../../core/services/file_service.dart';
+import '../../core/services/notification_visibility.dart';
 import '../../core/theme/bt_theme.dart';
 import '../../providers/download_list_providers.dart';
 import '../../providers/download_subject_providers.dart';
@@ -86,7 +87,15 @@ class DownloadPage extends ConsumerStatefulWidget {
   ConsumerState<DownloadPage> createState() => _DownloadPageState();
 }
 
-class _DownloadPageState extends ConsumerState<DownloadPage> {
+class _DownloadPageState extends ConsumerState<DownloadPage>
+    with BTNotificationView {
+  List<BtTaskListEntry> _displayedTasks = const [];
+
+  @override
+  bool displaysNotification(BTNotificationTarget target) =>
+      target is DownloadCompletion &&
+      _displayedTasks.any((entry) => entry.id == target.taskId);
+
   final TextEditingController _searchController = TextEditingController();
   var _tabIndex = 0;
   var _searchQuery = '';
@@ -118,6 +127,7 @@ class _DownloadPageState extends ConsumerState<DownloadPage> {
       ),
     );
     var currentTasks = _filterDownloadEntries(tasks, _searchQuery);
+    _displayedTasks = currentTasks;
     var availableActions = ref.watch(
       btDownloadStoreProvider.select(
         (store) => (

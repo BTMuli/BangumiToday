@@ -20,6 +20,7 @@ import '../core/services/bt_lan/smb_download_progress.dart';
 import '../core/services/download_playback.dart';
 import '../core/services/file_service.dart';
 import '../core/services/notification_service.dart';
+import '../core/services/notification_visibility.dart';
 import '../core/services/playback_window_service.dart';
 import '../core/services/windows_firewall_rule.dart';
 import '../core/utils/download_subject.dart';
@@ -933,6 +934,7 @@ class BtDownloadStore extends Notifier<BtDownloadState> {
         ? task.displayInfoHash ?? task.id
         : task.displayName;
     return BTNotifierTool.showMini(
+      target: DownloadCompletion(task.id),
       title: '下载完成',
       body: title,
       loadActions: () async {

@@ -16,6 +16,7 @@ import '../../core/logging/log_tool.dart';
 import '../../core/services/bmf_rss_service.dart';
 import '../../core/services/download_directory.dart';
 import '../../core/services/file_service.dart';
+import '../../core/services/notification_visibility.dart';
 import '../../core/theme/bt_theme.dart';
 import '../../core/utils/rss_date.dart';
 import '../../database/app/app_subscription.dart';
@@ -53,7 +54,10 @@ class RssBmfWorkspace extends ConsumerStatefulWidget {
 }
 
 abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
-    with AutomaticKeepAliveClientMixin {
+    with AutomaticKeepAliveClientMixin, BTNotificationView {
+  @override
+  bool displaysNotification(BTNotificationTarget target) => target is RssUpdate;
+
   final BTFileTool fileTool = BTFileTool();
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _bmfListController = ScrollController();

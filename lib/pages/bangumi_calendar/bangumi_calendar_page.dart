@@ -14,6 +14,7 @@ import '../../controller/progress_controller.dart';
 import '../../core/errors/error_handler.dart';
 import '../../core/logging/log_tool.dart';
 import '../../core/services/notification_service.dart';
+import '../../core/services/notification_visibility.dart';
 import '../../core/theme/bt_theme.dart';
 import '../../core/utils/async_pool.dart';
 import '../../core/utils/bangumi_utils.dart';
@@ -43,7 +44,11 @@ class BangumiCalendarPage extends ConsumerStatefulWidget {
 
 /// 今日放送状态
 class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
-    with AutomaticKeepAliveClientMixin {
+    with AutomaticKeepAliveClientMixin, BTNotificationView {
+  @override
+  bool displaysNotification(BTNotificationTarget target) =>
+      target is CalendarUpdate;
+
   /// bangumiDataAPI
   final BtrBangumiDataApi apiBgd = BtrBangumiDataApi();
 
@@ -843,7 +848,11 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
       if (mounted) await BtInfobar.error(context, 'BangumiData 写入失败：$error');
       return;
     }
-    await BTNotifierTool.showMini(title: 'BangumiData', body: '数据更新完成');
+    await BTNotifierTool.showMini(
+      target: const CalendarUpdate(),
+      title: 'BangumiData',
+      body: '数据更新完成',
+    );
     progress.update(text: '已更新到最新版本');
     version = remote;
     setState(() {});

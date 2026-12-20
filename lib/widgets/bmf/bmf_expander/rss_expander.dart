@@ -32,7 +32,16 @@ class BmfRssExpander extends ConsumerStatefulWidget {
   ConsumerState<BmfRssExpander> createState() => _BmfRssExpanderState();
 }
 
-class _BmfRssExpanderState extends ConsumerState<BmfRssExpander> {
+class _BmfRssExpanderState extends ConsumerState<BmfRssExpander>
+    with BTNotificationView {
+  late bool _expanded = widget.initiallyExpanded;
+
+  @override
+  bool displaysNotification(BTNotificationTarget target) =>
+      (!widget.expandable || _expanded) &&
+      target is RssUpdate &&
+      target.onlyFor(_data.selectedSubscriptionId);
+
   late final BmfRssData _data = BmfRssData(bmf: widget.bmf);
   final FlyoutController _sourceFlyout = FlyoutController();
   StreamSubscription<BmfRssUpdateEvent>? _updateSubscription;
@@ -437,6 +446,7 @@ class _BmfRssExpanderState extends ConsumerState<BmfRssExpander> {
 
     return Expander(
       initiallyExpanded: widget.initiallyExpanded,
+      onStateChanged: (expanded) => _expanded = expanded,
       leading: Icon(MdiIcons.rss, size: 18, color: accentColor),
       header: header,
       content: buildContent(),
