@@ -7,7 +7,16 @@ import 'package:flutter/foundation.dart';
 // Package imports:
 import 'package:local_notifier/local_notifier.dart';
 
-//// 通知队列，changeNotifier
+// Project imports:
+import '../logging/log_tool.dart';
+
+typedef BTNotificationAction = ({String label, VoidCallback onClick});
+typedef _QueuedNotification = ({
+  LocalNotification notification,
+  Future<void> Function()? prepare,
+});
+
+/// 通知队列
 class BTNotifierQueue extends ChangeNotifier {
   BTNotifierQueue._();
 
@@ -16,8 +25,8 @@ class BTNotifierQueue extends ChangeNotifier {
   /// 获取实例
   factory BTNotifierQueue() => _instance;
 
-  /// 通知队列
-  final List<LocalNotification> _notifications = [];
+  final List<_QueuedNotification> _notifications = [];
+  bool _showing = false;
 
   /// 定时器
   Timer? _timer;
@@ -25,20 +34,34 @@ class BTNotifierQueue extends ChangeNotifier {
   /// 初始化
   Future<void> initTimer() async {
     _timer = Timer.periodic(const Duration(seconds: 5), (timer) async {
-      if (_notifications.isNotEmpty) {
-        var notification = _notifications.first;
-        await notification.show();
-        _notifications.remove(notification);
-        notifyListeners();
-      } else {
+      if (_showing) return;
+      if (_notifications.isEmpty) {
         timer.cancel();
+        return;
+      }
+      _showing = true;
+      var entry = _notifications.first;
+      try {
+        await entry.prepare?.call().catchError((Object error) {
+          BTLogTool.warn('加载通知操作失败：$error');
+        });
+        await entry.notification.show();
+      } catch (error) {
+        BTLogTool.error('显示系统通知失败：$error');
+      } finally {
+        _notifications.removeAt(0);
+        _showing = false;
+        notifyListeners();
       }
     });
   }
 
   /// 添加通知
-  Future<void> add(LocalNotification notification) async {
-    _notifications.add(notification);
+  Future<void> add(
+    LocalNotification notification, {
+    Future<void> Function()? prepare,
+  }) async {
+    _notifications.add((notification: notification, prepare: prepare));
     if (_timer == null || !_timer!.isActive) {
       await initTimer();
     }
@@ -46,7 +69,8 @@ class BTNotifierQueue extends ChangeNotifier {
   }
 
   /// 获取通知
-  List<LocalNotification> get notifications => _notifications;
+  List<LocalNotification> get notifications =>
+      _notifications.map((entry) => entry.notification).toList();
 }
 
 /// 应用通知工具，负责调用系统通知服务
@@ -63,24 +87,27 @@ class BTNotifierTool {
 
   /// 创建通知
   /// 必需的是 title 和 body
-  /// onShow、onClick、onClose 等回调函数可以为空
+  /// 在出队时加载操作，避免排队期间文件或关联条目发生变化。
   static Future<void> showMini({
     required String title,
     required String body,
     void Function()? onClick,
-    List<({String label, VoidCallback onClick})> actions = const [],
+    Future<List<BTNotificationAction>> Function()? loadActions,
   }) async {
-    var notification = LocalNotification(
-      title: title,
-      body: body,
-      actions: [
+    var notification = LocalNotification(title: title, body: body);
+    notification.onClick = onClick;
+    Future<void> prepare() async {
+      if (loadActions == null) return;
+      var actions = await loadActions();
+      notification.actions = [
         for (var action in actions) LocalNotificationAction(text: action.label),
-      ],
-    );
-    if (onClick != null) notification.onClick = onClick;
-    notification.onClickAction = (index) {
-      if (index >= 0 && index < actions.length) actions[index].onClick();
-    };
-    await _notifications.add(notification);
+      ];
+      notification.onClick ??= actions.firstOrNull?.onClick;
+      notification.onClickAction = (index) {
+        if (index >= 0 && index < actions.length) actions[index].onClick();
+      };
+    }
+
+    await _notifications.add(notification, prepare: prepare);
   }
 }

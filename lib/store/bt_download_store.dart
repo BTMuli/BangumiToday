@@ -935,74 +935,79 @@ class BtDownloadStore extends Notifier<BtDownloadState> {
     return BTNotifierTool.showMini(
       title: '下载完成',
       body: title,
-      onClick: () => unawaited(_handleCompletionAction(task)),
-      actions: [
-        (
-          label: '查看条目',
-          onClick: () => unawaited(_handleCompletionAction(task)),
-        ),
-        (
-          label: '直接播放',
-          onClick: () => unawaited(_handleCompletionAction(task, play: true)),
-        ),
-      ],
+      loadActions: () async {
+        var subject = await _completionSubject(task);
+        var actions = await downloadCompletionActions(
+          savePath: task.savePath,
+          hasSubject: subject != null,
+          findVideo: () => _completedTaskVideo(task.id),
+        );
+        return [
+          for (var action in actions)
+            (
+              label: action.label,
+              onClick: () => unawaited(_handleCompletionAction(task, action)),
+            ),
+        ];
+      },
     );
   }
 
   static Future<void> _handleCompletionAction(
-    BtTaskSnapshot task, {
-    bool play = false,
-  }) async {
+    BtTaskSnapshot task,
+    DownloadCompletionAction action,
+  ) async {
     try {
-      if (play) {
-        await _playCompletedTask(task.id);
-      } else {
-        await _handleCompletionClick(task);
+      // 通知可能已在系统通知中心停留很久，重新确认条目关联和播放文件。
+      switch (action) {
+        case DownloadCompletionAction.directory:
+          await BTFileTool().openDir(task.savePath);
+        case DownloadCompletionAction.subject:
+          var subject = await _completionSubject(task);
+          if (subject == null) {
+            await BTFileTool().openDir(task.savePath);
+            return;
+          }
+          await _completionBindings.openSubject(
+            subjectId: subject.id,
+            title: subject.title,
+          );
+        case DownloadCompletionAction.play:
+          var filePath = await _completedTaskVideo(task.id);
+          var subject = await _completionSubject(task);
+          await _completionBindings.openPlayback(
+            filePath: filePath,
+            subject: subject?.id,
+          );
       }
     } catch (error) {
       BTLogTool.error('下载完成通知操作失败：$error');
       await BTNotifierTool.showMini(
-        title: play ? '播放失败' : '打开条目失败',
+        title: '${action.label}失败',
         body: error.toString(),
       );
     }
   }
 
-  static Future<void> _playCompletedTask(String taskId) async {
+  static _BtDownloadStoreBindings get _completionBindings =>
+      _bindings ?? (throw StateError('下载完成回调尚未就绪'));
+
+  static Future<String> _completedTaskVideo(String taskId) async {
     var client = BtEngineClient.instance;
     var task = client.tasks.where((task) => task.id == taskId).firstOrNull;
     if (task == null) {
       throw const PlaybackUnavailable('下载任务已移除，请从下载目录播放');
     }
-    var filePath = await firstCompletedDownloadVideo(
+    return firstCompletedDownloadVideo(
       task: task,
       readFiles: (offset) => client.taskFiles(taskId, offset: offset),
     );
-    var subject = await _completionSubject(task);
-    var bindings = _bindings;
-    if (bindings == null) {
-      throw const PlaybackUnavailable('下载完成回调尚未就绪');
-    }
-    await bindings.openPlayback(filePath: filePath, subject: subject?.id);
   }
 
   static Future<void> _showMainWindow() async {
     if (await windowManager.isMinimized()) await windowManager.restore();
     await windowManager.show();
     await windowManager.focus();
-  }
-
-  static Future<void> _handleCompletionClick(BtTaskSnapshot task) async {
-    var subject = await _completionSubject(task);
-    if (subject != null) {
-      var bindings = _bindings;
-      if (bindings == null) {
-        throw StateError('下载完成回调尚未就绪');
-      }
-      await bindings.openSubject(subjectId: subject.id, title: subject.title);
-      return;
-    }
-    await BTFileTool().openDir(task.savePath);
   }
 
   static Future<({int id, String? title})?> _completionSubject(
