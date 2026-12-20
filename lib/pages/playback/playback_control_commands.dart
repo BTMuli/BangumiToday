@@ -9,14 +9,8 @@ extension _PlaybackControlCommands on _PlaybackVideoControlsState {
         var store = widget.store;
         var item = store.current;
         if (!mounted || item == null || store.loading) return;
-        var params = widget.player.state.videoParams;
-        var video = playbackVideoSource(
-          width: params.dw ?? params.w,
-          height: params.dh ?? params.h,
-          pixelWidth: params.w,
-          pixelHeight: params.h,
-          rotation: params.rotate,
-          gamma: params.gamma,
+        var video = PlaybackMpvCoordinator.videoSource(
+          widget.player.state.videoParams,
         );
         if (video == null) throw StateError('请等待视频参数加载完成');
         var rawFps = await store.upscaler?.backend.read('container-fps');

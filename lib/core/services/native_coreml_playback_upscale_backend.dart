@@ -38,7 +38,7 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
   @override
   String get janaiFilterName => 'bt_animejanai';
   @override
-  String get janaiBackendName => 'coreml';
+  PlaybackJanaiBackend get janaiBackend => PlaybackJanaiBackend.coreml;
   @override
   bool get nativeFrameSelection => true;
   @override

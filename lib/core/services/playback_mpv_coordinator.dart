@@ -541,6 +541,8 @@ class PlaybackMpvCoordinator {
         pixelHeight: value.h,
         rotation: value.rotate,
         gamma: value.gamma,
+        colorMatrix: value.colormatrix,
+        colorLevels: value.colorlevels,
       );
 
   void updateTexture() {

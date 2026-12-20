@@ -56,6 +56,8 @@ typedef PlaybackVideoSource = ({
   int pixelWidth,
   int pixelHeight,
   String? gamma,
+  String? colorMatrix,
+  String? colorLevels,
 });
 
 /// `width`/`height` are display dimensions: aspect corrected and rotated.
@@ -68,6 +70,8 @@ PlaybackVideoSource? playbackVideoSource({
   int? pixelHeight,
   int? rotation,
   String? gamma,
+  required String? colorMatrix,
+  required String? colorLevels,
 }) {
   if (width == null || height == null || width <= 0 || height <= 0) return null;
   var rotated = (rotation ?? 0) % 180 == 90;
@@ -85,6 +89,8 @@ PlaybackVideoSource? playbackVideoSource({
         ? width
         : height,
     gamma: gamma,
+    colorMatrix: colorMatrix?.trim().toLowerCase(),
+    colorLevels: colorLevels?.trim().toLowerCase(),
   );
 }
 
@@ -126,10 +132,52 @@ bool playbackSoftwareRenderer(String renderer) {
   ].any(text.contains);
 }
 
+/// Keep the native status name and accepted mpv matrix/range pairs together.
+enum PlaybackJanaiBackend {
+  tensorrt({
+    'limited': {'bt.601', 'bt.709'},
+  }),
+  coreml({
+    'limited': {'bt.709'},
+  });
+
+  const PlaybackJanaiBackend(this.matricesByRange);
+  final Map<String, Set<String>> matricesByRange;
+
+  static String _rangeLabel(String levels) => switch (levels) {
+    'full' => '全范围',
+    'limited' => '有限范围',
+    _ => levels,
+  };
+
+  /// Use mpv's decoded parameters, including defaults for untagged streams.
+  /// Missing parameters are pending, not a confirmed incompatibility.
+  String? colorMismatch(PlaybackVideoSource source) {
+    var matrix = source.colorMatrix;
+    var levels = source.colorLevels;
+    if (matrix == null ||
+        matrix.isEmpty ||
+        levels == null ||
+        levels.isEmpty ||
+        matricesByRange[levels]?.contains(matrix) == true) {
+      return null;
+    }
+    var supported = matricesByRange.entries
+        .map((entry) {
+          var matrices = entry.value.join(' 或 ').toUpperCase();
+          return '$matrices ${_rangeLabel(entry.key)}';
+        })
+        .join('、');
+    return '当前视频为 ${matrix.toUpperCase()} ${_rangeLabel(levels)}，'
+        'AI 超分仅支持 $supported';
+  }
+}
+
 String? playbackUpscaleSourceUnavailable(
   PlaybackVideoSource source,
-  PlaybackUpscaleMode mode,
-) {
+  PlaybackUpscaleMode mode, {
+  required PlaybackJanaiBackend janaiBackend,
+}) {
   var gamma = source.gamma?.toLowerCase();
   if (['pq', 'st2084', 'hlg', 'arib-std-b67'].contains(gamma)) {
     return 'HDR 暂未开放';
@@ -145,11 +193,16 @@ String? playbackUpscaleSourceUnavailable(
   ].contains(gamma)) {
     return '等待确认 SDR 色彩';
   }
+  if (!mode.isJanai) return null;
   // The AI filter produces fixed 2x frames within its own 4K budget.
-  if (mode.isJanai && (source.width > 1920 || source.height > 1080)) {
+  if (source.pixelWidth > 1920 || source.pixelHeight > 1080) {
     return 'AI 超分上限为 1080p，保持普通播放';
   }
-  return null;
+  if (source.colorMatrix?.isNotEmpty != true ||
+      source.colorLevels?.isNotEmpty != true) {
+    return '等待确认视频色彩矩阵和范围';
+  }
+  return janaiBackend.colorMismatch(source);
 }
 
 PlaybackUpscalePlan playbackUpscalePlan({
@@ -157,6 +210,7 @@ PlaybackUpscalePlan playbackUpscalePlan({
   required PlaybackVideoSource? source,
   required PlaybackViewport? viewport,
   required String? renderer,
+  required PlaybackJanaiBackend janaiBackend,
   bool previouslyEnabled = false,
   int? maximumTextureSize,
 }) {
@@ -166,7 +220,11 @@ PlaybackUpscalePlan playbackUpscalePlan({
   if (source == null || source.width <= 0 || source.height <= 0) {
     return const PlaybackUpscalePlan('等待视频参数');
   }
-  var unavailable = playbackUpscaleSourceUnavailable(source, mode);
+  var unavailable = playbackUpscaleSourceUnavailable(
+    source,
+    mode,
+    janaiBackend: janaiBackend,
+  );
   if (unavailable != null) return PlaybackUpscalePlan(unavailable);
   if (viewport == null ||
       [

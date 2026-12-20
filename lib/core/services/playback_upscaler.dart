@@ -13,7 +13,7 @@ abstract class PlaybackUpscaleBackend {
   static const janaiFrameRateLabel = 'bt-janai-rate';
 
   String get janaiFilterName => 'animejanai';
-  String get janaiBackendName => 'tensorrt';
+  PlaybackJanaiBackend get janaiBackend => PlaybackJanaiBackend.tensorrt;
   bool get nativeFrameSelection => false;
   bool get pollsJanaiPreparation => true;
 
@@ -113,6 +113,11 @@ class PlaybackUpscaler {
   PlaybackUpscaleMode? _loadedMode;
   PlaybackUpscaleMode? get configuredMode => _loadedMode;
 
+  String? get janaiColorMismatch {
+    var source = _source;
+    return source == null ? null : backend.janaiBackend.colorMismatch(source);
+  }
+
   /// The old preset can remain loaded while its replacement output is pending.
   bool get applying => _applying != null && _applying != _applied;
 
@@ -142,7 +147,9 @@ class PlaybackUpscaler {
   /// Reflect a completed recovery in menus while retaining the preference for
   /// the next media and the existing retry after reducing playback speed.
   PlaybackUpscaleMode get selectedMode =>
-      _failed && !_dirty && !_restorationFailed
+      (_failed || (mode.isJanai && janaiColorMismatch != null)) &&
+          !_dirty &&
+          !_restorationFailed
       ? PlaybackUpscaleMode.off
       : mode;
 
@@ -499,6 +506,7 @@ class PlaybackUpscaler {
         ? const PlaybackUpscalePlan('渲染器不支持所需 FBO')
         : playbackUpscalePlan(
             mode: mode,
+            janaiBackend: backend.janaiBackend,
             source: _source,
             viewport: _viewport,
             renderer: renderer,
@@ -691,6 +699,7 @@ class PlaybackUpscaler {
         // ready. Recalculate its output for viewport/source changes as usual.
         next = playbackUpscalePlan(
           mode: _loadedMode ?? PlaybackUpscaleMode.off,
+          janaiBackend: backend.janaiBackend,
           source: _source,
           viewport: _viewport,
           renderer: renderer,
@@ -829,7 +838,7 @@ class PlaybackUpscaler {
             );
             _appliedFrameRate = frameRate;
             if (!_current(generation)) continue;
-            if (backend.janaiBackendName == 'coreml') {
+            if (backend.janaiBackend == PlaybackJanaiBackend.coreml) {
               // Begin settling only after native sampling really changed.
               _dropMonitor.restart(_dropClock.elapsed);
             }
@@ -943,6 +952,10 @@ class PlaybackUpscaler {
         if (_failed && mode != PlaybackUpscaleMode.off) {
           _showFailure();
         } else {
+          // A retained AI preference can meet an incompatible episode. Keep
+          // the preference and resume automatically when the source changes.
+          var mismatch = mode.isJanai ? janaiColorMismatch : null;
+          warning = mismatch == null ? null : '$mismatch，当前使用普通播放';
           onChanged();
         }
         _watchOutput(generation, next);
@@ -1102,7 +1115,8 @@ class PlaybackUpscaler {
     sourceFramesPerSecond: _sourceFramesPerSecond,
     playbackRate: _dropMonitor.rate,
     displayFramesPerSecond: _displayFramesPerSecond,
-    inferenceFramesPerSecondLimit: backend.janaiBackendName == 'coreml'
+    inferenceFramesPerSecondLimit:
+        backend.janaiBackend == PlaybackJanaiBackend.coreml
         ? _adaptiveFrameRate.limitFor(
             sourceFramesPerSecond: _sourceFramesPerSecond,
             playbackRate: _dropMonitor.rate,
@@ -1166,7 +1180,7 @@ class PlaybackUpscaler {
       if (presentationChanged) onChanged();
       if (status != null &&
           (status.failed ||
-              (status.active && status.backend != backend.janaiBackendName))) {
+              (status.active && status.backend != backend.janaiBackend.name))) {
         if (status.reason == _nativeFrameBudgetFailure) {
           _performanceFailureRate = _dropMonitor.rate;
         }

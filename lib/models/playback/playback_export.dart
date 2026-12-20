@@ -34,7 +34,12 @@ PlaybackPixels playbackExportSize(
   if (source.width <= 0 || source.height <= 0) {
     throw StateError('等待视频参数');
   }
-  var unavailable = playbackUpscaleSourceUnavailable(source, mode);
+  // The Windows export filter uses the same conversion as live playback.
+  var unavailable = playbackUpscaleSourceUnavailable(
+    source,
+    mode,
+    janaiBackend: PlaybackJanaiBackend.tensorrt,
+  );
   if (unavailable != null) throw StateError(unavailable);
 
   var (maxWidth, maxHeight) = source.width >= source.height

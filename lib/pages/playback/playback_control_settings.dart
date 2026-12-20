@@ -86,10 +86,13 @@ MenuFlyoutItemBase _playbackUpscaleItem(
   builder: (_) => ListenableBuilder(
     listenable: store,
     builder: (context, _) {
-      var recommendation = mode.isJanai && Platform.isWindows
+      var mismatch = mode.isJanai ? store.upscaler?.janaiColorMismatch : null;
+      var recommendation =
+          mode.isJanai && Platform.isWindows && mismatch == null
           ? store.janaiRecommendation
           : null;
-      var enabled = !mode.isJanai || store.aiUpscaleEnabled;
+      var enabled =
+          !mode.isJanai || (store.aiUpscaleEnabled && mismatch == null);
       var modelName = mode == PlaybackUpscaleMode.janaiSmooth
           ? 'Performance'
           : 'Balanced';
@@ -101,7 +104,10 @@ MenuFlyoutItemBase _playbackUpscaleItem(
           mode.label,
           if (description.isNotEmpty) description,
           if (recommendation != null) recommendation.description(mode),
-          if (!enabled) '请在应用设置 → 视频超分中启用 TensorRT',
+          if (mismatch != null)
+            mismatch
+          else if (!enabled)
+            '请在应用设置 → 视频超分中启用 TensorRT',
         ].join('\n'),
         child: ToggleMenuFlyoutItem(
           text: Text(mode.label, maxLines: 1, overflow: TextOverflow.ellipsis),

@@ -22,6 +22,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/errors/playback_unavailable.dart';
 import '../../core/logging/log_tool.dart';
 import '../../core/platform_capabilities.dart';
+import '../../core/services/playback_mpv_coordinator.dart';
 import '../../core/services/playback_screenshot.dart';
 import '../../core/services/playback_subtitle_files.dart';
 import '../../core/services/playback_transition_pause.dart';
