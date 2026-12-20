@@ -38,13 +38,13 @@ jobs:
           cache: false
 
       - name: 初始化 Flutter 环境
-        # 固定旧版引擎，规避 Windows ANGLE 多引擎渲染竞争。
+        # 使用已修复 Windows ANGLE 多引擎创建竞争的引擎。
         # https://github.com/flutter/flutter/issues/197347
         # https://issues.angleproject.org/issues/587081198
         uses: subosito/flutter-action@v2
         with:
           channel: beta
-          flutter-version: '3.49.0-0.2.pre'
+          flutter-version: '3.52.0-0.2.pre'
           architecture: x64
 
       - name: 检查环境
@@ -211,7 +211,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: beta
-          flutter-version: '3.49.0-0.2.pre'
+          flutter-version: '3.52.0-0.2.pre'
           architecture: arm64
 
       - name: 按下载引擎的基线准备 vcpkg

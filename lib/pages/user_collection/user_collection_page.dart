@@ -4,6 +4,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 // Project imports:
+import '../../controller/fixed_tab_view_controller.dart';
 import '../../controller/progress_controller.dart';
 import '../../core/services/bangumi_token_service.dart';
 import '../../models/bangumi/bangumi_enum.dart';
@@ -11,7 +12,6 @@ import '../../providers/app_providers.dart';
 import '../../request/bangumi/bangumi_api.dart';
 import '../../ui/bt_dialog.dart';
 import '../../ui/bt_infobar.dart';
-import '../../widgets/common/bt_lazy_tab_body.dart';
 import 'user_collection_tab.dart';
 
 /// user-collection.tv 用户收藏页面
@@ -26,11 +26,8 @@ class UserCollectionPage extends ConsumerStatefulWidget {
 /// user-collection.tv 用户收藏页面状态
 class _UserCollectionPageState extends ConsumerState<UserCollectionPage>
     with AutomaticKeepAliveClientMixin {
-  /// tabIndex
-  int tabIndex = 0;
-
-  /// 已访问过的收藏状态 Tab，未访问的不读库。
-  final Set<int> _visitedTabs = {0};
+  // TabView 按需构建并保留已访问的收藏页。
+  late final _tabController = FixedTabViewController(initialTabs: buildTabs());
 
   /// 用户菜单 flyout 控制器
   final FlyoutController flyoutUser = FlyoutController();
@@ -45,6 +42,13 @@ class _UserCollectionPageState extends ConsumerState<UserCollectionPage>
   @override
   bool get wantKeepAlive => true;
 
+  @override
+  void dispose() {
+    _tabController.dispose();
+    flyoutUser.dispose();
+    super.dispose();
+  }
+
   /// 构建标签
   List<Tab> buildTabs() {
     var values = [
@@ -55,8 +59,7 @@ class _UserCollectionPageState extends ConsumerState<UserCollectionPage>
       BangumiCollectionType.dropped,
     ];
     var result = <Tab>[];
-    for (var i = 0; i < values.length; i++) {
-      var type = values[i];
+    for (var type in values) {
       result.add(
         Tab(
           selectedBackgroundColor: WidgetStateColor.resolveWith(
@@ -64,10 +67,7 @@ class _UserCollectionPageState extends ConsumerState<UserCollectionPage>
           ),
           icon: Icon(type.icon),
           text: Text(type.label),
-          body: BtLazyTabBody(
-            visited: _visitedTabs.contains(i),
-            child: UserCollectionTab(type),
-          ),
+          body: UserCollectionTab(type),
         ),
       );
     }
@@ -245,13 +245,9 @@ class _UserCollectionPageState extends ConsumerState<UserCollectionPage>
   Widget build(BuildContext context) {
     super.build(context);
     return TabView(
-      tabs: buildTabs(),
+      controller: _tabController,
+      shortcutsEnabled: false,
       header: Image.asset('assets/images/platforms/bangumi-text.png'),
-      currentIndex: tabIndex,
-      onChanged: (index) => setState(() {
-        tabIndex = index;
-        _visitedTabs.add(index);
-      }),
       footer: buildFooter(),
       closeButtonVisibility: CloseButtonVisibilityMode.never,
       tabWidthBehavior: TabWidthBehavior.sizeToContent,

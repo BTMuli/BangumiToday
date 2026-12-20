@@ -18,7 +18,7 @@ Usage: VCPKG_ROOT=/path/to/vcpkg ./scripts/build_macos.sh [options]
   --coreml-models-dir DIR      Use the verified four Core ML model packages
   --help                        Show this help
 
-Requires native arm64 macOS, Xcode, Flutter 3.49.0-0.2.pre beta / bundled Dart,
+Requires native arm64 macOS, Xcode, Flutter 3.52.0-0.2.pre beta / bundled Dart,
 and a locked pub dependency graph. The default engine build uses the fixed
 macos-arm64-release preset with engine tests disabled. Setting
 BT_DOWNLOAD_RUNTIME_DIR also selects an existing runtime without rebuilding it.
@@ -154,17 +154,17 @@ if [[ -n "${FLUTTER_XCODE_LD_RUNPATH_SEARCH_PATHS:-}" &&
   fail 'Unset FLUTTER_XCODE_LD_RUNPATH_SEARCH_PATHS; this script configures the portable bundle search paths.'
 fi
 export FLUTTER_XCODE_LD_RUNPATH_SEARCH_PATHS="$portable_rpaths"
-# Keep the SDK aligned with Windows, pinned for the ANGLE multi-engine crash.
+# Match the Windows SDK with the ANGLE fix for creating a second engine.
 # https://github.com/flutter/flutter/issues/197347
 # https://issues.angleproject.org/issues/587081198
 sdk_version="$(flutter --version --machine)"
 printf '%s\n' "$sdk_version" | python3 -c '
 import json, sys
 version = json.load(sys.stdin)
-if (version.get("frameworkVersion") != "3.49.0-0.2.pre"
+if (version.get("frameworkVersion") != "3.52.0-0.2.pre"
         or version.get("channel") != "beta"
-        or version.get("dartSdkVersion") != "3.14.0 (build 3.14.0-211.1.beta)"):
-    raise SystemExit("error: Use Flutter 3.49.0-0.2.pre beta with its bundled Dart SDK.")
+        or version.get("dartSdkVersion") != "3.15.0 (build 3.15.0-235.1.beta)"):
+    raise SystemExit("error: Use Flutter 3.52.0-0.2.pre beta with its bundled Dart SDK.")
 '
 
 if [[ "$skip_engine" == false ]]; then

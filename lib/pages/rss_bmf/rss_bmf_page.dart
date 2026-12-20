@@ -3,6 +3,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 // Project imports:
+import '../../controller/fixed_tab_view_controller.dart';
 import '../../providers/app_providers.dart';
 import 'rss_bmf_anibt.dart';
 import 'rss_bmf_animegarden.dart';
@@ -26,47 +27,45 @@ class _RssBmfPageState extends ConsumerState<RssBmfPage>
   @override
   bool get wantKeepAlive => true;
 
-  /// tabIndex
-  int currentIndex = 0;
-  final ValueNotifier<int> _selectedTab = ValueNotifier(0);
-  int _handledNavigationRequest = 0;
-  // TabView 按 Tab 对象身份保留页体，必须在重建时复用同一组 Tab。
-  late final List<Tab> _tabs = _createTabs();
+  final _tabController = FixedTabViewController();
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController.replaceTabs(_createTabs());
+  }
 
   @override
   void dispose() {
-    _selectedTab.dispose();
+    _tabController.dispose();
     super.dispose();
   }
 
-  Widget _tabBody(int index, Widget body) => ValueListenableBuilder<int>(
-    valueListenable: _selectedTab,
+  Widget _tabBody(int index, Widget body) => ListenableBuilder(
+    listenable: _tabController,
     child: body,
-    builder: (_, selected, child) =>
-        TickerMode(enabled: selected == index, child: child!),
+    builder: (_, child) => TickerMode(
+      enabled: _tabController.selectedIndex == index,
+      child: child!,
+    ),
   );
 
   /// 构建页面
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    var navigation = ref.watch(bmfNavigationProvider);
-    if (navigation.requestId != _handledNavigationRequest) {
-      _handledNavigationRequest = navigation.requestId;
-      currentIndex = 0;
-      _selectedTab.value = currentIndex;
-    }
+    ref.listen(
+      bmfNavigationProvider.select((state) => state.requestId),
+      (_, _) => _tabController.select(0),
+    );
     return TabView(
-      currentIndex: currentIndex,
+      controller: _tabController,
+      shortcutsEnabled: false,
       onChanged: (index) {
-        currentIndex = index;
-        _selectedTab.value = index;
         if (index != 0) {
           ref.read(rssBmfActiveSubjectsProvider.notifier).clear();
         }
-        setState(() {});
       },
-      tabs: _tabs,
       closeButtonVisibility: CloseButtonVisibilityMode.never,
       tabWidthBehavior: TabWidthBehavior.equal,
       minTabWidth: 80,
