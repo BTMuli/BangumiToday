@@ -143,10 +143,14 @@ class BmfFilterModel {
   };
 
   /// 已有放送记录且所有排期均因末播日期或总话数结束，才确认完结。
-  BmfBroadcast? completedBroadcastFor(AppBmfModel item) =>
-      nextBroadcasts.containsKey(item.subject)
-      ? null
-      : recentBroadcasts[item.subject];
+  BmfBroadcast? completedBroadcastFor(AppBmfModel item) {
+    if (nextBroadcasts.containsKey(item.subject)) return null;
+    var recent = recentBroadcasts[item.subject];
+    return recent != null &&
+            (subjectData[item.subject]?.canConfirmCompletion(recent) ?? false)
+        ? recent
+        : null;
+  }
 
   static bool hasRss(AppBmfModel item) => item.rss?.trim().isNotEmpty ?? false;
 

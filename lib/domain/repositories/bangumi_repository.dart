@@ -76,6 +76,13 @@ abstract class BTBangumiRepository {
   /// 清除条目的共享章节分页，供显式刷新和分页变化后的重试使用。
   void invalidateEpisodeList(int subject);
 
+  /// 放送查询使用服务端分页，避免新版章节编号归一化时拉取全量章节。
+  Future<BTResponse<BangumiPageT<BangumiEpisode>>> getBroadcastEpisodePage(
+    int id, {
+    required int limit,
+    required int offset,
+  });
+
   /// 单章节详情，含所属条目摘要与当前用户收藏状态。
   Future<BTResponse<BangumiEpisodeDetail>> getEpisodeDetail(int episodeId);
 

@@ -647,6 +647,44 @@ class BtrBangumiApi {
         cancelPrevious: cancelPrevious,
       );
     }
+    return _getPublicEpisodeList(
+      id,
+      type: type,
+      limit: limit,
+      offset: offset,
+      deduplicate: deduplicate,
+      cancelPrevious: cancelPrevious,
+    );
+  }
+
+  /// 放送卡片只需本篇的日期和编号，直接使用 /v0 的服务端分页。
+  /// /p1 的章节适配需要全量读取后过滤，不能用于长篇的按需查询。
+  Future<BTResponse<BangumiPageT<BangumiEpisode>>> getBroadcastEpisodePage(
+    int id, {
+    required int limit,
+    required int offset,
+  }) async {
+    var response = await _getPublicEpisodeList(
+      id,
+      type: BangumiLegacyEpisodeType.main,
+      limit: limit,
+      offset: offset,
+    );
+    return BTResponse(
+      code: response.code,
+      message: response.message,
+      data: response.data as BangumiPageT<BangumiEpisode>?,
+    );
+  }
+
+  Future<BTResponse> _getPublicEpisodeList(
+    int id, {
+    BangumiLegacyEpisodeType? type,
+    int? limit,
+    int? offset,
+    bool deduplicate = true,
+    bool cancelPrevious = false,
+  }) async {
     var params = <String, dynamic>{'subject_id': id};
     if (type != null) params['type'] = type.value;
     if (limit != null) params['limit'] = limit;

@@ -1,12 +1,18 @@
+// Dart imports:
+import 'dart:convert';
+import 'dart:io';
+
 // Package imports:
 import 'package:flutter_test/flutter_test.dart';
 
 // Project imports:
 import 'package:bangumi_today/core/utils/bangumi_utils.dart';
 import 'package:bangumi_today/models/bangumi/bangumi_data_model.dart';
+import 'package:bangumi_today/models/bangumi/bangumi_enum.dart';
 import 'package:bangumi_today/models/database/app_bmf_model.dart';
 import 'package:bangumi_today/pages/rss_bmf/bmf_filter_model.dart';
 import 'package:bangumi_today/pages/rss_bmf/bmf_subject_data.dart';
+import 'bmf_episode_fixture.dart';
 
 BangumiDataItem _schedule({
   DateTime? first,
@@ -30,6 +36,87 @@ BangumiDataItem _schedule({
 }
 
 void main() {
+  test('哥布林总集篇不计入正片，12月28日仍为第12话且不提前完结', () {
+    var fixture =
+        jsonDecode(
+              File(
+                'test/rss_bmf/fixtures/goblin_2026_episodes.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    var episodes = [
+      for (var row in fixture['episodes'] as List)
+        episodeFixture(
+          number: row['ep'] as int,
+          date: row['airdate'] as String,
+          type: row['type'] == 0 ? BangumiEpType.main : BangumiEpType.sp,
+        ),
+    ];
+    var data = BmfSubjectData(
+      schedules: [_schedule(first: DateTime.utc(2026, 10, 5, 13))],
+      totalEpisodes: 12,
+      episodes: episodes,
+    );
+    var afterRecap = DateTime.utc(2026, 11, 17);
+    expect(data.broadcastAt(at: afterRecap, upcoming: false)!.episode, 6);
+    expect(data.broadcastAt(at: afterRecap, upcoming: true)!.episode, 7);
+    var beforeFinal = DateTime.utc(2026, 12, 23);
+    var next = data.broadcastAt(at: beforeFinal, upcoming: true)!;
+    expect(next.time, DateTime.utc(2026, 12, 28, 13));
+    expect(next.episode, 12);
+    expect(next.tooltip, contains('正片章节日期'));
+    var item = AppBmfModel(subject: 634587);
+    var model = BmfFilterModel()..subjectData[item.subject] = data;
+    model.applyFilter([item], now: beforeFinal);
+    expect(model.completedBroadcastFor(item), isNull);
+    model.applyFilter([item], now: DateTime.utc(2026, 12, 29));
+    expect(model.completedBroadcastFor(item)!.episode, 12);
+    expect(model.nextBroadcasts[item.subject], isNull);
+  });
+
+  test('尚未登记下一话或放送日期未知时，不推算章节、不误判完结', () {
+    var item = AppBmfModel(subject: 1);
+    for (var total in [null, 12]) {
+      var model = BmfFilterModel()
+        ..subjectData[item.subject] = BmfSubjectData(
+          schedules: [_schedule()],
+          totalEpisodes: total,
+          episodes: [
+            episodeFixture(number: 1, date: '2026-10-05'),
+            episodeFixture(number: 2, date: ''),
+          ],
+        );
+      model.applyFilter([item], now: DateTime(2026, 10, 20));
+      expect(model.recentBroadcasts[item.subject]!.episode, 1);
+      expect(model.nextBroadcasts[item.subject], isNull);
+      expect(model.completedBroadcastFor(item), isNull);
+    }
+    var unavailable = BmfSubjectData(schedules: [_schedule()], episodes: []);
+    expect(
+      unavailable.broadcastAt(at: DateTime(2026, 12, 23), upcoming: true),
+      isNull,
+    );
+  });
+
+  test('章节跨年与凌晨档期保留实际时刻，修仙模式只改变显示', () {
+    var data = BmfSubjectData(
+      schedules: [_schedule(first: DateTime.utc(2026, 12, 24, 16, 30))],
+      episodes: [
+        episodeFixture(number: 1, date: '2026-12-25'),
+        episodeFixture(number: 2, date: '2027-01-08'),
+      ],
+    );
+    for (var nightMode in [false, true]) {
+      var next = data.broadcastAt(
+        at: DateTime.utc(2026, 12, 31),
+        upcoming: true,
+        nightMode: nightMode,
+      )!;
+      expect(next.time, DateTime.utc(2027, 1, 7, 16, 30));
+      expect(next.episode, 2);
+    }
+  });
+
   test('同一周内区分最近已播和即将放送，不提前显示下一话已播', () {
     var data = BmfSubjectData(schedules: [_schedule()]);
     var at = DateTime(2026, 10, 12, 22);

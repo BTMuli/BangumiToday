@@ -260,6 +260,17 @@ class BTBangumiRepositoryImpl implements BTBangumiRepository {
   }
 
   @override
+  Future<BTResponse<BangumiPageT<BangumiEpisode>>> getBroadcastEpisodePage(
+    int id, {
+    required int limit,
+    required int offset,
+  }) => _remoteDataSource.getBroadcastEpisodePage(
+    id,
+    limit: limit,
+    offset: offset,
+  );
+
+  @override
   Future<BTResponse<BangumiEpisodeDetail>> getEpisodeDetail(int episodeId) =>
       _remoteDataSource.getEpisodeDetail(episodeId);
 

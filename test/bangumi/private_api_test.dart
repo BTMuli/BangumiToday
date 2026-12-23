@@ -620,6 +620,37 @@ void main() {
     },
   );
 
+  test('放送日期查询在新版模式下仍只请求指定的公开章节分页', () async {
+    expect(BtrBangumiApi.usePrivateApi, isTrue);
+    var row = BangumiPrivateParser.episode({
+      ...Map<String, dynamic>.from(fixture('episodes')['data'][0] as Map),
+      'ep': 901,
+    });
+    respond = (_) => {
+      'total': 1000,
+      'limit': 100,
+      'offset': 900,
+      'data': [row.toJson()],
+    };
+    var response = await api.getBroadcastEpisodePage(
+      8,
+      limit: 100,
+      offset: 900,
+    );
+    expect(response.code, 0);
+    expect(response.data!.total, 1000);
+    expect(response.data!.data.single.ep, 901);
+    expect(requests, hasLength(1));
+    expect(requests.single.uri.path, '/v0/episodes');
+    expect(requests.single.uri.host, 'api.bgm.tv');
+    expect(requests.single.queryParameters, {
+      'subject_id': 8,
+      'type': 0,
+      'limit': 100,
+      'offset': 900,
+    });
+  });
+
   test('incomplete and duplicate episode pages remain failures', () async {
     var row = (fixture('episodes')['data'] as List).first;
     for (var data in [

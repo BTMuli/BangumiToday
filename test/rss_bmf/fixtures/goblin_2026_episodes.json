@@ -1,0 +1,19 @@
+{
+  "source": "https://api.bgm.tv/v0/episodes?subject_id=634587&limit=100",
+  "subject": 634587,
+  "episodes": [
+    {"type": 0, "ep": 1, "airdate": "2026-10-05"},
+    {"type": 0, "ep": 2, "airdate": "2026-10-12"},
+    {"type": 0, "ep": 3, "airdate": "2026-10-19"},
+    {"type": 0, "ep": 4, "airdate": "2026-10-26"},
+    {"type": 0, "ep": 5, "airdate": "2026-11-02"},
+    {"type": 0, "ep": 6, "airdate": "2026-11-09"},
+    {"type": 0, "ep": 7, "airdate": "2026-11-23"},
+    {"type": 0, "ep": 8, "airdate": "2026-11-30"},
+    {"type": 0, "ep": 9, "airdate": "2026-12-07"},
+    {"type": 0, "ep": 10, "airdate": "2026-12-14"},
+    {"type": 0, "ep": 11, "airdate": "2026-12-21"},
+    {"type": 0, "ep": 12, "airdate": "2026-12-28"},
+    {"type": 1, "ep": 0, "airdate": "2026-11-16"}
+  ]
+}

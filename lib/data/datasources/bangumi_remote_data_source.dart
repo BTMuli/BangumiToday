@@ -71,6 +71,12 @@ abstract class BTBangumiRemoteDataSource {
     int? offset,
   });
 
+  Future<BTResponse<BangumiPageT<BangumiEpisode>>> getBroadcastEpisodePage(
+    int id, {
+    required int limit,
+    required int offset,
+  });
+
   Future<BTResponse<BangumiEpisodeDetail>> getEpisodeDetail(int episodeId);
 
   Future<BTResponse<List<BangumiEpisodeComment>>> getEpisodeComments(

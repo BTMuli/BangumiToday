@@ -18,6 +18,7 @@ import '../../core/services/download_directory.dart';
 import '../../core/services/file_service.dart';
 import '../../core/services/notification_visibility.dart';
 import '../../core/theme/bt_theme.dart';
+import '../../core/utils/async_pool.dart';
 import '../../core/utils/rss_date.dart';
 import '../../database/app/app_subscription.dart';
 import '../../database/drift/bt_database.dart';
@@ -26,6 +27,7 @@ import '../../models/database/app_rss_cache_model.dart';
 import '../../models/database/app_subscription_model.dart';
 import '../../models/rss/rss.dart';
 import '../../providers/app_providers.dart';
+import '../../request/bangumi/bangumi_api.dart';
 import '../../ui/bt_dialog.dart';
 import '../../ui/bt_icon.dart';
 import '../../ui/bt_infobar.dart';
@@ -37,6 +39,7 @@ import '../../widgets/bmf/bmf_expander.dart';
 import '../../widgets/bmf/bmf_playback_progress.dart';
 import '../../widgets/subject_detail/subject_rss_search_dialog.dart';
 import '../subject_search/subject_search_page.dart';
+import 'bmf_episode_schedule_loader.dart';
 import 'bmf_filter_model.dart';
 import 'bmf_subject_data.dart';
 
@@ -65,6 +68,8 @@ abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
   final ScrollController _filePaneController = ScrollController();
   final FlyoutController _filterFlyoutController = FlyoutController();
   final BmfFilterModel _filterModel = BmfFilterModel();
+  final BmfEpisodeScheduleLoader _episodeSchedules = BmfEpisodeScheduleLoader();
+  DateTime? _nextSubjectRefresh;
   final Map<int, int> _statusRevisions = {};
   final Map<int, int> _updateRevisions = {};
   late final Stream<bool> _hasUnresolvedRecovery = appSubscriptionStorage
@@ -137,6 +142,10 @@ abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
     if (!mounted) return;
     var bmfList = ref.read(bmfListProvider).value;
     if (bmfList == null) return;
+    var refreshAt = _nextSubjectRefresh;
+    if (refreshAt != null && !DateTime.now().isBefore(refreshAt)) {
+      setState(() => _loadedSubjectSignature = '');
+    }
     var beforeNext = Map<int, BmfBroadcast>.of(_filterModel.nextBroadcasts);
     var beforeRecent = Map<int, BmfBroadcast>.of(_filterModel.recentBroadcasts);
     _filterModel.applyFilter(bmfList);
@@ -158,6 +167,7 @@ abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
           other.time != entry.value.time ||
           other.episode != entry.value.episode ||
           other.upcoming != entry.value.upcoming ||
+          other.usesEpisodeDates != entry.value.usesEpisodeDates ||
           other.nightMode != entry.value.nightMode) {
         return false;
       }
@@ -221,9 +231,12 @@ abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
   }
 
   void _scheduleDataLoad(List<AppBmfModel> bmfList) {
-    var subjectSignature = bmfList.map((item) => item.subject).join('|');
+    var subjectSignature =
+        '${BtrBangumiApi.routingGeneration}:'
+        '${bmfList.map((item) => item.subject).join('|')}';
     if (_loadedSubjectSignature != subjectSignature) {
       _loadedSubjectSignature = subjectSignature;
+      _nextSubjectRefresh = DateTime.now().add(BmfEpisodeScheduleLoader.maxAge);
       var generation = ++_subjectLoadGeneration;
       unawaited(_loadSubjectData(bmfList, generation));
     }
@@ -292,10 +305,11 @@ abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
                   )
                   .toList(),
               totalEpisodes: [
-                cached?.totalEpisodes,
                 cached?.eps,
                 collection?.eps,
               ].whereType<int>().where((total) => total > 0).firstOrNull,
+              episodes:
+                  _filterModel.subjectData[item.subject]?.episodes ?? const [],
             ),
           );
         }),
@@ -307,7 +321,48 @@ abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
           ..clear()
           ..addEntries(entries);
       });
+      var repository = ref.read(bangumiRepositoryProvider);
+      var routing = BtrBangumiApi.routingGeneration;
+      var source = '${BtrBangumiApi.baseUrl}:${BtrBangumiApi.usePrivateApi}';
+      bool isCurrent() =>
+          mounted &&
+          generation == _subjectLoadGeneration &&
+          routing == BtrBangumiApi.routingGeneration;
+      await forEachConcurrent(
+        entries.where((entry) => entry.value.schedules.isNotEmpty),
+        maxConcurrent: 3,
+        action: (entry) async {
+          if (!isCurrent()) return;
+          var episodes = await _episodeSchedules.load(
+            subject: entry.key,
+            source: source,
+            repository: repository,
+            isCurrent: isCurrent,
+          );
+          if (!isCurrent()) return;
+          if (episodes == null) {
+            _nextSubjectRefresh = DateTime.now().add(
+              const Duration(minutes: 10),
+            );
+            return;
+          }
+          var data = entry.value;
+          setState(() {
+            _filterModel.subjectData[entry.key] = BmfSubjectData(
+              imageUrl: data.imageUrl,
+              airDate: data.airDate,
+              names: data.names,
+              schedules: data.schedules,
+              totalEpisodes: data.totalEpisodes,
+              episodes: episodes,
+            );
+          });
+        },
+      );
     } catch (error) {
+      if (mounted && generation == _subjectLoadGeneration) {
+        _nextSubjectRefresh = DateTime.now().add(const Duration(minutes: 10));
+      }
       BTLogTool.warn('Failed to load BMF subject cache: $error');
     }
   }
