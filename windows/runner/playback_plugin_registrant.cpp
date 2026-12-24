@@ -21,8 +21,10 @@
 #include <super_native_extensions/super_native_extensions_plugin_c_api.h>
 #include <url_launcher_windows/url_launcher_windows.h>
 #include <window_manager/window_manager_plugin.h>
+#include <windows_taskbar/windows_taskbar_plugin.h>
 
 #include "../playback/native_log.h"
+#include "resource.h"
 
 namespace {
 void SkipMainVideoRegistration(FlutterDesktopPluginRegistrarRef) {}
@@ -347,6 +349,156 @@ void RegisterWindowFramePlugin(flutter::PluginRegistry* registry) {
                                 "PlaybackWindowFramePlugin"));
   registrar->AddPlugin(std::make_unique<PlaybackWindowFramePlugin>(registrar));
 }
+// Thumbnail toolbars belong to an HWND, not the shared taskbar group.
+// Re-add them when the shell recreates the taskbar button.
+class TaskbarToolbarPlugin : public flutter::Plugin {
+ public:
+  TaskbarToolbarPlugin(flutter::PluginRegistrarWindows* registrar, bool playback)
+      : registrar_(registrar),
+        playback_(playback),
+        channel_(std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+            registrar->messenger(), playback ? "bangumi_today/playback_taskbar"
+                                            : "bangumi_today/main_taskbar",
+            &flutter::StandardMethodCodec::GetInstance())) {
+    delegate_ = registrar_->RegisterTopLevelWindowProcDelegate(
+        [this](HWND window, UINT message, WPARAM wparam,
+               LPARAM) -> std::optional<LRESULT> {
+          if (message == taskbar_created_) {
+            added_ = false;
+            taskbar_.Reset();
+            Apply(window);
+            if (playback_) channel_->InvokeMethod("taskbarCreated", nullptr);
+          }
+          if (message == WM_COMMAND && HIWORD(wparam) == THBN_CLICKED &&
+              LOWORD(wparam) >= kFirstButton &&
+              LOWORD(wparam) < kFirstButton + 3) {
+            channel_->InvokeMethod(
+                "thumbnailCommand", std::make_unique<flutter::EncodableValue>(
+                    static_cast<int>(LOWORD(wparam) - kFirstButton)));
+            return 0;
+          }
+          return std::nullopt;
+        });
+    channel_->SetMethodCallHandler([this](const auto& call, auto result) {
+      if (playback_ && call.method_name() == "setControls") {
+        const auto* values = call.arguments()
+            ? std::get_if<flutter::EncodableList>(call.arguments()) : nullptr;
+        if (!values || values->size() != 5) {
+          result->Error("invalid_argument", "Expected five thumbnail flags.");
+          return;
+        }
+        for (size_t i = 0; i < 5; ++i) {
+          if (!std::holds_alternative<bool>((*values)[i])) {
+            result->Error("invalid_argument", "Expected boolean thumbnail flags.");
+            return;
+          }
+          state_[i] = std::get<bool>((*values)[i]);
+        }
+      } else if (!playback_ && call.method_name() == "setVisible") {
+        const auto* visible = call.arguments()
+            ? std::get_if<bool>(call.arguments()) : nullptr;
+        if (!visible) {
+          result->Error("invalid_argument", "Expected a thumbnail visibility flag.");
+          return;
+        }
+        main_visible_ = *visible;
+      } else {
+        result->NotImplemented();
+        return;
+      }
+      auto* view = registrar_->GetView();
+      HWND window = view ? GetAncestor(view->GetNativeWindow(), GA_ROOT) : nullptr;
+      if (window && IsWindowVisible(window)) {
+        if (!Apply(window)) {
+          result->Error("thumbnail_unavailable", "Could not update thumbnail toolbar.");
+          return;
+        }
+      }
+      result->Success();
+    });
+  }
+
+  ~TaskbarToolbarPlugin() override {
+    registrar_->UnregisterTopLevelWindowProcDelegate(delegate_);
+  }
+
+ private:
+  static constexpr UINT kFirstButton = 0x6B01;
+
+  bool Apply(HWND window) {
+    if (!taskbar_) {
+      auto status = CoCreateInstance(CLSID_TaskbarList, nullptr,
+                                     CLSCTX_INPROC_SERVER,
+                                     IID_PPV_ARGS(taskbar_.GetAddressOf()));
+      if (SUCCEEDED(status)) status = taskbar_->HrInit();
+      if (FAILED(status)) {
+        taskbar_.Reset();
+        return false;
+      }
+    }
+    const int playback_icons[] = {
+        IDI_TASKBAR_PREVIOUS,
+        state_[1] ? IDI_TASKBAR_PAUSE : IDI_TASKBAR_PLAY,
+        IDI_TASKBAR_NEXT};
+    const wchar_t* playback_labels[] = {
+        L"\u4e0a\u4e00\u96c6",
+        state_[1] ? L"\u6682\u505c" : L"\u64ad\u653e",
+        L"\u4e0b\u4e00\u96c6"};
+    const bool enabled[] = {state_[2] && state_[3], state_[2],
+                            state_[2] && state_[4]};
+    const int main_icons[] = {
+        IDI_TASKBAR_RSS, IDI_TASKBAR_DOWNLOAD, IDI_TASKBAR_SETTINGS};
+    const wchar_t* main_labels[] = {
+        L"RSS & BMF", L"\u4e0b\u8f7d\u7ba1\u7406",
+        L"\u5e94\u7528\u8bbe\u7f6e"};
+    constexpr UINT count = 3;
+    const bool visible = playback_ ? state_[0] : main_visible_;
+    THUMBBUTTON buttons[count]{};
+    for (UINT i = 0; i < count; ++i) {
+      auto& button = buttons[i];
+      button.iId = kFirstButton + i;
+      button.dwMask = THB_ICON | THB_TOOLTIP | THB_FLAGS;
+      button.dwFlags = !visible ? THBF_HIDDEN
+          : (!playback_ || enabled[i]) ? THBF_ENABLED : THBF_DISABLED;
+      const int icon = playback_ ? playback_icons[i] : main_icons[i];
+      button.hIcon = static_cast<HICON>(LoadImageW(
+          GetModuleHandleW(nullptr), MAKEINTRESOURCEW(icon), IMAGE_ICON,
+          GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+          LR_SHARED));
+      if (!button.hIcon) return false;
+      wcsncpy_s(button.szTip,
+                playback_ ? playback_labels[i] : main_labels[i], _TRUNCATE);
+    }
+    auto status = added_ ? taskbar_->ThumbBarUpdateButtons(window, count, buttons)
+                         : taskbar_->ThumbBarAddButtons(window, count, buttons);
+    // A shell notification may repeat without discarding existing buttons.
+    if (!added_ && FAILED(status)) {
+      status = taskbar_->ThumbBarUpdateButtons(window, count, buttons);
+    }
+    added_ = SUCCEEDED(status);
+    return added_;
+  }
+
+  flutter::PluginRegistrarWindows* registrar_;
+  const bool playback_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+  Microsoft::WRL::ComPtr<ITaskbarList3> taskbar_;
+  const UINT taskbar_created_ = RegisterWindowMessageW(L"TaskbarButtonCreated");
+  int delegate_ = -1;
+  bool added_ = false;
+  bool state_[5]{};
+  bool main_visible_ = false;
+};
+
+void RegisterTaskbarToolbarPlugin(flutter::PluginRegistry* registry,
+                                  bool playback) {
+  auto* registrar = flutter::PluginRegistrarManager::GetInstance()
+                        ->GetRegistrar<flutter::PluginRegistrarWindows>(
+                            registry->GetRegistrarForPlugin(
+                                "TaskbarToolbarPlugin"));
+  registrar->AddPlugin(
+      std::make_unique<TaskbarToolbarPlugin>(registrar, playback));
+}
 }  // namespace
 
 // Reuse Flutter's generated list, including future application plugins. Headers
@@ -360,10 +512,11 @@ void RegisterWindowFramePlugin(flutter::PluginRegistry* registry) {
 void RegisterMainPlugins(flutter::PluginRegistry* registry) {
   RegisterGeneratedMainPlugins(registry);
   RegisterWindowFramePlugin(registry);
+  RegisterTaskbarToolbarPlugin(registry, false);
 }
 
-// Keep credentials, app links, notifications and taskbar services in the main
-// engine. desktop_multi_window registers its child channel after this callback.
+// Keep credentials, app links and notifications in the main engine.
+// desktop_multi_window registers its child channel after this callback.
 void RegisterPlaybackPlugins(flutter::FlutterViewController* controller) {
   auto* registry = controller->engine();
   // The playback window carries its own Mica/Acrylic material, so this engine
@@ -377,6 +530,9 @@ void RegisterPlaybackPlugins(flutter::FlutterViewController* controller) {
   WindowManagerPluginRegisterWithRegistrar(
       registry->GetRegistrarForPlugin("WindowManagerPlugin"));
   RegisterWindowFramePlugin(registry);
+  WindowsTaskbarPluginRegisterWithRegistrar(
+      registry->GetRegistrarForPlugin("WindowsTaskbarPlugin"));
+  RegisterTaskbarToolbarPlugin(registry, true);
   ScreenRetrieverWindowsPluginCApiRegisterWithRegistrar(
       registry->GetRegistrarForPlugin("ScreenRetrieverWindowsPluginCApi"));
   FileSelectorWindowsRegisterWithRegistrar(

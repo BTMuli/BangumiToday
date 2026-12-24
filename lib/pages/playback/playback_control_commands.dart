@@ -50,6 +50,7 @@ extension _PlaybackControlCommands on _PlaybackVideoControlsState {
                 initialMode: store.upscaleMode,
                 initialResolution: resolution,
                 resources: store.tensorRtResources,
+                onTaskbarProgress: widget.windowMode?.onExportProgress,
               ),
             ),
           ),

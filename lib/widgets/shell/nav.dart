@@ -1,5 +1,9 @@
 // Dart imports:
 import 'dart:async';
+import 'dart:io';
+
+// Flutter imports:
+import 'package:flutter/services.dart';
 
 // Package imports:
 import 'package:cached_network_image/cached_network_image.dart';
@@ -64,6 +68,7 @@ class _NavWidgetState extends ConsumerState<NavWidget>
 
   bool _playbackErrorFramePending = false;
   bool _isLoggingIn = false;
+  static const _taskbarChannel = MethodChannel('bangumi_today/main_taskbar');
 
   /// 进度条
   late ProgressController progress = ProgressController();
@@ -79,6 +84,41 @@ class _NavWidgetState extends ConsumerState<NavWidget>
     _appLinkSubscription = AppLinkService.instance.stream.listen(
       _handleAppLink,
     );
+    if (Platform.isWindows) {
+      _taskbarChannel.setMethodCallHandler(_handleTaskbarCommand);
+      unawaited(_setTaskbarVisible(true));
+    }
+  }
+
+  Future<void> _setTaskbarVisible(bool visible) async {
+    try {
+      await _taskbarChannel.invokeMethod<void>('setVisible', visible);
+    } catch (error) {
+      BTLogTool.warn('更新主窗口缩略图快捷按钮失败：$error');
+    }
+  }
+
+  Future<void> _handleTaskbarCommand(MethodCall call) async {
+    if (!mounted || call.method != 'thumbnailCommand') return;
+    try {
+      var command = call.arguments as int;
+      var nav = ref.read(navStoreProvider.notifier);
+      switch (command) {
+        case 0:
+          nav.goToBmf();
+        case 1:
+          nav.goToDownload();
+        case 2:
+          nav.goToSettings();
+        default:
+          return;
+      }
+      if (await windowManager.isMinimized()) await windowManager.restore();
+      await windowManager.show();
+      await windowManager.focus();
+    } catch (error) {
+      BTLogTool.warn('执行主窗口缩略图快捷操作失败：$error');
+    }
   }
 
   void _handleAppLink(Uri uri) {
@@ -119,6 +159,10 @@ class _NavWidgetState extends ConsumerState<NavWidget>
   /// dispose
   @override
   void dispose() {
+    if (Platform.isWindows) {
+      _taskbarChannel.setMethodCallHandler(null);
+      unawaited(_setTaskbarVisible(false));
+    }
     if (_isLoggingIn) BangumiOAuthCoordinator.instance.cancel();
     apiOauth.client.dispose();
     _appLinkSubscription?.cancel();

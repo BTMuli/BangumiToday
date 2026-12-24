@@ -24,6 +24,7 @@ class PlaybackExportDialog extends StatefulWidget {
     required this.initialMode,
     required this.initialResolution,
     required this.resources,
+    this.onTaskbarProgress,
   });
 
   final String source;
@@ -33,6 +34,7 @@ class PlaybackExportDialog extends StatefulWidget {
   final PlaybackUpscaleMode initialMode;
   final PlaybackExportResolution initialResolution;
   final PlaybackTensorRtResources resources;
+  final void Function(bool running, double? fraction)? onTaskbarProgress;
 
   @override
   State<PlaybackExportDialog> createState() => _PlaybackExportDialogState();
@@ -79,6 +81,7 @@ class _PlaybackExportDialogState extends State<PlaybackExportDialog> {
   @override
   void dispose() {
     _export.cancel();
+    if (_running) widget.onTaskbarProgress?.call(false, null);
     _destination.dispose();
     super.dispose();
   }
@@ -183,6 +186,7 @@ class _PlaybackExportDialogState extends State<PlaybackExportDialog> {
       _error = null;
       _seconds = 0;
     });
+    widget.onTaskbarProgress?.call(true, null);
     var cancelled = false;
     try {
       var completed = await _export.run(
@@ -195,7 +199,15 @@ class _PlaybackExportDialogState extends State<PlaybackExportDialog> {
         fps: widget.fps,
         resources: widget.resources,
         onProgress: (seconds) {
-          if (mounted) setState(() => _seconds = seconds);
+          if (!mounted) return;
+          setState(() => _seconds = seconds);
+          var total = widget.duration.inMilliseconds / 1000;
+          widget.onTaskbarProgress?.call(
+            true,
+            total > 0 && seconds.isFinite
+                ? (seconds / total).clamp(0.0, 0.999).toDouble()
+                : null,
+          );
         },
       );
       if (!mounted) return;
@@ -205,6 +217,7 @@ class _PlaybackExportDialogState extends State<PlaybackExportDialog> {
       if (mounted) setState(() => _error = '$error');
     } finally {
       if (mounted) {
+        widget.onTaskbarProgress?.call(false, null);
         var confirmation = _cancelConfirmation;
         if (confirmation != null && confirmation.isActive) {
           Navigator.of(context).removeRoute(confirmation);

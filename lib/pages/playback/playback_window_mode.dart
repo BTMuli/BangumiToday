@@ -23,7 +23,9 @@ import '../../models/playback/playback_window_size.dart';
 /// Windows uses a frameless video surface; macOS keeps the native titlebar,
 /// traffic lights and content area. Both share the playback controls.
 class PlaybackWindowMode extends ChangeNotifier {
-  PlaybackWindowMode({this.persistOnTop});
+  PlaybackWindowMode({this.persistOnTop, this.onExportProgress});
+
+  final void Function(bool running, double? fraction)? onExportProgress;
 
   /// 置顶偏好的持久化写入端；由窗口持有者注入，切换状态时按需调用。
   final Future<void> Function(PlaybackOnTop value)? persistOnTop;

@@ -37,6 +37,7 @@ import '../../store/playback_store.dart';
 import '../../widgets/common/bt_keyboard_policy.dart';
 import '../../widgets/playback/playback_drop_target.dart';
 import 'playback_page.dart';
+import 'playback_taskbar_controller.dart';
 import 'playback_window_mode.dart';
 
 /// This entry never opens the application database, Hive, tray or downloads.
@@ -114,6 +115,7 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
   late final ProviderContainer container;
   late final RemoteEpisodeMarkController marking;
   late final PlaybackWindowMode mode;
+  PlaybackTaskbarController? _taskbar;
   Future<void>? _closeFuture;
   Future<void>? _shutdownFuture;
   int _sequence = 0;
@@ -167,6 +169,8 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
     );
     marking = RemoteEpisodeMarkController(call);
     mode = PlaybackWindowMode(
+      onExportProgress: (running, fraction) =>
+          _taskbar?.setExportProgress(running, fraction),
       persistOnTop: (value) =>
           store.settingsStore.write('playbackOnTop', value.name),
     );
@@ -221,6 +225,13 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
       ],
     );
     container.read(episodeMarkProvider);
+    if (Platform.isWindows) {
+      _taskbar = PlaybackTaskbarController(
+        store,
+        container,
+        () => !_closing && !_exiting,
+      );
+    }
     (Object, StackTrace)? startupFailure;
     try {
       await window.setWindowMethodHandler(_handle);
@@ -274,6 +285,7 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
       // A hidden/minimized native window may stop producing frames. Make it
       // visible before waiting for the mounted page's first-frame handshake.
       await windowManager.show();
+      _taskbar?.start();
       _checkStartup();
       await WidgetsBinding.instance.endOfFrame;
       _checkStartup();
@@ -354,6 +366,7 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
     _observePlaying();
     if (_closing) return;
     mode.updateVideo(store.aspectRatio, store.videoSize);
+    _taskbar?.refresh();
   }
 
   /// 播放器窗口材质的深浅色跟随宿主主题，未下发时跟随系统。
@@ -433,6 +446,7 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
       if (_exiting || _closing) throw StateError('播放器正在关闭');
       _hidden = false;
       await windowManager.show();
+      _taskbar?.start();
       if (_exiting || _closing) throw StateError('播放器正在关闭');
       _receive(await this.call('ready', {'windowId': window.windowId}));
       if (_exiting || _closing) throw StateError('播放器正在关闭');
@@ -494,6 +508,7 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
       await progress.run('保存窗口尺寸', () => _saveBounds(savedBounds));
       // Remove the stopped video's widget while frames are still available.
       await progress.run('等待画面更新', () => WidgetsBinding.instance.endOfFrame);
+      await _taskbar?.stop();
       await windowManager.hide();
       _hidden = true;
       await call('hidden', {});
@@ -568,6 +583,7 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
       }
       await progress.run('释放播放器', store.shutdown);
       await progress.run('等待保存与清理完成', store.waitForShutdownWork);
+      await _taskbar?.stop();
       await windowManager.hide();
       _hidden = true;
       await progress.run('等待原生播放器销毁', store.waitForShutdownSettlement);
@@ -584,6 +600,7 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
     BTLogTool.error(message);
     try {
       await windowManager.show();
+      _taskbar?.start();
       _hidden = false;
       await windowManager.focus();
     } catch (error) {
@@ -598,6 +615,7 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     await _playing?.cancel();
     _playing = null;
+    await _taskbar?.dispose();
     mode.dispose();
     _applicationLifecycle?.dispose();
     _applicationLifecycle = null;
