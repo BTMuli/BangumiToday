@@ -36,7 +36,11 @@ Future<Map<String, BtFileDownloadState>> readSmbProgress(
   String root,
   Iterable<String> files, {
   DateTime? now,
+  Map<String, int> verifiedSizes = const {},
 }) async {
+  var verified = {
+    for (var entry in verifiedSizes.entries) _key(entry.key): entry.value,
+  };
   var states = <String, BtFileDownloadState>{};
   for (var name
       in files
@@ -68,8 +72,11 @@ Future<Map<String, BtFileDownloadState>> readSmbProgress(
           (now ?? DateTime.now()).millisecondsSinceEpoch -
           (data['updated'] as int);
       var stale = age.abs() > smbProgressFreshness.inMilliseconds;
+      var expired = age > smbProgressFreshness.inMilliseconds;
       var dir = path.dirname(name);
-      for (var row in (data['files'] as List).take(2048)) {
+      var rows = data['files'] as List;
+      var verifiedRows = 0;
+      for (var row in rows.take(2048)) {
         if (row is! List || row.length != 4) continue;
         var [fileName, done, total, state] = row;
         if (fileName is! String ||
@@ -92,8 +99,14 @@ Future<Map<String, BtFileDownloadState>> readSmbProgress(
         };
         if (label == null) continue;
         var key = _key(path.join(dir, fileName));
+        if (stale && total > 0 && verified[key] == total) {
+          verifiedRows++;
+          continue;
+        }
         var next = BtFileDownloadState(
           statusLabel: stale ? '远端进度未知' : label,
+          isStaleRemote: stale,
+          fileSize: total,
           progress: stale || total == 0 ? null : done / total,
           isActive: !stale && (state == 'downloading' || state == 'checking'),
           isPaused: !stale && (state == 'paused' || state == 'stopped'),
@@ -103,11 +116,25 @@ Future<Map<String, BtFileDownloadState>> readSmbProgress(
         // A live record is more useful than an abandoned marker. Neither
         // is interpreted as completion, even if the allocated size matches.
         if (old == null ||
-            old.statusLabel == '远端进度未知' ||
+            old.isStaleRemote ||
             (next.progress != null &&
                 old.progress != null &&
                 next.progress! < old.progress!)) {
           states[key] = next;
+        }
+      }
+      // Only remove a completely reconciled stale record. A mixed record may
+      // contain unfinished or skipped files; leave it intact for other clients.
+      if (expired && rows.isNotEmpty && verifiedRows == rows.length) {
+        var current = await file
+            .openRead(0, _maxBytes + 1)
+            .expand((chunk) => chunk)
+            .toList();
+        if (current.length == bytes.length &&
+            Iterable<int>.generate(
+              bytes.length,
+            ).every((i) => current[i] == bytes[i])) {
+          await file.delete();
         }
       }
     } on FormatException {
@@ -124,38 +151,60 @@ Future<Map<String, BtFileDownloadState>> readSmbProgress(
 class SmbProgressPublisher {
   SmbProgressPublisher({
     required this.roots,
+    this.cleanupRoots,
     required this.writerId,
     required this.taskFiles,
   });
 
   final Future<List<String>> Function() roots;
+  final Future<List<String>> Function()? cleanupRoots;
   final Future<String> Function() writerId;
   final Future<BtTaskFilesResult> Function(String id, int offset) taskFiles;
-  final _settled = <(String, String)>{};
+  final _settled = <(String, String), bool>{};
   final _lastFiles = <(String, String), List<BtTaskFileDetail>>{};
   bool _running = false;
+  List<BtTaskSnapshot>? _pendingTasks;
 
   Future<void> publish(List<BtTaskSnapshot> tasks) async {
-    if (_running || tasks.isEmpty) return;
+    if (_running) {
+      _pendingTasks = List.of(tasks);
+      return;
+    }
+    if (tasks.isEmpty) return;
     _running = true;
     try {
       var keys = {for (var task in tasks) (task.id, task.savePath)};
-      _settled.removeWhere((key) => !keys.contains(key));
+      _settled.removeWhere((key, _) => !keys.contains(key));
+      for (var task in tasks) {
+        if (!isTaskAvailable(task)) _settled.remove((task.id, task.savePath));
+      }
       _lastFiles.removeWhere((key, _) => !keys.contains(key));
       var allowed = await roots();
-      if (allowed.isEmpty) return;
+      var cleanupAllowed = await cleanupRoots?.call() ?? const <String>[];
+      if (allowed.isEmpty && cleanupAllowed.isEmpty) return;
       var id = await writerId();
       for (var task in tasks) {
         var root = allowed
             .where((root) => _within(root, task.savePath))
             .firstOrNull;
+        var complete = isTaskAvailable(task);
+        var cleanupOnly = root == null;
+        if (cleanupOnly && complete) {
+          root = cleanupAllowed
+              .where((root) => _within(root, task.savePath))
+              .firstOrNull;
+        }
         if (root == null) continue;
         var key = (task.id, task.savePath);
-        if (isTaskAvailable(task) && _settled.contains(key)) continue;
+        var settledMode = _settled[key];
+        if (complete && settledMode != null && (!settledMode || cleanupOnly)) {
+          continue;
+        }
         _settled.remove(key);
         try {
-          if (await _writeTask(id, root, task) && isTaskAvailable(task)) {
-            _settled.add(key);
+          if (await _writeTask(id, root, task, cleanupOnly: cleanupOnly) &&
+              complete) {
+            _settled[key] = cleanupOnly;
             _lastFiles.remove(key);
           }
         } catch (_) {
@@ -166,6 +215,9 @@ class SmbProgressPublisher {
       // Configuration and network errors are retried on the next tick.
     } finally {
       _running = false;
+      var pending = _pendingTasks;
+      _pendingTasks = null;
+      if (pending != null) await publish(pending);
     }
   }
 
@@ -175,13 +227,15 @@ class SmbProgressPublisher {
   Future<bool> _writeTask(
     String writer,
     String root,
-    BtTaskSnapshot task,
-  ) async {
+    BtTaskSnapshot task, {
+    required bool cleanupOnly,
+  }) async {
     var fingerprint = sha256.convert(utf8.encode('$writer:${task.id}'));
     var short = fingerprint.toString().substring(0, 32);
     var filename = '$_prefix$short.json';
     var complete = isTaskAvailable(task);
     var byDir = <String, List<List<Object>>>{};
+    var verifiedByDir = <String, Map<String, int>>{};
     var key = (task.id, task.savePath);
     var files = <BtTaskFileDetail>[];
     var usedCachedFiles = false;
@@ -221,6 +275,10 @@ class SmbProgressPublisher {
       if ((verified || usedCachedFiles) &&
           task.state != 'checking' &&
           !entry.isSkipped) {
+        if (complete && verified && !usedCachedFiles) {
+          verifiedByDir.putIfAbsent(parent, () => {})[segments.last] =
+              entry.size;
+        }
         continue;
       }
       var status = entry.isSkipped
@@ -245,6 +303,29 @@ class SmbProgressPublisher {
       if (!await parent.exists()) continue;
       var real = _canonical(await parent.resolveSymbolicLinks());
       if (!_within(rootReal, real)) continue;
+      var verified = verifiedByDir[entry.key];
+      if (verified != null) {
+        // Reconcile old writer/task IDs too, using actual local verified files.
+        var sizes = <String, int>{};
+        for (var item in verified.entries) {
+          var stat = await FileStat.stat(path.join(parent.path, item.key));
+          if (stat.type == FileSystemEntityType.file &&
+              stat.size == item.value) {
+            sizes[item.key] = item.value;
+          }
+        }
+        var markers = await parent
+            .list(followLinks: false)
+            .where(
+              (entity) =>
+                  entity is File &&
+                  _markerPattern.hasMatch(path.basename(entity.path)),
+            )
+            .map((entity) => path.basename(entity.path))
+            .take(256)
+            .toList();
+        await readSmbProgress(parent.path, markers, verifiedSizes: sizes);
+      }
       var target = File(path.join(parent.path, filename));
       if (entry.value.isEmpty) {
         if (await FileSystemEntity.type(target.path, followLinks: false) ==
@@ -253,6 +334,7 @@ class SmbProgressPublisher {
         }
         continue;
       }
+      if (cleanupOnly) continue;
       var data = utf8.encode(
         jsonEncode({
           'version': 1,
@@ -281,13 +363,14 @@ class SmbProgressPublisher {
       Platform.isWindows ? normalizeWindowsLanPath(value) : value;
 }
 
-/// The local engine remains preferred for active local tasks; a remote
-/// incomplete report must never be overridden by an allocated file size.
+/// A verified local file may supersede an expired remote report, but a live
+/// remote report or a merely preallocated file must remain protected.
 BtDirDownloadState withSmbProgress(
   BtDirDownloadState local,
   Map<String, BtFileDownloadState> remote,
-  Iterable<String> visibleFiles,
-) {
+  Iterable<String> visibleFiles, {
+  Map<String, int>? verifiedSizes,
+}) {
   if (remote.isEmpty) return local;
   var states = Map<String, BtFileDownloadState>.of(local.byName);
   var seen = <String>{};
@@ -296,7 +379,14 @@ BtDirDownloadState withSmbProgress(
     if (!seen.add(_key(file))) continue;
     var current = local.stateFor(file);
     var other = remote[_key(file)];
-    if (other != null && (current == null || current.isComplete)) {
+    if (other != null &&
+        (current == null ||
+            (current.isComplete &&
+                !(other.isStaleRemote &&
+                    current.fileSize != null &&
+                    current.fileSize == other.fileSize &&
+                    (verifiedSizes == null ||
+                        verifiedSizes[file] == current.fileSize))))) {
       states[file] = other;
       count++;
     } else if (current?.isIncomplete ?? false) {
@@ -314,6 +404,3 @@ bool remoteFileIncomplete(
   Map<String, BtFileDownloadState> states,
   String file,
 ) => states[_key(file)]?.isIncomplete ?? false;
-
-String relativeSmbFile(String directory, String file) =>
-    path.relative(file, from: directory);

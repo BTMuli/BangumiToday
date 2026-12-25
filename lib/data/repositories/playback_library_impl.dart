@@ -16,6 +16,7 @@ import '../../domain/repositories/episode_mark_gateway.dart';
 import '../../domain/repositories/playback_episode_links.dart';
 import '../../domain/repositories/playback_library.dart';
 import '../../models/playback/playback_item.dart';
+import '../../store/bt_dir_download_state.dart';
 
 /// 基于下载引擎任务快照的本地资源实现。
 ///
@@ -169,28 +170,35 @@ class PlaybackLibraryImpl implements PlaybackLibrary {
     }
   }
 
+  Future<Map<String, BtFileDownloadState>> _remoteProgress(
+    String parent,
+  ) async {
+    if (!await Directory(parent).exists()) return {};
+    var markers = await Directory(parent)
+        .list(followLinks: false)
+        .where((file) => file is File && isSmbProgressArtifact(file.path))
+        .map((file) => path.basename(file.path))
+        .take(256)
+        .toList();
+    return readSmbProgress(parent, markers);
+  }
+
   @override
   Future<void> ensureReady(String filePath) async {
     var parent = path.dirname(path.absolute(filePath));
-    if (await Directory(parent).exists()) {
-      var markers = await Directory(parent)
-          .list(followLinks: false)
-          .where((file) => file is File && isSmbProgressArtifact(file.path))
-          .map((file) => path.basename(file.path))
-          .take(256)
-          .toList();
-      var states = await readSmbProgress(parent, markers);
-      if (remoteFileIncomplete(states, path.basename(filePath))) {
-        throw const PlaybackUnavailable('远端下载文件尚未确认完成');
-      }
-    }
-    await _ensureReady(filePath, {});
+    var states = await _remoteProgress(parent);
+    await _ensureReady(
+      filePath,
+      {},
+      remote: states[path.basename(filePath).toLowerCase()],
+    );
   }
 
   Future<int> _ensureReady(
     String filePath,
-    Map<String, List<BtTaskFileDetail>> cachedFiles,
-  ) async {
+    Map<String, List<BtTaskFileDetail>> cachedFiles, {
+    BtFileDownloadState? remote,
+  }) async {
     if (!PlaybackPaths.isVideo(filePath)) {
       throw const PlaybackUnavailable('请选择支持的视频文件');
     }
@@ -203,18 +211,24 @@ class PlaybackLibraryImpl implements PlaybackLibrary {
       throw const PlaybackUnavailable('视频文件尚未下载完成');
     }
     var key = PlaybackItem.pathKey(filePath);
+    var locallyVerified = false;
     for (var task in List<BtTaskSnapshot>.of(tasks())) {
       // 已完成的手动种子任务只保留历史，重启后没有可查询文件的 handle。
       // 它们不再跟踪磁盘文件；HTTP 任务仍保留文件信息，需要继续校验。
-      if (task.manual &&
-          task.state == 'completed' &&
-          task.sourceKind != 'http') {
-        continue;
-      }
+      var archived =
+          task.manual && task.state == 'completed' && task.sourceKind != 'http';
+      if (archived && remote?.isStaleRemote != true) continue;
       var root = PlaybackItem.pathKey(task.savePath);
       if (!path.isWithin(root, key)) continue;
-      var files = cachedFiles[task.id] ??= await _allFiles(task.id);
+      List<BtTaskFileDetail> files;
+      try {
+        files = cachedFiles[task.id] ??= await _allFiles(task.id);
+      } catch (_) {
+        if (archived) continue;
+        rethrow;
+      }
       if (files.isEmpty) {
+        if (archived) continue;
         throw const PlaybackUnavailable('等待下载任务的文件信息');
       }
       for (var entry in files) {
@@ -229,7 +243,14 @@ class PlaybackLibraryImpl implements PlaybackLibrary {
             entry.completedBytes < entry.size) {
           throw const PlaybackUnavailable('视频文件尚未完成下载或校验');
         }
+        if (length == entry.size && entry.size == remote?.fileSize) {
+          locallyVerified = true;
+        }
       }
+    }
+    if (remote?.isIncomplete == true &&
+        !(remote!.isStaleRemote && locallyVerified)) {
+      throw const PlaybackUnavailable('远端下载文件尚未确认完成');
     }
     return length;
   }
@@ -251,19 +272,32 @@ class PlaybackLibraryImpl implements PlaybackLibrary {
     Iterable<String> files, {
     int? subject,
     Map<String, List<BtTaskFileDetail>> taskFiles = const {},
+    Map<String, BtFileDownloadState>? remoteProgress,
+    String? remoteRoot,
   }) async {
     _chapterLists.clear();
     var linked = await links.readAll();
     var items = <PlaybackItem>[];
     var cachedFiles = Map<String, List<BtTaskFileDetail>>.of(taskFiles);
     var seen = <String>{};
+    var remoteByParent = <String, Map<String, BtFileDownloadState>>{};
     for (var file in files) {
       if (!PlaybackPaths.isVideo(file) ||
           !seen.add(PlaybackItem.pathKey(file))) {
         continue;
       }
       try {
-        var size = await _ensureReady(file, cachedFiles);
+        var parent = path.dirname(path.absolute(file));
+        var inKnownDirectory =
+            remoteProgress != null &&
+            remoteRoot != null &&
+            path.isWithin(path.absolute(remoteRoot), path.absolute(file));
+        var remote = !inKnownDirectory
+            ? (remoteByParent[parent] ??= await _remoteProgress(parent))[path
+                  .basename(file)
+                  .toLowerCase()]
+            : remoteProgress[PlaybackItem.pathKey(file).toLowerCase()];
+        var size = await _ensureReady(file, cachedFiles, remote: remote);
         items.add(
           PlaybackItem(
             filePath: path.absolute(file),

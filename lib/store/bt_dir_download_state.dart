@@ -12,6 +12,8 @@ class BtFileDownloadState {
     this.isFailed = false,
     this.isComplete = false,
     this.progress,
+    this.fileSize,
+    this.isStaleRemote = false,
     required this.statusLabel,
   });
 
@@ -29,6 +31,11 @@ class BtFileDownloadState {
 
   /// 单文件展示进度 0..1；未知时为 null（UI 显示为不确定动画）。
   final double? progress;
+
+  /// 引擎或远端记录报告的文件总大小，不是磁盘预分配大小。
+  final int? fileSize;
+
+  final bool isStaleRemote;
 
   /// 状态文案（下载中 / 校验中 / 已暂停 / 下载失败 等）。
   final String statusLabel;
@@ -83,7 +90,7 @@ bool isTaskAvailable(BtTaskSnapshot task) {
 
 /// 计算 BMF 下载目录的下载状态（纯函数，无 IO）。
 ///
-/// [dir] 与任务 `savePath` 做大小写不敏感的归一化比较；
+/// [dir] 可以是任务保存目录、其上级或下级；文件名相对于 [dir]。
 /// [fileDetailsByTaskId] 为任务 id -> 引擎文件详情（来自 `taskFiles` RPC，可能为空），
 /// 用于判定单个文件是否已完成并显示该文件的字节进度；
 /// [dirFileNames] 为当前目录扫描到的文件名，用于统计可见未完成数。
@@ -93,30 +100,52 @@ BtDirDownloadState computeDirDownloadState({
   required Map<String, List<BtTaskFileDetail>> fileDetailsByTaskId,
   Iterable<String> dirFileNames = const [],
 }) {
-  var normalizedDir = path.normalize(dir).toLowerCase();
+  var normalizedDir = path.normalize(path.absolute(dir));
   var visibleNames = dirFileNames.map((name) => name.toLowerCase()).toSet();
   var byName = <String, BtFileDownloadState>{};
   var activeTaskCount = 0;
 
   for (var task in tasks) {
-    if (path.normalize(task.savePath).toLowerCase() != normalizedDir) continue;
+    var taskRoot = path.normalize(path.absolute(task.savePath));
+    var sameRoot = path.equals(taskRoot, normalizedDir);
+    if (!sameRoot &&
+        !path.isWithin(normalizedDir, taskRoot) &&
+        !path.isWithin(taskRoot, normalizedDir)) {
+      continue;
+    }
     var files = fileDetailsByTaskId[task.id] ?? const <BtTaskFileDetail>[];
-    if (isTaskAvailable(task)) {
-      _markCompleteFiles(byName, files);
-      continue;
-    }
-    activeTaskCount++;
+    var available = isTaskAvailable(task);
     if (files.isEmpty) {
-      // metadata / 未知阶段：尝试用任务展示名匹配目录文件。
-      _markByDisplayName(byName, task, visibleNames);
+      if (!available && sameRoot) {
+        activeTaskCount++;
+        _markByDisplayName(byName, task, visibleNames);
+      }
       continue;
     }
+    var matched = false;
     for (var file in files) {
-      if (file.isPadding || file.path.isEmpty) continue;
-      var name = path.normalize(file.path);
-      if (name.isEmpty) continue;
-      _mergeFileState(byName, name, _fileStateForFile(task, file));
+      if (file.isPadding || file.path.isEmpty || path.isAbsolute(file.path)) {
+        continue;
+      }
+      var absolute = path.normalize(path.join(taskRoot, file.path));
+      if (!path.isWithin(taskRoot, absolute) ||
+          !path.isWithin(normalizedDir, absolute)) {
+        continue;
+      }
+      matched = true;
+      var name = path.relative(absolute, from: normalizedDir);
+      _mergeFileState(
+        byName,
+        name,
+        available &&
+                (file.isSkipped ||
+                    file.size <= 0 ||
+                    file.completedBytes < file.size)
+            ? const BtFileDownloadState(statusLabel: '未下载完成')
+            : _fileStateForFile(task, file),
+      );
     }
+    if (!available && (matched || sameRoot)) activeTaskCount++;
   }
 
   var incompleteFileCount = byName.entries.where((entry) {
@@ -129,36 +158,6 @@ BtDirDownloadState computeDirDownloadState({
     activeTaskCount: activeTaskCount,
     incompleteFileCount: incompleteFileCount,
   );
-}
-
-void _markCompleteFiles(
-  Map<String, BtFileDownloadState> byName,
-  List<BtTaskFileDetail> files,
-) {
-  for (var file in files) {
-    if (file.isPadding || file.path.isEmpty) continue;
-    var name = path.normalize(file.path);
-    if (name.isEmpty) continue;
-    if (file.isSkipped || file.size <= 0 || file.completedBytes < file.size) {
-      _mergeFileState(
-        byName,
-        name,
-        const BtFileDownloadState(statusLabel: '未下载完成'),
-      );
-      continue;
-    }
-    _mergeFileState(
-      byName,
-      name,
-      const BtFileDownloadState(
-        isActive: false,
-        isPaused: false,
-        isFailed: false,
-        isComplete: true,
-        statusLabel: '已完成',
-      ),
-    );
-  }
 }
 
 void _markByDisplayName(
@@ -187,11 +186,9 @@ BtFileDownloadState _fileStateForFile(
     return BtFileDownloadState(progress: file.progress, statusLabel: '已跳过');
   }
   if (task.state != 'checking' && file.size > 0 && file.progress >= 1.0) {
-    return const BtFileDownloadState(
-      isActive: false,
-      isPaused: false,
-      isFailed: false,
+    return BtFileDownloadState(
       isComplete: true,
+      fileSize: file.size,
       statusLabel: '已完成',
     );
   }

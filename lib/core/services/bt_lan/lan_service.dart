@@ -357,18 +357,26 @@ class BTLanService extends ChangeNotifier {
   }
 
   /// Lists configured SMB paths without trying to connect or change settings.
-  Future<List<String>> progressRoots({bool writing = false}) async {
+  Future<List<String>> progressRoots({
+    bool writing = false,
+    bool cleanupOnly = false,
+  }) async {
     var config = BtsAppConfig();
     var enabled = await config.read('lanPublisher');
     var peers = await savedShares();
     var result = <String>[];
-    if (enabled != null && enabled.isNotEmpty && (!writing || publishing)) {
+    if (enabled != null &&
+        enabled.isNotEmpty &&
+        (!writing || publishing || cleanupOnly)) {
       var publisher = jsonDecode(enabled);
       if (publisher is Map<String, dynamic> &&
           publisher['directory'] is String) {
         result.add(publisher['directory'] as String);
       }
     }
+    // Even with sharing stopped, completion can clean local progress files.
+    // Never reconnect or write to a remote share just for this fallback.
+    if (cleanupOnly) return result;
     if (Platform.isWindows) {
       // A periodic progress write must not reconnect a disconnected share.
       if (writing) {

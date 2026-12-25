@@ -303,6 +303,7 @@ class BtDownloadStore extends Notifier<BtDownloadState> {
       var lan = BTLanService.instance;
       var progress = _smbProgress = SmbProgressPublisher(
         roots: () => lan.progressRoots(writing: true),
+        cleanupRoots: () => lan.progressRoots(writing: true, cleanupOnly: true),
         writerId: lan.progressWriterId,
         taskFiles: (id, offset) => _client.taskFiles(id, offset: offset),
       );

@@ -1,6 +1,9 @@
 // Dart imports:
 import 'dart:io';
 
+// Package imports:
+import 'package:path/path.dart' as path;
+
 // Project imports:
 import '../../core/errors/playback_unavailable.dart';
 import '../../core/logging/log_tool.dart';
@@ -47,9 +50,6 @@ Future<SubjectLocalFiles> loadSubjectLocalFiles({
       : await BTFileTool().getFileNames(directory, recursive: true);
   var sidecars = files.where(isSmbProgressArtifact).toList();
   files.removeWhere(isSmbProgressArtifact);
-  var remote = directory == null || sidecars.isEmpty
-      ? <String, BtFileDownloadState>{}
-      : await readSmbProgress(directory, sidecars);
   files.sort(PlaybackPaths.naturalCompare);
   var sizes = <String, int>{};
   for (var file in files) {
@@ -87,6 +87,33 @@ Future<SubjectLocalFiles> loadSubjectLocalFiles({
       BTLogTool.warn('刷新详情页文件下载状态失败');
     }
   }
+  var local = directory == null
+      ? null
+      : computeDirDownloadState(
+          dir: directory,
+          tasks: tasks,
+          fileDetailsByTaskId: details,
+          dirFileNames: files,
+        );
+  var verifiedSizes = <String, int>{};
+  if (local != null) {
+    for (var file in files) {
+      var state = local.stateFor(file);
+      var size = sizes[file];
+      if (state?.isComplete == true &&
+          size != null &&
+          state?.fileSize == size) {
+        verifiedSizes[file] = size;
+      }
+    }
+  }
+  var remote = directory == null || sidecars.isEmpty
+      ? <String, BtFileDownloadState>{}
+      : await readSmbProgress(
+          directory,
+          sidecars,
+          verifiedSizes: verifiedSizes,
+        );
   var library = PlaybackLibraryImpl(
     tasks: () => tasks,
     taskFiles: readPage,
@@ -95,39 +122,35 @@ Future<SubjectLocalFiles> loadSubjectLocalFiles({
   );
   var playable = await library.discoverFiles(
     [
-      for (var file in files)
-        if (!remoteFileIncomplete(remote, file))
-          PlaybackPaths.resolveTaskPath(directory!, file),
-      for (var file in extraFiles)
-        if (directory == null ||
-            !remoteFileIncomplete(remote, relativeSmbFile(directory, file)))
-          file,
+      for (var file in files) PlaybackPaths.resolveTaskPath(directory!, file),
+      ...extraFiles,
     ],
     subject: subject,
     taskFiles: details,
+    remoteRoot: directory,
+    remoteProgress: {
+      if (directory != null)
+        for (var entry in remote.entries)
+          PlaybackItem.pathKey(path.join(directory, entry.key)).toLowerCase():
+              entry.value,
+    },
   );
   var root = directory == null ? null : PlaybackItem.pathKey(directory);
   return SubjectLocalFiles(
     directory: directory,
     files: files,
     sizes: sizes,
-    downloadState: directory == null
+    downloadState: local == null
         ? null
-        : withSmbProgress(
-            computeDirDownloadState(
-              dir: directory,
-              tasks: tasks,
-              fileDetailsByTaskId: details,
-              dirFileNames: files,
-            ),
-            remote,
-            files,
-          ),
+        : withSmbProgress(local, remote, files, verifiedSizes: verifiedSizes),
     hasSmbProgress: sidecars.isNotEmpty,
     stateUnknown: tasks.any(
       (task) =>
-          PlaybackItem.pathKey(task.savePath) == root &&
-          !details.containsKey(task.id),
+          root != null &&
+          !details.containsKey(task.id) &&
+          (PlaybackItem.pathKey(task.savePath) == root ||
+              path.isWithin(root, PlaybackItem.pathKey(task.savePath)) ||
+              path.isWithin(PlaybackItem.pathKey(task.savePath), root)),
     ),
     playable: playable,
   );
