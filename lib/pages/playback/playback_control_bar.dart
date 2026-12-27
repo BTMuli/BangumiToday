@@ -136,9 +136,11 @@ extension _PlaybackControlBar on _PlaybackVideoControlsState {
       ],
       bottomButtonBar: [
         if (bottomWidth > 420)
-          const RepaintBoundary(
-            child: MaterialDesktopPositionIndicator(
-              style: TextStyle(color: Colors.white, fontSize: 12),
+          RepaintBoundary(
+            child: _PlaybackPositionIndicator(
+              key: ObjectKey(player),
+              player: player,
+              visible: _chromeVisible,
             ),
           ),
         if (bottomWidth > 420) const SizedBox(width: 12),
@@ -398,5 +400,82 @@ extension _PlaybackControlBar on _PlaybackVideoControlsState {
         ),
       ),
     ],
+  );
+}
+
+class _PlaybackPositionIndicator extends StatefulWidget {
+  const _PlaybackPositionIndicator({
+    super.key,
+    required this.player,
+    required this.visible,
+  });
+
+  final Player player;
+  final bool visible;
+
+  @override
+  State<_PlaybackPositionIndicator> createState() =>
+      _PlaybackPositionIndicatorState();
+}
+
+class _PlaybackPositionIndicatorState
+    extends State<_PlaybackPositionIndicator> {
+  StreamSubscription<Duration>? _position;
+  StreamSubscription<Duration>? _duration;
+  bool _tickersEnabled = false;
+  late PlaybackPositionLabel _label;
+
+  PlaybackPositionLabel _readLabel() {
+    var state = widget.player.state;
+    return playbackPositionLabel(state.position, state.duration);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _tickersEnabled = TickerMode.valuesOf(context).enabled;
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(_PlaybackPositionIndicator oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.visible != oldWidget.visible) _sync();
+  }
+
+  void _sync() {
+    // Keep a static label during the fade. On reveal, even a paused player
+    // must show the latest position without waiting for another stream event.
+    _label = _readLabel();
+    if (!widget.visible || !_tickersEnabled) {
+      _unsubscribe();
+      return;
+    }
+    _position ??= widget.player.stream.position.listen(_refresh);
+    _duration ??= widget.player.stream.duration.listen(_refresh);
+  }
+
+  void _refresh(Duration _) {
+    var next = _readLabel();
+    if (next != _label) setState(() => _label = next);
+  }
+
+  void _unsubscribe() {
+    unawaited(_position?.cancel());
+    unawaited(_duration?.cancel());
+    _position = null;
+    _duration = null;
+  }
+
+  @override
+  void dispose() {
+    _unsubscribe();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(
+    _label.text,
+    style: const TextStyle(color: Colors.white, fontSize: 12),
   );
 }
