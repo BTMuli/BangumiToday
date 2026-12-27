@@ -346,6 +346,11 @@ class _PlaybackVideoControlsState
                                     ),
                                   ),
                                 ),
+                              Positioned.fill(
+                                child: _PlaybackLoadingOverlay(
+                                  player: widget.player,
+                                ),
+                              ),
                             ],
                           ),
                         ),

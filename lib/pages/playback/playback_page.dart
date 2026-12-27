@@ -682,16 +682,12 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage> {
   Widget _buildEmptyStage(String? posterUrl) {
     var mode = widget.windowMode;
     var hasPoster = posterUrl != null && posterUrl.isNotEmpty;
-    var status = _store.openingStatus;
-    var content = status != null
-        ? _PlaybackLoadingIndicator(
-            message: status,
-            filePath: _store.openingFile,
-            onMaterial: _materialStage,
-          )
-        : hasPoster
-        ? _buildPosterStage(posterUrl)
-        : _buildBlankStage(context);
+    var content = _PlaybackLoadingOverlay(
+      onMaterial: _materialStage,
+      child: hasPoster
+          ? _buildPosterStage(posterUrl)
+          : _buildBlankStage(context),
+    );
     if (mode == null) return content;
     // 无边框窗口没有标题栏：空态仍要能拖动、置顶、最小化和关闭。
     return Stack(

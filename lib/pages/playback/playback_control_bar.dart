@@ -381,24 +381,6 @@ extension _PlaybackControlBar on _PlaybackVideoControlsState {
             ),
           ),
         ),
-      IgnorePointer(
-        child: StreamBuilder<bool>(
-          stream: widget.player.stream.buffering,
-          initialData: widget.player.state.buffering,
-          builder: (_, snapshot) {
-            var status = widget.store.openingStatus;
-            if (status != null) {
-              return _PlaybackLoadingIndicator(
-                message: status,
-                filePath: widget.store.openingFile,
-              );
-            }
-            return snapshot.data == true
-                ? const _PlaybackLoadingIndicator(message: '正在缓冲视频…')
-                : const SizedBox.shrink();
-          },
-        ),
-      ),
     ],
   );
 }

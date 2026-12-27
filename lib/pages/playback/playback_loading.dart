@@ -71,3 +71,42 @@ class _PlaybackLoadingIndicator extends StatelessWidget {
     );
   }
 }
+
+/// Subscribe only to opening stages, independently of video position ticks or
+/// the visibility of the playback chrome. Empty and video stages share this.
+class _PlaybackLoadingOverlay extends ConsumerWidget {
+  const _PlaybackLoadingOverlay({
+    this.player,
+    this.onMaterial = false,
+    this.child = const SizedBox.shrink(),
+  });
+
+  final Player? player;
+  final bool onMaterial;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    var (status, file) = ref.watch(
+      playbackStoreProvider.select(
+        (store) => (store.openingStatus, store.openingFile),
+      ),
+    );
+    if (status != null) {
+      return _PlaybackLoadingIndicator(
+        message: status,
+        filePath: file,
+        onMaterial: onMaterial,
+      );
+    }
+    var currentPlayer = player;
+    if (currentPlayer == null) return child;
+    return StreamBuilder<bool>(
+      stream: currentPlayer.stream.buffering,
+      initialData: currentPlayer.state.buffering,
+      builder: (_, snapshot) => snapshot.data == true
+          ? const _PlaybackLoadingIndicator(message: '正在缓冲视频…')
+          : child,
+    );
+  }
+}
