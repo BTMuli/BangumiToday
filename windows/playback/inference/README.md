@@ -25,7 +25,7 @@ D3D11 NV12/P010 → FP16 RGB 纹理 → NCHW 张量
 → GPU YUV 转换 → NV12/P010 输出帧
 ```
 
-像素不经 CPU 回读。D3D11 提交使用完整的多线程临界区，与硬解和 ANGLE
+像素不经 CPU 回读。D3D11 提交使用完整的多线程临界区，与硬解和渲染后端（原生 D3D11 或 ANGLE）
 协调共享上下文；跨 API 访问通过 CUDA map/unmap 或共享 fence 排序。
 TensorRT 的模型输出张量绑定到注册给 CUDA 的 D3D11 缓冲区，推理结果不再回写成
 纹理；转换着色器按平面偏移读取同一块打包 FP16 内存。CUDA Graph 在缓冲区地址

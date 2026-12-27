@@ -19,9 +19,25 @@ GPL build; sources and licensing are listed in the
 
 ## Renderer behavior
 
+- Windows Settings > Application Configuration > Playback Renderer allows a
+  preferred D3D11 or ANGLE backend. D3D11 is preferred by default, checks hardware and the actual
+  Flutter consumer adapter, and falls back to ANGLE if native initialization
+  is unsupported. ANGLE then falls back to software. A saved preference
+  takes precedence over the local benchmark environment override. The main
+  process captures its startup choice once and passes it to the playback
+  window; saved changes apply after restart even if a new Player is created.
+  The settings row uses the shared icon toggle group, shows the actual active
+  backend (including fallback) and pending next-start choice on one subtitle
+  line, and never prompts when switching. The inline restart action is shown
+  only for a pending change; reverting to the startup choice removes it.
+  Playback information also shows the actual backend. Unknown or cleared media
+  is not reported as currently using a renderer.
+  See [native D3D11 playback](D3D11_EXPERIMENT.md) for the contract, regression
+  checks, measured comparison and remaining acceptance scope.
 - `render_queue.h` coalesces callbacks while allowing resize and disposal work
-  between frames. Updates run with the correct GL context; dimensions arrive
-  through `SetSize`, without synchronous mpv property reads on the render worker.
+  between frames. Updates run with the correct native or GL context; dimensions
+  arrive through `SetSize`, without synchronous mpv property reads on the
+  active render worker. The backend preference is read once before creation.
 - `frame_scheduler.h` derives each frame's deadline headroom from the observed
   cadence and recent render cost. A slightly late frame still displays when it
   can finish before its successor; frames that cannot are skipped, at most eight
@@ -29,8 +45,10 @@ GPL build; sources and licensing are listed in the
   immediately, and pause/seek discontinuities reset the estimate. First frames,
   forced changes, redraws and repeats still render. Deadlines from the pinned
   runtime use nanoseconds.
-- Each rendered frame is copied into an immutable shared D3D snapshot. The
-  snapshot for a new size is allocated before that size's first frame, and the
+- Native D3D11 renders directly into a fresh immutable shared BGRA8 target,
+  publishing only after its EVENT query completes. Its first GetData allows
+  submission, then subsequent polls use DONOTFLUSH. ANGLE copies each rendered
+  frame into an immutable shared D3D snapshot. The snapshot for a new size is allocated before that size's first frame, and the
   next snapshot is allocated after each publish, so driver allocation spikes
   overlap presentation instead of extending the frame deadline. Allocation on
   the frame path remains only a fallback. A one-shot 1x1 copy during player
@@ -79,8 +97,10 @@ Logs are in `Documents/BangumiToday/log`, accessible from settings:
   with native records. Playback flyouts log open/close times, panel kind,
   configured upscale mode and open duration to correlate visible overlays with
   rendering stalls and fallback.
-- Native logs record ANGLE/D3D errors and render timing. Stage times are
-  CPU wall times; deadline skips and render failures are separate counters.
+- Native logs record the selected backend, ANGLE/D3D errors and render timing.
+  Stage times are CPU wall times; deadline skips and render failures are
+  separate counters. Native D3D11 copy_submit/copy_wait denote completion
+  query submission/wait, not an explicit terminal copy.
   Normal render summaries are written once per minute; slow or failed attempts
   retain the five-second reporting interval. Detailed worst-frame records are
   limited to slow or failed intervals.
@@ -101,6 +121,8 @@ Writable shader and demuxer caches are configured under
 `Documents/BangumiToday/cache/playback`. Shader caches can be cleared in settings;
 automatic pruning expires entries after 30 days and limits them to 128 MiB.
 
-Full Flutter playback, sustained playback rates, fullscreen/episode transitions,
-device recovery and clean Windows/MSIX installation still need manual acceptance.
-Isolated native and logic checks do not establish end-to-end playback performance.
+Manual ordinary playback, Anime4K High, AnimeJaNai activation and packaged
+restart have been checked on one supported machine. Wider adapter, sustained
+playback rates, fullscreen/episode transitions, device recovery and clean
+Windows/MSIX installation still need acceptance. Isolated native and logic
+checks do not establish end-to-end playback performance.
