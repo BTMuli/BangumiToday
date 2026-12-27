@@ -259,9 +259,17 @@ extension _PlaybackControlCommands on _PlaybackVideoControlsState {
 
   List<PlaybackChapter> get _availableChapters {
     var duration = widget.player.state.duration;
+    // The normalized list is sorted and immutable. Reuse it so rebuilding
+    // the controls does not invalidate the seek bar's chapter layer.
+    var chapters = widget.store.chapters;
+    if (duration <= Duration.zero ||
+        chapters.isEmpty ||
+        chapters.last.start < duration) {
+      return chapters;
+    }
     return [
-      for (var chapter in widget.store.chapters)
-        if (duration <= Duration.zero || chapter.start < duration) chapter,
+      for (var chapter in chapters)
+        if (chapter.start < duration) chapter,
     ];
   }
 

@@ -55,6 +55,7 @@ import 'playback_export_dialog.dart';
 import 'playback_label.dart';
 import 'playback_material_scope.dart';
 import 'playback_position_label.dart';
+import 'playback_seek_pixels.dart';
 import 'playback_window_mode.dart';
 
 part 'playback_control_commands.dart';

@@ -39,75 +39,103 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
   StreamSubscription<Duration>? _positionSub;
   StreamSubscription<Duration>? _durationSub;
   StreamSubscription<Duration>? _bufferSub;
-  bool _tickersEnabled = true;
+  bool _tickersEnabled = false;
   bool _dragging = false;
   bool _hovering = false;
   double _hoverFraction = 0;
-  double _positionMs = 0;
-  double _durationMs = 0;
-  double _bufferMs = 0;
+  int _positionMs = 0;
+  int _durationMs = 0;
+  int _bufferMs = 0;
   double _trackWidth = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _positionMs = widget.player.state.position.inMilliseconds.toDouble();
-    _durationMs = widget.player.state.duration.inMilliseconds.toDouble();
-    _bufferMs = widget.player.state.buffer.inMilliseconds.toDouble();
-    _positionSub = widget.player.stream.position.listen((value) {
-      if (!mounted) return;
-      _updatePlayback(position: value.inMilliseconds.toDouble());
-    });
-    _durationSub = widget.player.stream.duration.listen((value) {
-      if (!mounted) return;
-      _updatePlayback(duration: value.inMilliseconds.toDouble());
-    });
-    _bufferSub = widget.player.stream.buffer.listen((value) {
-      if (mounted) _updatePlayback(buffer: value.inMilliseconds.toDouble());
-    });
-  }
-
-  void _updatePlayback({double? position, double? duration, double? buffer}) {
-    var next = (
-      position ?? _positionMs,
-      duration ?? _durationMs,
-      buffer ?? _bufferMs,
-    );
-    if (next == (_positionMs, _durationMs, _bufferMs)) return;
-    void update() {
-      _positionMs = next.$1;
-      _durationMs = next.$2;
-      _bufferMs = next.$3;
-    }
-
-    // Keep the latest values while hidden, without building an invisible bar.
-    // Showing the chrome rebuilds it with these values immediately.
-    if (widget.visible && _tickersEnabled) {
-      setState(update);
-    } else {
-      update();
-    }
-  }
+  double _devicePixelRatio = 1;
+  PlaybackSegment? _previewSegment;
+  (List<PlaybackChapter>, int, double, double)? _markerLayout;
+  late Widget _markers;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
     _tickersEnabled = TickerMode.valuesOf(context).enabled;
+    _syncSubscriptions();
+  }
+
+  @override
+  void didUpdateWidget(_PlaybackSeekBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    var playerChanged = !identical(oldWidget.player, widget.player);
+    if (playerChanged) _unsubscribe();
+    if (playerChanged || oldWidget.visible != widget.visible) {
+      _syncSubscriptions();
+    }
+  }
+
+  void _syncSubscriptions() {
+    if (!widget.visible || !_tickersEnabled) {
+      _unsubscribe();
+      return;
+    }
+    if (_positionSub != null) return;
+    // A paused seek or buffer update while hidden may have no follow-up event.
+    var player = widget.player;
+    _positionMs = player.state.position.inMilliseconds;
+    _durationMs = player.state.duration.inMilliseconds;
+    _bufferMs = player.state.buffer.inMilliseconds;
+    _positionSub = player.stream.position.listen((value) {
+      _updatePlayback(position: value.inMilliseconds);
+    });
+    _bufferSub = player.stream.buffer.listen((value) {
+      _updatePlayback(buffer: value.inMilliseconds);
+    });
+    _durationSub = player.stream.duration.listen((value) {
+      var ms = value.inMilliseconds;
+      if (_durationMs != ms) setState(() => _durationMs = ms);
+    });
+  }
+
+  void _unsubscribe() {
+    unawaited(_positionSub?.cancel());
+    unawaited(_durationSub?.cancel());
+    unawaited(_bufferSub?.cancel());
+    _positionSub = _durationSub = _bufferSub = null;
   }
 
   @override
   void dispose() {
-    unawaited(_positionSub?.cancel());
-    unawaited(_durationSub?.cancel());
-    unawaited(_bufferSub?.cancel());
+    _unsubscribe();
     super.dispose();
   }
+
+  PlaybackSeekPixels get _pixels => playbackSeekPixels(
+    positionMs: _positionMs,
+    durationMs: _durationMs,
+    bufferMs: _bufferMs,
+    widthPx: _trackWidth * _devicePixelRatio,
+  );
+
+  void _updatePlayback({int? position, int? buffer}) {
+    var previous = _pixels;
+    _positionMs = position ?? _positionMs;
+    _bufferMs = buffer ?? _bufferMs;
+    // The preview can change status even within a single track pixel.
+    if (_pixels != previous ||
+        (_preview.isShowing && _segmentAt(_hoverMs) != _previewSegment)) {
+      setState(() {});
+    }
+  }
+
+  PlaybackSegment _segmentAt(int ms) => widget.store.watched.segmentAt(
+    ms,
+    buffered: _bufferMs > _positionMs && ms >= _positionMs && ms <= _bufferMs,
+  );
 
   double get _fraction {
     if (_durationMs <= 0) return 0;
     if (_dragging) return _hoverFraction;
     return (_positionMs / _durationMs).clamp(0.0, 1.0);
   }
+
+  int get _hoverMs => (_hoverFraction * _durationMs).round();
 
   Duration _timeAt(double dx) => Duration(
     milliseconds: ((dx / _trackWidth).clamp(0.0, 1.0) * _durationMs).round(),
@@ -141,11 +169,11 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
 
   Future<void> _endDrag() async {
     if (!_dragging) return;
-    var target = Duration(milliseconds: (_hoverFraction * _durationMs).round());
+    var target = Duration(milliseconds: _hoverMs);
     if (!_hovering) _preview.hide();
     setState(() {
       _dragging = false;
-      _positionMs = target.inMilliseconds.toDouble();
+      _positionMs = target.inMilliseconds;
     });
     try {
       await widget.run(() => widget.store.seek(target));
@@ -187,7 +215,7 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
       return;
     }
     var target = _timeAt(details.localPosition.dx);
-    setState(() => _positionMs = target.inMilliseconds.toDouble());
+    setState(() => _positionMs = target.inMilliseconds);
     widget.onInteraction(true);
     unawaited(
       widget.run(() => widget.store.seek(target)).whenComplete(() {
@@ -208,13 +236,11 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
     }
     var dx = _hoverFraction * _trackWidth;
     var marker = _dragging ? null : _nearChapter(dx);
-    var time = _timeAt(dx);
-    var ms = time.inMilliseconds;
+    var ms = _hoverMs;
+    var time = Duration(milliseconds: ms);
     var watched = widget.store.watched;
-    var segment = watched.segmentAt(
-      ms,
-      buffered: _bufferMs > _positionMs && ms >= _positionMs && ms <= _bufferMs,
-    );
+    var segment = _segmentAt(ms);
+    _previewSegment = segment;
     var historyEnd = Duration(milliseconds: watched.historyEndMs);
     var accent = FluentTheme.of(context).accentColor;
     var (status, color) = switch (segment) {
@@ -240,7 +266,7 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
               filePath: item.filePath,
               time: time,
               frameTime: origin.y >= 204
-                  ? Duration(milliseconds: ms.clamp(0, _durationMs.toInt() - 1))
+                  ? Duration(milliseconds: ms.clamp(0, _durationMs - 1))
                   : null,
               chapter: marker ?? playbackChapterAt(widget.chapters, time),
               onMarker: marker != null,
@@ -264,6 +290,44 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
         decoration: BoxDecoration(
           color: color,
           borderRadius: BorderRadius.circular(99),
+        ),
+      ),
+    );
+  }
+
+  // Playback ticks move the thumb and ranges, never the chapter markers.
+  Widget _chapterMarkers(double trackHeight) {
+    var layout = (widget.chapters, _durationMs, _trackWidth, trackHeight);
+    if (_markerLayout == layout) return _markers;
+    _markerLayout = layout;
+    return _markers = Positioned.fill(
+      child: IgnorePointer(
+        child: RepaintBoundary(
+          child: Stack(
+            alignment: Alignment.centerLeft,
+            children: [
+              for (var chapter in widget.chapters)
+                if (chapter.start.inMicroseconds / 1000 < _durationMs)
+                  Positioned(
+                    left:
+                        (chapter.start.inMicroseconds /
+                                    1000 /
+                                    _durationMs *
+                                    _trackWidth -
+                                2)
+                            .clamp(0.0, _trackWidth - 4),
+                    child: Container(
+                      width: 4,
+                      height: trackHeight + 6,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        border: Border.all(color: Colors.black),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+            ],
+          ),
         ),
       ),
     );
@@ -335,29 +399,10 @@ class _PlaybackSeekBarState extends State<_PlaybackSeekBar> {
                           ],
                         ),
                       ),
-                      if (_durationMs > 0 && constraints.maxWidth >= 4)
-                        for (var chapter in widget.chapters)
-                          if (chapter.start.inMicroseconds / 1000 < _durationMs)
-                            Positioned(
-                              left:
-                                  (chapter.start.inMicroseconds /
-                                              1000 /
-                                              _durationMs *
-                                              constraints.maxWidth -
-                                          2)
-                                      .clamp(0.0, constraints.maxWidth - 4),
-                              child: IgnorePointer(
-                                child: Container(
-                                  width: 4,
-                                  height: trackHeight + 6,
-                                  decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    border: Border.all(color: Colors.black),
-                                    borderRadius: BorderRadius.circular(2),
-                                  ),
-                                ),
-                              ),
-                            ),
+                      if (_durationMs > 0 &&
+                          _trackWidth >= 4 &&
+                          widget.chapters.isNotEmpty)
+                        _chapterMarkers(trackHeight),
                       if (_hovering && !_dragging && _durationMs > 0)
                         Positioned(
                           left: _hoverFraction * _trackWidth - 1,
