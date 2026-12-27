@@ -1,5 +1,6 @@
 // Dart imports:
 import 'dart:async';
+import 'dart:convert';
 
 // Project imports:
 import '../../models/playback/playback_frame_drop_monitor.dart';
@@ -94,7 +95,9 @@ class PlaybackUpscaler {
   PlaybackViewport? _viewport;
   PlaybackViewport? _transitionViewport;
   int _viewportTransitions = 0;
-  String? renderer;
+  String? _glRenderer;
+  String? _nativeRenderer;
+  String? get renderer => _nativeRenderer ?? _glRenderer;
   PlaybackPixels? actualOutput;
   PlaybackUpscalePlan plan = const PlaybackUpscalePlan('已关闭');
   String? warning;
@@ -648,8 +651,8 @@ class PlaybackUpscaler {
   bool _prepareJanai(PlaybackUpscalePlan next) {
     var source = _source!;
     var renderer = this.renderer;
-    // Without the renderer string there is no adapter to target; the log
-    // reschedules once mpv reports it.
+    // Without the renderer string there is no adapter to target. Capability
+    // evidence from mpv or the native producer reschedules the plan.
     if (renderer == null) return false;
     // The engine is keyed by the decoder's frame dimensions, not by the
     // aspect-corrected display size used for the output texture.
@@ -1308,6 +1311,26 @@ class PlaybackUpscaler {
     }
   }
 
+  /// Native D3D11 does not emit GL_RENDERER. The Windows producer publishes
+  /// the actual DXGI adapter name as a per-Player mpv user-data string.
+  /// mpv exposes it as JSON through the property string API.
+  void nativeRendererProperty(String value) {
+    if (_closed) return;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(value);
+    } on FormatException {
+      return;
+    }
+    if (decoded is! String) return;
+    var previous = renderer;
+    _nativeRenderer = decoded.isEmpty ? null : decoded;
+    if (previous != renderer) {
+      _trace('native_renderer adapter=$renderer');
+      _schedule();
+    }
+  }
+
   /// Log evidence is scoped to this Player and an installed/applying chain.
   /// Only the exact same forwarded file error is consumed by stream.error.
   void log(String prefix, String level, String text) {
@@ -1321,9 +1344,10 @@ class PlaybackUpscaler {
       _schedule();
     }
     var glRenderer = _rendererPattern.firstMatch(text);
-    if (glRenderer != null && renderer != glRenderer.group(1)) {
-      renderer = glRenderer.group(1);
-      _schedule();
+    if (glRenderer != null) {
+      var previous = renderer;
+      _glRenderer = glRenderer.group(1);
+      if (previous != renderer) _schedule();
     }
     if (!_mediaReady || !_dirty || _failed) return;
     var shaderFileError =

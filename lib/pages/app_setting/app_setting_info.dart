@@ -5,13 +5,19 @@ import 'dart:io';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_material_design_icons/flutter_material_design_icons.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart' as material;
 
 // Project imports:
+import '../../core/services/application_exit_coordinator.dart';
+import '../../core/services/playback_window_service.dart';
 import '../../core/theme/bt_theme.dart';
 import '../../core/utils/get_theme_label.dart';
 import '../../models/app/rss_selection_behavior.dart';
+import '../../models/playback/playback_renderer.dart';
 import '../../store/app_store.dart';
+import '../../store/playback_store.dart';
 import '../../ui/bt_icon.dart';
+import '../../ui/bt_infobar.dart';
 import '../../widgets/common/bt_icon_toggle_group.dart';
 import '../../widgets/common/bt_setting_section.dart';
 import 'accent_color_dialog.dart';
@@ -248,16 +254,116 @@ class _AppConfigInfoWidgetState extends ConsumerState<AppConfigInfoWidget> {
     return BTSettingSection(
       icon: FluentIcons.settings,
       title: '应用配置',
-      subtitle: '主题、RSS、缓存与日志设置',
+      subtitle: '主题、RSS、播放、缓存与日志设置',
       initiallyExpanded: true,
       children: [
         buildThemeRow(),
         const BTSettingDivider(),
         buildMinimizeToTrayInfo(),
         buildRssSelectionBehaviorInfo(),
+        if (Platform.isWindows) const _PlaybackRendererSetting(),
         const BTSettingDivider(),
         const AppSettingStorage(),
       ],
+    );
+  }
+}
+
+class _PlaybackRendererSetting extends ConsumerWidget {
+  const _PlaybackRendererSetting();
+
+  Future<void> _select(
+    BuildContext context,
+    PlaybackRendererSelection selection,
+    PlaybackRendererBackend backend,
+  ) async {
+    try {
+      await selection.select(backend);
+    } catch (error) {
+      if (context.mounted) {
+        await BtInfobar.error(context, '保存渲染后端失败：$error');
+      }
+    }
+  }
+
+  Future<void> _restartPending(
+    BuildContext context,
+    PlaybackRendererSelection selection,
+  ) async {
+    try {
+      await selection.restartPending(
+        restart: () async {
+          await ApplicationExitCoordinator.restartMain();
+        },
+      );
+    } catch (error) {
+      if (context.mounted) {
+        await BtInfobar.error(context, '重启失败，渲染设置已保存：$error');
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    var selection = ref.watch(playbackStoreProvider).rendererSelection;
+    var actual = ref.watch(
+      playbackWindowServiceProvider.select(
+        (service) => service.actualRendererBackend,
+      ),
+    );
+    if (selection == null) {
+      return const ListTile(
+        leading: BtIcon(FluentIcons.video),
+        title: Text('播放渲染后端'),
+        subtitle: Text('正在读取渲染设置…'),
+      );
+    }
+    var fallback = selection.isFallback(actual) ? '（回退）' : '';
+    var status = actual == null ? '当前未确认' : '当前使用：${actual.label}$fallback';
+    if (selection.pendingRestart) {
+      status += ' · ${selection.desired.label} 重启后生效';
+    } else if (actual == null) {
+      status += ' · 首选 ${selection.startup.label}';
+    }
+    return ListTile(
+      leading: const BtIcon(FluentIcons.video),
+      title: const Text('播放渲染后端'),
+      subtitle: Tooltip(
+        message: status,
+        child: Text(status, maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (selection.pendingRestart) ...[
+            HyperlinkButton(
+              onPressed: selection.busy
+                  ? null
+                  : () async => _restartPending(context, selection),
+              child: const Text('立即重启'),
+            ),
+            const SizedBox(width: 8),
+          ],
+          BTIconToggleGroup<PlaybackRendererBackend>(
+            value: selection.desired,
+            options: const [
+              BTIconToggleOption(
+                value: PlaybackRendererBackend.d3d11,
+                label: 'D3D11',
+                icon: material.Icons.memory_rounded,
+              ),
+              BTIconToggleOption(
+                value: PlaybackRendererBackend.angle,
+                label: 'ANGLE',
+                icon: material.Icons.layers_rounded,
+              ),
+            ],
+            onChanged: selection.busy
+                ? null
+                : (backend) async => _select(context, selection, backend),
+          ),
+        ],
+      ),
     );
   }
 }

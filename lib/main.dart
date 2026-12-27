@@ -76,6 +76,7 @@ Future<void> main() async {
       return;
     }
   }
+  ApplicationExitCoordinator.bindMain(_applicationExit);
   MacDesktopService.instance.attachApplicationExit(_exitApplication);
   // 主服务初始化与退出清理不能同时操作存储或下载引擎。
   _mainStartup = _startMainApplication();
@@ -126,6 +127,13 @@ Future<void> _startMainApplication() async {
 
   try {
     await _initBackgroundServices();
+    if (Platform.isWindows) {
+      // Freeze the preferred backend before any settings or child Player
+      // becomes available. Later preferences are for the next process.
+      await globalContainer
+          .read(playbackStoreProvider)
+          .initializeRendererSelection();
+    }
     if (supportsPlaybackWindow) {
       globalContainer.read(playbackWindowServiceProvider);
     }
@@ -282,6 +290,16 @@ Future<bool> _performApplicationExit() async {
   );
   var hiveClosed = await _runExitStep('Hive', BTHiveTool.close, timeout: null);
   if (Platform.isWindows && sqliteClosed && hiveClosed) {
+    if (_applicationExit.restartRequested) {
+      // Launch only a waiting helper after playback and persistence cleanup.
+      // The helper cannot start the new app until this process has exited.
+      await _runExitStep('准备应用重启', () async {
+        await Process.start(Platform.resolvedExecutable, [
+          '--bangumi-restart-wait',
+          pid.toString(),
+        ], mode: ProcessStartMode.detached);
+      });
+    }
     // Only arm after playback, downloads and storage have finished. A Dart
     // timer cannot interrupt a blocked FFI call or native engine destructor.
     await _runExitStep('原生退出超时保护', () async {

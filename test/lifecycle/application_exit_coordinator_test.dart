@@ -8,6 +8,39 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:bangumi_today/core/services/application_exit_coordinator.dart';
 
 void main() {
+  test(
+    'confirmed restart is armed only for its own cleanup and cancel clears it',
+    () async {
+      late ApplicationExitCoordinator coordinator;
+      var requested = <bool>[];
+      coordinator = ApplicationExitCoordinator(
+        cleanup: () async {
+          requested.add(coordinator.restartRequested);
+          return requested.length > 1;
+        },
+        onCancelled: () {},
+      );
+      expect(await coordinator.request(restart: true), isFalse);
+      expect(coordinator.restartRequested, isFalse);
+      expect(await coordinator.request(), isTrue);
+      expect(requested, [true, false]);
+    },
+  );
+
+  test('a pending normal exit cannot turn into a restart', () async {
+    var gate = Completer<bool>();
+    var coordinator = ApplicationExitCoordinator(
+      cleanup: () => gate.future,
+      onCancelled: () {},
+    );
+    var exit = coordinator.request();
+    var restart = coordinator.request(restart: true);
+    expect(identical(exit, restart), isTrue);
+    expect(coordinator.restartRequested, isFalse);
+    gate.complete(true);
+    expect(await exit, isTrue);
+  });
+
   test('多个退出来源同时请求时，只清理一次并共享同一个结果', () async {
     var gate = Completer<bool>();
     var cleanups = 0;

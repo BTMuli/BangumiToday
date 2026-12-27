@@ -75,7 +75,10 @@ class _PlaybackVideoInfoState extends State<_PlaybackVideoInfo> {
     try {
       var entries = await Future.wait([
         _readDisplayFps(),
-        ..._propertyNames.map((name) async {
+        ...[
+          ..._propertyNames,
+          if (Platform.isWindows) PlaybackRendererBackend.activeProperty,
+        ].map((name) async {
           try {
             var value = await widget.store.readVideoProperty(name);
             return MapEntry(name, value);
@@ -343,6 +346,17 @@ class _PlaybackVideoInfoState extends State<_PlaybackVideoInfo> {
                             '请求：$requestedSize   实际：$textureSize',
                             pink,
                           ),
+                          if (Platform.isWindows)
+                            _line(
+                              '渲染后端',
+                              _value(
+                                PlaybackRendererBackend.activeLabel(
+                                  _properties[PlaybackRendererBackend
+                                      .activeProperty],
+                                ),
+                              ),
+                              blue,
+                            ),
                           _line('GPU', _value(upscale.renderer), blue),
                           if (upscale.janaiStatus case var status?) ...[
                             _line('AI 推理', status.label, cyan),

@@ -70,6 +70,10 @@ function(bangumi_configure_playback_renderer)
         "${_overlay_dir}/native_log.h" COPYONLY)
     configure_file("${_override_dir}/render_diagnostics.h"
         "${_overlay_dir}/render_diagnostics.h" COPYONLY)
+    foreach(_header graphics_device_lost.h d3d11_surface_manager.h render_d3d11.h)
+        configure_file("${_override_dir}/${_header}"
+            "${_overlay_dir}/${_header}" COPYONLY)
+    endforeach()
 
     get_target_property(_sources media_kit_video_plugin SOURCES)
     set(_overlay_sources "")

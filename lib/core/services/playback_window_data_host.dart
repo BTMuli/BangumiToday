@@ -10,6 +10,7 @@ import '../../domain/repositories/playback_settings.dart';
 import '../../domain/repositories/playback_subjects.dart';
 import '../../models/playback/playback_audio_selection.dart';
 import '../../models/playback/playback_item.dart';
+import '../../models/playback/playback_renderer.dart';
 import 'playback_subtitle_files.dart';
 import 'playback_window_protocol.dart';
 
@@ -41,6 +42,7 @@ class PlaybackWindowDataHost {
     'playbackHiResEnabled',
     'playbackAudioExclusiveEnabled',
     'playbackUpscaleMode',
+    PlaybackRendererBackend.settingKey,
     'playbackTensorRTEnabled',
     'playbackRememberedRate',
     'playbackLoudnessEnabled',

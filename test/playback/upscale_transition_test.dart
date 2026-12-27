@@ -11,6 +11,27 @@ import 'package:bangumi_today/models/playback/playback_janai_status.dart';
 import 'package:bangumi_today/models/playback/playback_upscale.dart';
 
 void main() {
+  test(
+    'native D3D11 adapter enables shader plan without GL renderer log',
+    () async {
+      var backend = _Backend();
+      var upscaler = _createUpscaler(
+        backend,
+        reportGlRenderer: false,
+        onBeforeModeChange: (_) async {},
+      );
+      upscaler.preferences(PlaybackUpscaleMode.high);
+      await _until(() => upscaler.plan.reason == '等待渲染器信息');
+      expect(backend.shaderWrites, isEmpty);
+      upscaler.nativeRendererProperty('"NVIDIA GeForce RTX 4070 Laptop GPU"');
+      await _until(() => upscaler.configuredMode == PlaybackUpscaleMode.high);
+      expect(backend.shaderWrites, [
+        ['high.glsl'],
+      ]);
+      expect(backend.resizes, [(width: 1920, height: 1080)]);
+    },
+  );
+
   test('AI 过渡覆盖暂停滤镜刷新和纹理确认时间，普通着色器保留原超时', () {
     const ai = PlaybackUpscaleMode.janaiQuality;
     const shader = PlaybackUpscaleMode.standard;
@@ -397,6 +418,7 @@ PlaybackUpscaler _createUpscaler(
   PlaybackViewport viewport = (width: 1920, height: 1080, dpr: 1),
   void Function(Object)? onError,
   void Function(String)? onDiagnostics,
+  bool reportGlRenderer = true,
 }) {
   var upscaler = PlaybackUpscaler(
     backend: backend,
@@ -409,7 +431,9 @@ PlaybackUpscaler _createUpscaler(
   );
   backend.upscaler = upscaler;
   addTearDown(upscaler.close);
-  upscaler.log('vo/gpu', 'info', "GL_RENDERER='NVIDIA Test'");
+  if (reportGlRenderer) {
+    upscaler.log('vo/gpu', 'info', "GL_RENDERER='NVIDIA Test'");
+  }
   upscaler.viewport(viewport);
   upscaler.mediaReady(
     playbackVideoSource(

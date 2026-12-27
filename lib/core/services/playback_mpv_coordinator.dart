@@ -12,6 +12,7 @@ import '../../models/playback/playback_completion.dart';
 import '../../models/playback/playback_geometry.dart';
 import '../../models/playback/playback_hires.dart';
 import '../../models/playback/playback_item.dart';
+import '../../models/playback/playback_renderer.dart';
 import '../../models/playback/playback_subtitle.dart';
 import '../../models/playback/playback_upscale.dart';
 import '../../models/playback/playback_watched_ranges.dart';
@@ -70,6 +71,7 @@ class PlaybackMpvCoordinator {
     required this.writeCompleted,
     required this.writeError,
     required this.readLoudnessActive,
+    required this.readRendererBackend,
     required this.readHiRes,
     required this.readAspectRatio,
     required this.readVideoSize,
@@ -109,6 +111,7 @@ class PlaybackMpvCoordinator {
   final void Function(bool value) writeCompleted;
   final void Function(String value) writeError;
   final bool Function() readLoudnessActive;
+  final Future<PlaybackRendererBackend> Function() readRendererBackend;
   final PlaybackHiResState Function() readHiRes;
   final double? Function() readAspectRatio;
   final Size? Function() readVideoSize;
@@ -116,6 +119,7 @@ class PlaybackMpvCoordinator {
   final void Function() onPlayerReleased;
 
   Player? player;
+  PlaybackActiveRenderer? actualRendererBackend;
   VideoController? video;
   PlaybackUpscaler? upscaler;
   PlaybackDiagnostics? diagnostics;
@@ -192,6 +196,7 @@ class PlaybackMpvCoordinator {
     // Detach synchronously so shutdown cannot take ownership of this Player
     // while listener cancellation or native disposal is still pending.
     player = null;
+    actualRendererBackend = null;
     _trackReader = null;
     video = null;
     upscaler = null;
@@ -256,6 +261,7 @@ class PlaybackMpvCoordinator {
     // Subscribe before the rendering context is created. Keep only capability
     // evidence until the per-Player coordinator exists, never the full log.
     var earlyLogs = <PlayerLog>[];
+    String? earlyNativeRenderer;
     var logs = created.stream.log.listen((value) {
       createdDiagnostics.log(value);
       audio.log(value);
@@ -282,6 +288,37 @@ class PlaybackMpvCoordinator {
       await PlaybackAudio.apply(created, false);
       await createdChapters.initialize();
       var native = created.platform as NativePlayer;
+      if (Platform.isWindows) {
+        // This is per Player and must be set before the VideoController
+        // creates its native render context. No running renderer is changed.
+        var backend = await readRendererBackend();
+        await native.setProperty(
+          PlaybackRendererBackend.preferredProperty,
+          backend.name,
+        );
+        // media_kit's string setter does not surface its native status.
+        // Check the value before creating a context, particularly so an
+        // explicit ANGLE choice can never silently become the D3D11 default.
+        var confirmed = await native.getProperty(
+          PlaybackRendererBackend.preferredProperty,
+        );
+        if (confirmed != backend.name && confirmed != '"${backend.name}"') {
+          throw StateError('无法设置播放器渲染后端：${backend.label}');
+        }
+        createdDiagnostics.event('preferred_renderer=${backend.name}');
+        await native.observeProperty(PlaybackRendererBackend.activeProperty, (
+          value,
+        ) async {
+          // A late event from a disposed Player must not resurrect its
+          // backend in the replacement player's state.
+          if (!identical(player, created) || isClosed()) return;
+          var actual = PlaybackActiveRenderer.parse(value);
+          if (actual != actualRendererBackend) {
+            actualRendererBackend = actual;
+            onChanged();
+          }
+        });
+      }
       if (supportsPlaybackUpscale) {
         // Use the shader-capable pipeline from the first frame. mpv's simple
         // path samples the padded D3D11 decoder texture differently (e.g.
@@ -290,6 +327,18 @@ class PlaybackMpvCoordinator {
         // ordinary playback and upscale recovery share the same cropping.
         // macOS also keeps the shader-capable path from the first frame.
         await native.setProperty('gpu-dumb-mode', 'no');
+        if (Platform.isWindows) {
+          await native.observeProperty('user-data/bangumi/d3d11-renderer', (
+            value,
+          ) async {
+            var activeUpscale = upscaler;
+            if (activeUpscale != null) {
+              activeUpscale.nativeRendererProperty(value);
+            } else {
+              earlyNativeRenderer = value;
+            }
+          });
+        }
       }
       if (Platform.isWindows) {
         for (var property in ['current-tracks/video', 'video-dec-params']) {
@@ -348,6 +397,9 @@ class PlaybackMpvCoordinator {
       );
       for (var value in earlyLogs) {
         upscaler!.log(value.prefix, value.level, value.text);
+      }
+      if (earlyNativeRenderer != null) {
+        upscaler!.nativeRendererProperty(earlyNativeRenderer!);
       }
       _textureListener = updateTexture;
       videoController.rect.addListener(updateTexture);
@@ -586,6 +638,7 @@ class PlaybackMpvCoordinator {
     var releasing = player;
     var upscaleInstance = upscaler;
     player = null;
+    actualRendererBackend = null;
     _trackReader = null;
     video = null;
     return (player: releasing, upscale: upscaleInstance);

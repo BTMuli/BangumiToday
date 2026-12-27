@@ -26,6 +26,8 @@
 
 #include "angle_surface_manager.h"
 #include "frame_scheduler.h"
+#include "d3d11_surface_manager.h"
+#include "render_d3d11.h"
 #include "render_diagnostics.h"
 #include "render_queue.h"
 #include "thread_pool.h"
@@ -112,6 +114,7 @@ class VideoOutput {
 
   void ProcessRender(bool force, double queue_ms, uint64_t requests);
   void RecoverSoftwareRendering();
+  bool InitializeNativeD3D11();
 
   void RecordRender(PlaybackRenderSample& sample, bool success,
                     const char* error = nullptr);
@@ -179,6 +182,8 @@ class VideoOutput {
   // H/W rendering.
 
   std::unique_ptr<ANGLESurfaceManager> surface_manager_ = nullptr;
+  std::unique_ptr<D3D11SurfaceManager> d3d11_surface_manager_ = nullptr;
+  bool native_renderer_identity_published_ = false;
 
   // S/W rendering.
 

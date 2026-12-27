@@ -15,6 +15,7 @@ import 'package:window_manager/window_manager.dart';
 import '../../core/logging/log_tool.dart';
 import '../../data/repositories/playback_episodes.dart';
 import '../../models/playback/playback_episode_link.dart';
+import '../../models/playback/playback_renderer.dart';
 import '../../providers/bangumi_providers.dart';
 import '../../providers/episode_mark_providers.dart';
 import '../../providers/playback_episode_link_providers.dart';
@@ -62,6 +63,7 @@ class _PlaybackWindowSession {
   Completer<void>? closePending;
   bool cleanupConfirmed = false;
   int sequence = 0;
+  final rendererStatus = PlaybackRendererStatus();
   Future<void> push = Future.value();
   Future<void>? retirement;
 }
@@ -90,6 +92,12 @@ class PlaybackWindowService extends ChangeNotifier {
   String? error;
   bool get hasWindow => _session != null;
   bool get isClosing => _session?.closing == true;
+  PlaybackActiveRenderer? get actualRendererBackend {
+    var session = _session;
+    return session == null || session.closing || !session.visible
+        ? null
+        : session.rendererStatus.actual;
+  }
 
   Future<bool> isTensorRtPrecompiling() async {
     var session = _session;
@@ -217,6 +225,8 @@ class PlaybackWindowService extends ChangeNotifier {
     var marking = ref.read(episodeMarkProvider.notifier);
     var settings = ref.read(appStoreProvider);
     return {
+      if (store.rendererSelection case var renderer?)
+        'rendererStartup': renderer.startup.name,
       'theme': settings.themeMode.name,
       'accent': settings.effectiveAccentColor.toARGB32(),
       'bangumiUrl': settings.bangumiUrl,
@@ -282,7 +292,8 @@ class PlaybackWindowService extends ChangeNotifier {
     MethodCall call,
   ) async {
     if (!identical(_session, session)) throw StateError('播放器窗口会话已经失效');
-    var body = session.identity.read(call.arguments).body;
+    var request = session.identity.read(call.arguments);
+    var body = request.body;
     switch (call.method) {
       case 'attached':
         if (!session.attached.isCompleted) session.attached.complete();
@@ -311,8 +322,19 @@ class PlaybackWindowService extends ChangeNotifier {
         session.reportedId = id;
         if (!session.ready.isCompleted) session.ready.complete();
         return _presentation();
+      case 'renderer.status':
+        // Session identity and monotonic sequence exclude delayed reports.
+        if (session.closing || !session.visible) return null;
+        var raw = body['backend'];
+        var actual = raw is String ? PlaybackActiveRenderer.parse(raw) : null;
+        if (raw != null && actual == null) {
+          throw const FormatException('Invalid active playback renderer');
+        }
+        if (session.rendererStatus.update(request.sequence, actual)) _notify();
+        return null;
       case 'closing':
         session.closing = true;
+        session.rendererStatus.clear(request.sequence);
         if (!_exiting && session.closePending == null) {
           session.closePending = Completer<void>();
           unawaited(session.closePending!.future.catchError((Object _) {}));
@@ -322,6 +344,7 @@ class PlaybackWindowService extends ChangeNotifier {
         return null;
       case 'hidden':
         session.visible = false;
+        session.rendererStatus.clear(request.sequence);
         session.closing = _exiting;
         if (!session.ready.isCompleted) {
           session.ready.completeError(StateError('播放器在就绪前已关闭'));
@@ -331,11 +354,13 @@ class PlaybackWindowService extends ChangeNotifier {
         return null;
       case 'activated':
         if (_exiting) throw StateError('应用正在退出');
+        session.rendererStatus.clear(request.sequence);
         session.visible = true;
         session.closing = false;
         _notify();
         return _presentation();
       case 'closeFailed':
+        session.rendererStatus.clear(request.sequence);
         error = playbackString(body, 'message');
         session.visible = true;
         session.closing = _exiting;
@@ -344,9 +369,12 @@ class PlaybackWindowService extends ChangeNotifier {
         return _presentation();
       case 'closed':
         session.closing = true;
+        session.rendererStatus.clear(request.sequence);
+        _notify();
         session.cleanupConfirmed = true;
         return null;
       case 'failed':
+        session.rendererStatus.clear(request.sequence);
         error = playbackString(body, 'message');
         BTLogTool.error('播放器窗口启动失败：$error');
         if (!session.ready.isCompleted) {

@@ -2,8 +2,11 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <charconv>
+#include <cstdlib>
 #include <cwchar>
 
+#include "../playback/native_log.h"
 #include "app_links/app_links_plugin_c_api.h"
 #include "crash_handler.h"
 #include "flutter_window.h"
@@ -89,10 +92,75 @@ static bool ForwardAppLinkToWindow(const wchar_t *title) {
   return true;
 }
 
+// Invoked by the old process after its graceful Dart cleanup. Wait for its
+// actual exit before starting a clean instance; do not acquire app resources
+// or forward a protocol URI while waiting.
+static bool RunRestartHelper(int* exit_code) {
+  const auto arguments = GetCommandLineArguments();
+  if (arguments.empty() || arguments[0] != "--bangumi-restart-wait")
+    return false;
+  *exit_code = EXIT_FAILURE;
+  if (arguments.size() != 2) return true;
+  const auto& argument = arguments[1];
+  DWORD previous_pid = 0;
+  const auto parsed = std::from_chars(argument.data(),
+                                      argument.data() + argument.size(),
+                                      previous_pid);
+  if (parsed.ec != std::errc{} ||
+      parsed.ptr != argument.data() + argument.size() || !previous_pid ||
+      previous_pid == GetCurrentProcessId()) {
+    return true;
+  }
+  HANDLE previous = OpenProcess(SYNCHRONIZE, FALSE, previous_pid);
+  if (previous) {
+    const auto status = WaitForSingleObject(previous, 60000);
+    CloseHandle(previous);
+    if (status != WAIT_OBJECT_0) {
+      BangumiNativeLog("Restart cancelled: previous process did not exit.", true);
+      return true;
+    }
+  } else if (GetLastError() != ERROR_INVALID_PARAMETER) {
+    // Unknown process state is not authorization to run a concurrent app.
+    BangumiNativeLog("Restart cancelled: previous process unavailable.", true);
+    return true;
+  }
+
+  std::wstring executable(32768, L'\0');
+  const DWORD length = GetModuleFileNameW(
+      nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+  if (!length || length >= executable.size()) {
+    BangumiNativeLog("Restart failed: could not locate executable.", true);
+    return true;
+  }
+  executable.resize(length);
+  std::wstring command = L"\"" + executable + L"\"";
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr,
+                      FALSE, 0, nullptr, nullptr, &startup, &process)) {
+    char message[128]{};
+    _snprintf_s(message, sizeof(message), _TRUNCATE,
+                "Application restart failed: CreateProcessW error=%lu",
+                GetLastError());
+    BangumiNativeLog(message, true);
+    MessageBoxW(nullptr, L"\u65e0\u6cd5\u81ea\u52a8\u91cd\u542f\uff0c\u8bf7\u624b\u52a8\u6253\u5f00 BangumiToday\u3002",
+                L"BangumiToday", MB_OK | MB_ICONWARNING);
+    return true;
+  }
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  BangumiNativeLog("Application restart launched after previous process exit.");
+  *exit_code = EXIT_SUCCESS;
+  return true;
+}
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   int dump_exit_code = 0;
   if (RunCrashDumpHelper(&dump_exit_code)) return dump_exit_code;
+  int restart_exit_code = 0;
+  if (RunRestartHelper(&restart_exit_code)) return restart_exit_code;
   // Forward the protocol URL to the running instance. Prefer exe-path matching
   // so Debug titles like BangumiToday[Dev] still receive the callback; fall
   // back to both window titles if the path comparison misses.

@@ -9,6 +9,7 @@
 #include "video_output.h"
 
 #include <algorithm>
+#include <cstring>
 
 #include "native_log.h"
 
@@ -30,6 +31,40 @@ static_assert(PlaybackFrameInfo::kBlockVsync ==
               "libmpv BLOCK_VSYNC frame flag changed");
 
 namespace {
+// The Dart preference was set before VideoController creation. This single
+// pre-context read cannot block an existing renderer for this Player. Never
+// synchronously query mpv from the active render/frame worker.
+bool PreferNativeD3D11(mpv_handle* handle) {
+  mpv_node preference{};
+  const auto status = mpv_get_property(
+      handle, "user-data/bangumi/preferred-renderer", MPV_FORMAT_NODE,
+      &preference);
+  if (status < 0) return true;  // Default: try hardware D3D11.
+  const bool prefer_d3d11 =
+      preference.format != MPV_FORMAT_STRING || !preference.u.string ||
+      std::strcmp(preference.u.string, "angle") != 0;
+  mpv_free_node_contents(&preference);
+  return prefer_d3d11;
+}
+
+// Share the actual native D3D11 adapter with this Player. The render worker
+// must never synchronously set mpv core properties.
+void PublishNativeRenderer(mpv_handle* handle, const char* renderer) {
+  constexpr uint64_t renderer_reply = (uint64_t{1} << 62) + 2;
+  const auto status = mpv_set_property_async(
+      handle, renderer_reply, "user-data/bangumi/d3d11-renderer",
+      MPV_FORMAT_STRING, &renderer);
+  if (status < 0) BangumiNativeLog(mpv_error_string(status), true);
+}
+
+void PublishRenderBackend(mpv_handle* handle, const char* backend) {
+  constexpr uint64_t backend_reply = (uint64_t{1} << 62) + 3;
+  const auto status = mpv_set_property_async(
+      handle, backend_reply, "user-data/bangumi/render-backend",
+      MPV_FORMAT_STRING, &backend);
+  if (status < 0) BangumiNativeLog(mpv_error_string(status), true);
+}
+
 PlaybackFrameInfo FrameInfo(const mpv_render_frame_info& frame) {
   return {frame.flags, frame.target_time};
 }
@@ -59,11 +94,16 @@ VideoOutput::VideoOutput(int64_t handle, VideoOutputConfiguration configuration,
   auto future = thread_pool_ref_->Post([&]() {
     mpv_set_option_string(handle_, "video-sync", "audio");
     mpv_set_option_string(handle_, "video-timing-offset", "0");
-    // First try to initialize video playback with hardware acceleration &
-    // |ANGLESurfaceManager|, use S/W API as fallback.
+    // The preferred backend is per Player; explicit ANGLE skips the D3D11
+    // attempt. Unsupported D3D11 falls through to ANGLE, then software.
     auto is_hardware_acceleration_enabled = false;
-    // Attempt to use H/W rendering.
-    if (configuration.enable_hardware_acceleration) {
+    if (configuration.enable_hardware_acceleration &&
+        PreferNativeD3D11(handle_)) {
+      is_hardware_acceleration_enabled = InitializeNativeD3D11();
+    }
+    // Attempt ANGLE after an unsupported/failed native initialization.
+    if (configuration.enable_hardware_acceleration &&
+        !is_hardware_acceleration_enabled) {
       try {
         // OpenGL context needs to be set before |mpv_render_context_create|.
         surface_manager_ = std::make_unique<ANGLESurfaceManager>(
@@ -103,7 +143,8 @@ VideoOutput::VideoOutput(int64_t handle, VideoOutputConfiguration configuration,
               reinterpret_cast<void*>(this));
           // Set flag to true, indicating that H/W rendering is supported.
           is_hardware_acceleration_enabled = true;
-          BangumiNativeLog("VideoOutput: using hardware rendering");
+          PublishRenderBackend(handle_, "angle");
+          BangumiNativeLog("VideoOutput: using hardware rendering backend=angle");
           std::cout << "media_kit: VideoOutput: Using H/W rendering."
                     << std::endl;
         } else {
@@ -140,6 +181,9 @@ VideoOutput::VideoOutput(int64_t handle, VideoOutputConfiguration configuration,
               that->NotifyRender();
             },
             reinterpret_cast<void*>(this));
+        PublishRenderBackend(handle_, "software");
+        PublishNativeRenderer(handle_, "software renderer");
+        native_renderer_identity_published_ = true;
       } else {
         BangumiNativeLog(mpv_error_string(status), true);
       }
@@ -171,7 +215,10 @@ VideoOutput::~VideoOutput() {
             BangumiNativeLog(error.what(), true);
           }
         }
+        if (native_renderer_identity_published_)
+          PublishNativeRenderer(handle_, "");
         if (render_context_) {
+          PublishRenderBackend(handle_, "");
           mpv_render_context_set_update_callback(render_context_, nullptr,
                                                  nullptr);
           mpv_render_context_free(render_context_);
@@ -203,12 +250,82 @@ VideoOutput::~VideoOutput() {
   thread_pool_ref_
       ->Post([this]() {
         surface_manager_.reset();
+        d3d11_surface_manager_.reset();
         pixel_buffer_.reset();
       })
       .wait();
   std::lock_guard<std::mutex> lock(texture_store_->mutex);
   texture_id_ = 0;
   BangumiNativeLog("VideoOutput: disposal completed");
+}
+
+bool VideoOutput::InitializeNativeD3D11() {
+  // Retain the tested default hardware producer selection. Do not route
+  // through an unrelated GPU if Flutter's consumer uses another adapter:
+  // legacy shared handles require the same DXGI adapter.
+  try {
+    Microsoft::WRL::ComPtr<IDXGIAdapter> consumer_adapter;
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> consumer_adapter1;
+    DXGI_ADAPTER_DESC1 consumer_desc{};
+    if (!registrar_->GetGraphicsAdapter(consumer_adapter.GetAddressOf()) ||
+        !consumer_adapter ||
+        FAILED(consumer_adapter.As(&consumer_adapter1)) ||
+        FAILED(consumer_adapter1->GetDesc1(&consumer_desc)) ||
+        (consumer_desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+      throw std::runtime_error("Flutter hardware DXGI adapter unavailable.");
+    }
+    d3d11_surface_manager_ = std::make_unique<D3D11SurfaceManager>(
+        static_cast<int32_t>(width_.value_or(1)),
+        static_cast<int32_t>(height_.value_or(1)));
+    Microsoft::WRL::ComPtr<IDXGIDevice> producer_dxgi;
+    Microsoft::WRL::ComPtr<IDXGIAdapter> producer_adapter;
+    DXGI_ADAPTER_DESC producer_desc{};
+    if (FAILED(d3d11_surface_manager_->device()->QueryInterface(
+            IID_PPV_ARGS(&producer_dxgi))) ||
+        FAILED(producer_dxgi->GetAdapter(&producer_adapter)) ||
+        FAILED(producer_adapter->GetDesc(&producer_desc)) ||
+        producer_desc.AdapterLuid.HighPart != consumer_desc.AdapterLuid.HighPart ||
+        producer_desc.AdapterLuid.LowPart != consumer_desc.AdapterLuid.LowPart) {
+      throw std::runtime_error(
+          "Native D3D11 producer and Flutter consumer adapters differ.");
+    }
+    mpv_d3d11_init_params init{d3d11_surface_manager_->device()};
+    int advanced_control = 1;
+    mpv_render_param params[]{
+        {MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_D3D11},
+        {MPV_RENDER_PARAM_D3D11_INIT_PARAMS, &init},
+        {MPV_RENDER_PARAM_ADVANCED_CONTROL, &advanced_control},
+        {MPV_RENDER_PARAM_INVALID, nullptr},
+    };
+    const auto status =
+        mpv_render_context_create(&render_context_, handle_, params);
+    if (status < 0) throw std::runtime_error(mpv_error_string(status));
+    Resize(width_.value_or(1), height_.value_or(1));
+    mpv_render_context_set_update_callback(
+        render_context_,
+        [](void* context) { static_cast<VideoOutput*>(context)->NotifyRender(); },
+        this);
+    const auto& adapter = d3d11_surface_manager_->adapter_name();
+    if (!adapter.empty()) {
+      PublishNativeRenderer(handle_, adapter.c_str());
+      native_renderer_identity_published_ = true;
+    }
+    PublishRenderBackend(handle_, "d3d11");
+    BangumiNativeLog("VideoOutput: native D3D11 direct rendering "
+                     "backend=d3d11 explicit_frame_copies=0");
+    return true;
+  } catch (const std::exception& error) {
+    BangumiNativeLog(error.what(), true);
+  } catch (...) {
+    BangumiNativeLog("Unknown native D3D11 initialization error", true);
+  }
+  if (render_context_) {
+    mpv_render_context_free(render_context_);
+    render_context_ = nullptr;
+  }
+  d3d11_surface_manager_.reset();
+  BangumiNativeLog("VideoOutput: native D3D11 unavailable; retrying ANGLE");
+  return false;
 }
 
 void VideoOutput::NotifyRender() { render_queue_.Request(); }
@@ -233,15 +350,20 @@ void VideoOutput::ProcessRender(bool force, double queue_ms,
     {
       ScopedPlaybackTiming timing(&sample, PlaybackRenderStage::update);
       if (surface_manager_) surface_manager_->MakeCurrent(true, &sample);
-      updates = mpv_render_context_update(render_context_);
       // Read the deadline while the update's GL context is already current.
       // This render API query never synchronously waits for the mpv core.
-      const auto result = (force || (updates & MPV_RENDER_UPDATE_FRAME))
-                              ? mpv_render_context_get_info(
-                                    render_context_,
-                                    {MPV_RENDER_PARAM_NEXT_FRAME_INFO,
-                                     &next_frame})
-                              : 0;
+      int result = 0;
+      auto update_and_info = [&]() {
+        updates = mpv_render_context_update(render_context_);
+        if (force || (updates & MPV_RENDER_UPDATE_FRAME)) {
+          result = mpv_render_context_get_info(
+              render_context_, {MPV_RENDER_PARAM_NEXT_FRAME_INFO, &next_frame});
+        }
+      };
+      if (d3d11_surface_manager_)
+        d3d11_surface_manager_->WithContext(update_and_info);
+      else
+        update_and_info();
       if (surface_manager_) surface_manager_->MakeCurrent(false, &sample);
       if (result < 0) {
         throw std::runtime_error("Unable to get the next video frame deadline.");
@@ -306,7 +428,14 @@ bool VideoOutput::SkipLateFrame(PlaybackRenderSample* sample,
   };
   ScopedPlaybackTiming timing(sample, PlaybackRenderStage::mpv_render);
   if (surface_manager_) surface_manager_->MakeCurrent(true, sample);
-  const auto result = mpv_render_context_render(render_context_, params);
+  int result = 0;
+  auto render = [&]() {
+    result = mpv_render_context_render(render_context_, params);
+  };
+  if (d3d11_surface_manager_)
+    d3d11_surface_manager_->WithContext(render);
+  else
+    render();
   if (surface_manager_) surface_manager_->MakeCurrent(false, sample);
   if (result < 0) {
     throw std::runtime_error("Unable to skip the overdue video frame.");
@@ -319,10 +448,15 @@ void VideoOutput::RecoverSoftwareRendering() {
   // the old render context on its worker so the core can make progress again.
   BangumiNativeLog("VideoOutput: GPU device lost; recovering software output",
                    true);
+  PublishRenderBackend(handle_, "");
   mpv_render_context_set_update_callback(render_context_, nullptr, nullptr);
   mpv_render_context_free(render_context_);
   render_context_ = nullptr;
   surface_manager_.reset();
+  d3d11_surface_manager_.reset();
+  // Clear any stale GL or native adapter evidence even after ANGLE loss.
+  PublishNativeRenderer(handle_, "software renderer");
+  native_renderer_identity_published_ = true;
 
   // Mutations are queued, never synchronously dispatched from the render
   // worker. Reinitialize decoding on the CPU after its D3D device was removed.
@@ -360,6 +494,7 @@ void VideoOutput::RecoverSoftwareRendering() {
       render_context_,
       [](void* context) { static_cast<VideoOutput*>(context)->NotifyRender(); },
       this);
+  PublishRenderBackend(handle_, "software");
   render_queue_.Request(true);
 }
 
@@ -379,10 +514,13 @@ void VideoOutput::RecordSkip(PlaybackRenderSample& sample) {
 }
 
 void VideoOutput::PrefetchSnapshot() {
-  if (!surface_manager_) return;
+  if (!surface_manager_ && !d3d11_surface_manager_) return;
   const auto started = PlaybackRenderClock::now();
   try {
-    if (!surface_manager_->PrepareSnapshot()) return;
+    const bool prepared = d3d11_surface_manager_
+                              ? d3d11_surface_manager_->PrepareSnapshot()
+                              : surface_manager_->PrepareSnapshot();
+    if (!prepared) return;
   } catch (const std::exception&) {
     // The next rendered frame retries allocation on the frame path and reports
     // a lost device or a persistent failure there.
@@ -407,13 +545,15 @@ void VideoOutput::LogRenderSample(const PlaybackRenderSample& sample,
   char message[2048]{};
   _snprintf_s(
       message, sizeof(message), _TRUNCATE,
-      "VideoOutput %s handle=%p sequence=%llu size_request=%llu "
+      "VideoOutput %s handle=%p backend=%s sequence=%llu size_request=%llu "
       "texture=%lld size=%lldx%lld force=%d requests=%llu gpu_polls=%llu "
       "queue_ms=%.2f render_ms=%.2f age_ms=%.2f "
       "target_time_ns=%lld frame_flags=%llu "
       "lateness_ms=%.2f output_lateness_ms=%.2f "
       "failed_stage=%s stages_ms={%s} error=%s",
-      kind, handle_, sample.sequence, sample.size_request,
+      kind, handle_,
+      d3d11_surface_manager_ ? "d3d11" : surface_manager_ ? "angle" : "software",
+      sample.sequence, sample.size_request,
       static_cast<long long>(sample.texture),
       static_cast<long long>(sample.width),
       static_cast<long long>(sample.height), sample.force ? 1 : 0,
@@ -478,7 +618,7 @@ void VideoOutput::FlushRenderStatistics(
   }
   char message[2048]{};
   _snprintf_s(message, sizeof(message), _TRUNCATE,
-              "VideoOutput handle=%p texture=%lld size=%lldx%lld "
+              "VideoOutput handle=%p backend=%s texture=%lld size=%lldx%lld "
               "attempts=%llu frames=%llu failures=%llu interval_ms=%.1f "
               "render_avg_ms=%.2f render_max_ms=%.2f "
               "over_20ms=%llu over_33ms=%llu slow_frames=%llu "
@@ -489,7 +629,10 @@ void VideoOutput::FlushRenderStatistics(
               "skip_lateness_max_ms=%.2f lateness_max_ms=%.2f "
               "output_lateness_max_ms=%.2f "
               "stages_avg_max_ms={%s}",
-              handle_, static_cast<long long>(texture_id_),
+              handle_,
+              d3d11_surface_manager_ ? "d3d11" : surface_manager_ ? "angle"
+                                                               : "software",
+              static_cast<long long>(texture_id_),
               static_cast<long long>(width()), static_cast<long long>(height()),
               stats.attempts, stats.frames, stats.failures,
               PlaybackRenderMilliseconds(finished - statistics_since_),
@@ -549,14 +692,34 @@ bool VideoOutput::Render(PlaybackRenderSample* sample) {
         sample);
     // Copy and wait on this worker, never in Flutter's raster callback.
     surface_manager_->Read(sample);
+  }
+  if (d3d11_surface_manager_) {
+    d3d11_surface_manager_->Draw(
+        [&](ID3D11Texture2D* target) {
+          mpv_d3d11_fbo fbo{target};
+          mpv_render_param params[]{
+              {MPV_RENDER_PARAM_D3D11_FBO, &fbo},
+              {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block_for_target_time},
+              {MPV_RENDER_PARAM_INVALID, nullptr},
+          };
+          if (mpv_render_context_render(render_context_, params) < 0)
+            throw std::runtime_error("Unable to render the native D3D11 frame.");
+        },
+        sample);
+  }
+  if (surface_manager_ || d3d11_surface_manager_) {
     ScopedPlaybackTiming frame_timing(sample, PlaybackRenderStage::frame_store);
     auto frame = std::make_shared<PlaybackGpuFrame>();
-    frame->resource = surface_manager_->texture();
+    frame->resource = d3d11_surface_manager_
+                          ? d3d11_surface_manager_->texture()
+                          : surface_manager_->texture();
     auto& descriptor = frame->descriptor;
     descriptor.struct_size = sizeof(FlutterDesktopGpuSurfaceDescriptor);
-    descriptor.handle = surface_manager_->handle();
-    descriptor.width = descriptor.visible_width = surface_manager_->width();
-    descriptor.height = descriptor.visible_height = surface_manager_->height();
+    descriptor.handle = d3d11_surface_manager_
+                            ? d3d11_surface_manager_->handle()
+                            : surface_manager_->handle();
+    descriptor.width = descriptor.visible_width = width();
+    descriptor.height = descriptor.visible_height = height();
     descriptor.format = kFlutterDesktopPixelFormatBGRA8888;
     descriptor.release_context = frame->resource.Get();
     descriptor.release_callback = [](void* context) {
@@ -662,9 +825,14 @@ void VideoOutput::Resize(int64_t required_width, int64_t required_height,
     texture_id_ = 0;
   }
   std::weak_ptr<PlaybackTextureStore> weak_store = texture_store_;
-  if (surface_manager_) {
-    surface_manager_->SetSize(static_cast<int32_t>(required_width),
-                              static_cast<int32_t>(required_height), sample);
+  if (surface_manager_ || d3d11_surface_manager_) {
+    if (d3d11_surface_manager_)
+      d3d11_surface_manager_->SetSize(static_cast<int32_t>(required_width),
+                                     static_cast<int32_t>(required_height),
+                                     sample);
+    else
+      surface_manager_->SetSize(static_cast<int32_t>(required_width),
+                                static_cast<int32_t>(required_height), sample);
     auto texture = std::make_shared<PlaybackGpuTexture>();
     texture->width = required_width;
     texture->height = required_height;

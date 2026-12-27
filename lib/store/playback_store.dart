@@ -46,6 +46,7 @@ import '../models/playback/playback_history_group.dart';
 import '../models/playback/playback_item.dart';
 import '../models/playback/playback_janai_benchmark.dart';
 import '../models/playback/playback_rate.dart';
+import '../models/playback/playback_renderer.dart';
 import '../models/playback/playback_subtitle.dart';
 import '../models/playback/playback_upscale.dart';
 import '../models/playback/playback_watched_ranges.dart';
@@ -176,6 +177,7 @@ class PlaybackStore extends ChangeNotifier {
     writeCompleted: (value) => completed = value,
     writeError: (value) => error = value,
     readLoudnessActive: () => loudnessActive,
+    readRendererBackend: readStartupRendererBackend,
     readHiRes: () => hiRes,
     readAspectRatio: () => _aspectRatio,
     readVideoSize: () => _videoSize,
@@ -241,6 +243,10 @@ class PlaybackStore extends ChangeNotifier {
   String? get openingFile => isOpening ? _operationFile : null;
 
   Player? get player => _mpv.player;
+
+  /// A retained empty playback context is not an actively used backend.
+  PlaybackActiveRenderer? get actualRendererBackend =>
+      current != null && player != null ? _mpv.actualRendererBackend : null;
   PlaybackWatchedRanges get watched => _mpv.watched;
 
   Future<String> readVideoProperty(String name) =>
@@ -852,6 +858,45 @@ class PlaybackStore extends ChangeNotifier {
       }
       _notify();
     });
+  }
+
+  /// The main engine snapshots the persisted preference during app startup.
+  /// A child receives exactly that snapshot in its generation's bootstrap.
+  PlaybackRendererSelection? _rendererSelection;
+  PlaybackRendererSelection? get rendererSelection => _rendererSelection;
+  Future<void>? _rendererSelectionFuture;
+  PlaybackRendererBackend? _hostRendererStartup;
+
+  Future<void> initializeRendererSelection() =>
+      _rendererSelectionFuture ??= () async {
+        var startup = PlaybackRendererBackend.resolve(
+          await settingsStore.read(PlaybackRendererBackend.settingKey),
+          environmentOverride:
+              Platform.environment[PlaybackRendererBackend.environmentKey],
+        );
+        _rendererSelection = PlaybackRendererSelection(
+          startup: startup,
+          persist: (backend) => settingsStore.write(
+            PlaybackRendererBackend.settingKey,
+            backend.name,
+          ),
+          onChanged: _notify,
+        );
+        _notify();
+      }();
+
+  void bindRendererStartup(PlaybackRendererBackend backend) {
+    if (_hostRendererStartup != null && _hostRendererStartup != backend) {
+      throw StateError('Playback renderer startup configuration changed');
+    }
+    _hostRendererStartup = backend;
+  }
+
+  Future<PlaybackRendererBackend> readStartupRendererBackend() async {
+    var host = _hostRendererStartup;
+    if (host != null) return host;
+    await initializeRendererSelection();
+    return _rendererSelection!.startup;
   }
 
   /// Settings can load saved preferences without creating a player.

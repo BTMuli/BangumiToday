@@ -28,6 +28,7 @@ import '../../models/bangumi/bangumi_model_episode.dart';
 import '../../models/playback/playback_episode_link.dart';
 import '../../models/playback/playback_episode_rule.dart';
 import '../../models/playback/playback_on_top.dart';
+import '../../models/playback/playback_renderer.dart';
 import '../../providers/episode_mark_providers.dart';
 import '../../providers/playback_episode_link_providers.dart';
 import '../../providers/playback_window_providers.dart';
@@ -128,6 +129,10 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
   Rect? _normalBounds;
   StreamSubscription<bool>? _playing;
   Player? _observedPlayer;
+  PlaybackActiveRenderer? _lastReportedRenderer;
+  int _rendererReportRevision = 0;
+  bool _rendererReportInFlight = false;
+  bool _rendererReportDelivered = true;
   bool? _appliedMaterialDark;
   Future<void>? _materialFuture;
   AppLifecycleListener? _applicationLifecycle;
@@ -351,6 +356,15 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
     var revision = playbackInt(episodes, 'revision');
     if (_closing || revision <= _presentationRevision) return;
     _presentationRevision = revision;
+    if (Platform.isWindows) {
+      var startup = PlaybackRendererBackend.parse(
+        data['rendererStartup'] as String?,
+      );
+      if (startup == null) {
+        throw StateError('Missing startup playback renderer');
+      }
+      store.bindRendererStartup(startup);
+    }
     BtrBangumiApi.setBaseUrl(data['bangumiUrl'] as String);
     BtrBangumiApi.setUsePrivateApi(data['bangumiUsePrivateApi'] as bool);
     BtrBangumiApi.setSiteBaseUrl(data['bangumiSiteUrl'] as String);
@@ -364,9 +378,39 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
 
   void _onVideoChanged() {
     _observePlaying();
+    _publishRendererStatus();
     if (_closing) return;
     mode.updateVideo(store.aspectRatio, store.videoSize);
     _taskbar?.refresh();
+  }
+
+  // Report only changes in the native active backend, not each playback tick.
+  // The host validates both the window generation and the request sequence.
+  void _publishRendererStatus({bool force = false}) {
+    if (!Platform.isWindows || _exiting) return;
+    var actual = _closing || _hidden ? null : store.actualRendererBackend;
+    if (!force &&
+        actual == _lastReportedRenderer &&
+        (_rendererReportDelivered || _rendererReportInFlight)) {
+      return;
+    }
+    _lastReportedRenderer = actual;
+    _rendererReportInFlight = true;
+    _rendererReportDelivered = false;
+    var revision = ++_rendererReportRevision;
+    unawaited(
+      call('renderer.status', {'backend': actual?.name})
+          .then<void>((_) {
+            if (revision != _rendererReportRevision) return;
+            _rendererReportInFlight = false;
+            _rendererReportDelivered = true;
+          })
+          .catchError((Object error) {
+            if (revision != _rendererReportRevision) return;
+            _rendererReportInFlight = false;
+            BTLogTool.warn('更新主窗口实际渲染后端失败：$error');
+          }),
+    );
   }
 
   /// 播放器窗口材质的深浅色跟随宿主主题，未下发时跟随系统。
@@ -445,6 +489,7 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
       await mode.centerWindow();
       if (_exiting || _closing) throw StateError('播放器正在关闭');
       _hidden = false;
+      _publishRendererStatus(force: true);
       await windowManager.show();
       _taskbar?.start();
       if (_exiting || _closing) throw StateError('播放器正在关闭');
@@ -522,6 +567,7 @@ class _PlaybackWindow with WindowListener, WidgetsBindingObserver {
       await _showCloseFailure(message);
       try {
         _receive(await call('closeFailed', {'message': message}));
+        _publishRendererStatus(force: true);
       } catch (failure) {
         BTLogTool.error('报告播放器关闭失败：$failure');
       }

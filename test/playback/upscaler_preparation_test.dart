@@ -27,6 +27,38 @@ PlaybackVideoSource _dvd({
 )!;
 
 void main() {
+  test(
+    'native D3D11 adapter enables AI plan without GL renderer log',
+    () async {
+      var backend = _Backend();
+      var upscaler = _createUpscaler(backend, reportGlRenderer: false);
+      upscaler.preferences(PlaybackUpscaleMode.janaiQuality);
+      await _settle();
+      expect(upscaler.renderer, isNull);
+      expect(backend.preparations, isEmpty);
+
+      upscaler.nativeRendererProperty('invalid JSON');
+      await _settle();
+      expect(upscaler.renderer, isNull);
+      upscaler.nativeRendererProperty('"NVIDIA GeForce RTX 4070 Laptop GPU"');
+      await _until(() => backend.preparations.length == 1);
+      expect(backend.preparedRenderer, 'NVIDIA GeForce RTX 4070 Laptop GPU');
+      backend.preparations.single.complete();
+      await _until(
+        () => upscaler.configuredMode == PlaybackUpscaleMode.janaiQuality,
+      );
+      upscaler.log('libmpv_render', 'v', "GL_RENDERER='Unrelated GL'");
+      expect(upscaler.renderer, 'NVIDIA GeForce RTX 4070 Laptop GPU');
+      upscaler.nativeRendererProperty('"software renderer"');
+      await _until(() => upscaler.configuredMode == null);
+      expect(upscaler.plan.enabled, isFalse);
+      expect(upscaler.renderer, 'software renderer');
+      upscaler.preferences(PlaybackUpscaleMode.off);
+      upscaler.nativeRendererProperty('""');
+      expect(upscaler.renderer, 'Unrelated GL');
+    },
+  );
+
   test('BT.601 有限范围 DVD 用解码尺寸准备引擎，按显示比例播放和导出', () async {
     var backend = _Backend();
     var upscaler = _createUpscaler(backend);
@@ -376,7 +408,10 @@ void main() {
   });
 }
 
-PlaybackUpscaler _createUpscaler(_Backend backend) {
+PlaybackUpscaler _createUpscaler(
+  _Backend backend, {
+  bool reportGlRenderer = true,
+}) {
   var upscaler = PlaybackUpscaler(
     backend: backend,
     loadShaders: (_) async => const [],
@@ -387,7 +422,9 @@ PlaybackUpscaler _createUpscaler(_Backend backend) {
   );
   backend.upscaler = upscaler;
   addTearDown(upscaler.close);
-  upscaler.log('vo/gpu', 'info', "GL_RENDERER='NVIDIA Test'");
+  if (reportGlRenderer) {
+    upscaler.log('vo/gpu', 'info', "GL_RENDERER='NVIDIA Test'");
+  }
   upscaler.viewport((width: 1920, height: 1080, dpr: 1));
   upscaler.mediaReady(
     playbackVideoSource(
@@ -450,6 +487,7 @@ class _Backend extends PlaybackUpscaleBackend {
   late final PlaybackUpscaler upscaler;
   final preparations = <Completer<void>>[];
   PlaybackVideoSource? preparedSource;
+  String? preparedRenderer;
   final installs = <int?>[];
   int? installedSlot;
   PlaybackJanaiFrameRate? _frameRate;
@@ -469,6 +507,7 @@ class _Backend extends PlaybackUpscaleBackend {
     String renderer,
   ) {
     preparedSource = source;
+    preparedRenderer = renderer;
     var preparation = Completer<void>();
     preparations.add(preparation);
     return preparation.future.then((_) {

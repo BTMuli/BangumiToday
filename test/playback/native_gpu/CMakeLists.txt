@@ -72,3 +72,31 @@ if(EXISTS "${ANGLE_ROOT}/lib/libEGL.dll.lib" AND
       WORKING_DIRECTORY "${ANGLE_ROOT}" TIMEOUT 45)
   endforeach()
 endif()
+
+# No UI or libmpv dependency: checks the new immutable direct-target contract.
+add_executable(d3d11_surface_regression d3d11_surface_regression.cc)
+target_compile_features(d3d11_surface_regression PRIVATE cxx_std_17)
+target_compile_definitions(d3d11_surface_regression PRIVATE
+  NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(d3d11_surface_regression PRIVATE /W4 /WX /EHsc /utf-8)
+target_include_directories(d3d11_surface_regression PRIVATE
+  "${REPO_ROOT}/windows/playback")
+target_link_libraries(d3d11_surface_regression PRIVATE d3d11 dxgi)
+add_test(NAME d3d11_surface_regression COMMAND d3d11_surface_regression)
+set_tests_properties(d3d11_surface_regression PROPERTIES TIMEOUT 20)
+
+# Opt-in non-UI feasibility check against the exact installed libmpv. It uses
+# generated color frames, not playback UI, hardware decoding or AI inference.
+set(MPV_HEADERS "${REPO_ROOT}/build/windows/x64/libmpv-ajan-20261111/include/mpv"
+  CACHE PATH "Pinned libmpv headers")
+if(EXISTS "${MPV_HEADERS}/render.h")
+  add_executable(mpv_d3d11_regression EXCLUDE_FROM_ALL mpv_d3d11_regression.cc)
+  target_compile_features(mpv_d3d11_regression PRIVATE cxx_std_17)
+  target_compile_definitions(mpv_d3d11_regression PRIVATE
+    NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_compile_options(mpv_d3d11_regression PRIVATE /W4 /WX /EHsc /utf-8
+    /wd4191)
+  target_include_directories(mpv_d3d11_regression PRIVATE
+    "${REPO_ROOT}/windows/playback" "${MPV_HEADERS}")
+  target_link_libraries(mpv_d3d11_regression PRIVATE d3d11 dxgi)
+endif()

@@ -38,6 +38,7 @@ import '../../models/playback/playback_history_group.dart';
 import '../../models/playback/playback_item.dart';
 import '../../models/playback/playback_on_top.dart';
 import '../../models/playback/playback_rate.dart';
+import '../../models/playback/playback_renderer.dart';
 import '../../models/playback/playback_subtitle.dart';
 import '../../models/playback/playback_upscale.dart';
 import '../../models/playback/playback_watched_ranges.dart';
