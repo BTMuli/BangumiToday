@@ -28,11 +28,18 @@ class _RssBmfPageState extends ConsumerState<RssBmfPage>
   bool get wantKeepAlive => true;
 
   final _tabController = FixedTabViewController();
+  late Color _selectedTabColor;
 
   @override
-  void initState() {
-    super.initState();
-    _tabController.replaceTabs(_createTabs());
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _selectedTabColor = FluentTheme.of(context).accentColor.withAlpha(80);
+    // WidgetStateColor resolves immediately at construction. Initialize only
+    // after inherited dependencies are available, keeping existing tab bodies
+    // and selection when the theme changes.
+    if (_tabController.tabs.isEmpty) {
+      _tabController.replaceTabs(_createTabs());
+    }
   }
 
   @override
@@ -74,15 +81,16 @@ class _RssBmfPageState extends ConsumerState<RssBmfPage>
   }
 
   List<Tab> _createTabs() {
+    var selectedBackgroundColor = WidgetStateColor.resolveWith(
+      (_) => _selectedTabColor,
+    );
     return [
       Tab(
         icon: Image.asset('assets/images/logo.png', height: 16, width: 16),
         text: const Text('BMF'),
         body: _tabBody(0, const RssBmfWorkspace()),
         semanticLabel: 'BMF',
-        selectedBackgroundColor: WidgetStateColor.resolveWith(
-          (_) => FluentTheme.of(context).accentColor.withAlpha(80),
-        ),
+        selectedBackgroundColor: selectedBackgroundColor,
       ),
       Tab(
         icon: Image.asset(
@@ -94,9 +102,7 @@ class _RssBmfPageState extends ConsumerState<RssBmfPage>
         text: const Text('AniBT'),
         body: _tabBody(1, const RssBmfAnibt()),
         semanticLabel: 'AniBT',
-        selectedBackgroundColor: WidgetStateColor.resolveWith(
-          (_) => FluentTheme.of(context).accentColor.withAlpha(80),
-        ),
+        selectedBackgroundColor: selectedBackgroundColor,
       ),
       Tab(
         icon: Image.asset(
@@ -106,18 +112,14 @@ class _RssBmfPageState extends ConsumerState<RssBmfPage>
         text: const Text('Mikan'),
         body: _tabBody(2, const RssBmfMikan()),
         semanticLabel: 'Mikan',
-        selectedBackgroundColor: WidgetStateColor.resolveWith(
-          (_) => FluentTheme.of(context).accentColor.withAlpha(80),
-        ),
+        selectedBackgroundColor: selectedBackgroundColor,
       ),
       Tab(
         icon: Image.asset('assets/images/platforms/comicat-favicon.ico'),
         text: const Text('Comicat'),
         body: _tabBody(3, const RssBmfComicat()),
         semanticLabel: 'Comicat',
-        selectedBackgroundColor: WidgetStateColor.resolveWith(
-          (_) => FluentTheme.of(context).accentColor.withAlpha(80),
-        ),
+        selectedBackgroundColor: selectedBackgroundColor,
       ),
       Tab(
         icon: Image.asset(
@@ -130,9 +132,7 @@ class _RssBmfPageState extends ConsumerState<RssBmfPage>
         text: const Text('Anime Garden'),
         body: _tabBody(4, const RssBmfAnimeGarden()),
         semanticLabel: 'Anime Garden',
-        selectedBackgroundColor: WidgetStateColor.resolveWith(
-          (_) => FluentTheme.of(context).accentColor.withAlpha(80),
-        ),
+        selectedBackgroundColor: selectedBackgroundColor,
       ),
     ];
   }
