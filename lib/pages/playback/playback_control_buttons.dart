@@ -206,3 +206,117 @@ class _PlaybackHiResButton extends StatelessWidget {
     );
   }
 }
+
+/// A locally controlled volume slider keeps the displayed value in step with
+/// the pointer while the player processes volume changes asynchronously.
+class _PlaybackVolumeControl extends StatefulWidget {
+  const _PlaybackVolumeControl({
+    super.key,
+    required this.player,
+    required this.sliderWidth,
+    required this.onMute,
+    required this.onVolume,
+    required this.onInteraction,
+  });
+
+  final Player player;
+  final double sliderWidth;
+  final VoidCallback onMute;
+  final ValueChanged<double> onVolume;
+  final VoidCallback onInteraction;
+
+  @override
+  State<_PlaybackVolumeControl> createState() => _PlaybackVolumeControlState();
+}
+
+class _PlaybackVolumeControlState extends State<_PlaybackVolumeControl> {
+  final _sliderFocus = FocusNode(canRequestFocus: false, skipTraversal: true);
+  double? _dragVolume;
+
+  @override
+  void dispose() {
+    _sliderFocus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<double>(
+    stream: widget.player.stream.volume,
+    initialData: widget.player.state.volume,
+    builder: (context, snapshot) {
+      var volume = _dragVolume ?? snapshot.data ?? widget.player.state.volume;
+      var sliderValue = volume.clamp(0.0, 100.0);
+      var accent = FluentTheme.of(context).accentColor;
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Tooltip(
+            message: volume == 0 ? '恢复音量（M）' : '静音（M）',
+            child: material.IconButton(
+              padding: const EdgeInsets.all(6),
+              constraints: const BoxConstraints(minWidth: 34, minHeight: 36),
+              iconSize: 22,
+              color: Colors.white,
+              onPressed: widget.onMute,
+              icon: Icon(
+                volume == 0
+                    ? material.Icons.volume_off_rounded
+                    : volume < 50
+                    ? material.Icons.volume_down_rounded
+                    : material.Icons.volume_up_rounded,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: widget.sliderWidth,
+            child: material.SliderTheme(
+              data: material.SliderTheme.of(context).copyWith(
+                trackHeight: 3,
+                activeTrackColor: accent,
+                inactiveTrackColor: material.Colors.white24,
+                trackShape: const material.RoundedRectSliderTrackShape(),
+                thumbColor: accent,
+                thumbShape: const material.RoundSliderThumbShape(
+                  enabledThumbRadius: 5,
+                  elevation: 0,
+                  pressedElevation: 0,
+                ),
+                overlayColor: Colors.transparent,
+                valueIndicatorShape:
+                    const material.RoundedRectSliderValueIndicatorShape(),
+                valueIndicatorColor: const Color(0xF21A1A1E),
+                valueIndicatorTextStyle: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                ),
+              ),
+              child: material.Slider(
+                focusNode: _sliderFocus,
+                value: sliderValue,
+                min: 0,
+                max: 100,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                label: '${volume.round()}%',
+                semanticFormatterCallback: (value) => '音量 ${value.round()}%',
+                showValueIndicator: material.ShowValueIndicator.onDrag,
+                onChangeStart: (value) {
+                  setState(() => _dragVolume = value);
+                  widget.onInteraction();
+                },
+                onChanged: (value) {
+                  if (_dragVolume != null) setState(() => _dragVolume = value);
+                  widget.onVolume(value);
+                  widget.onInteraction();
+                },
+                onChangeEnd: (_) {
+                  setState(() => _dragVolume = null);
+                  widget.onInteraction();
+                },
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}

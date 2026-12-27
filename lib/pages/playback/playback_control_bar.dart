@@ -186,7 +186,16 @@ extension _PlaybackControlBar on _PlaybackVideoControlsState {
             () => _execute(_PlaybackCommand.forward10),
           ),
         ],
-        if (bottomWidth > 620) const MaterialDesktopVolumeButton(),
+        if (bottomWidth > 620)
+          _PlaybackVolumeControl(
+            key: ObjectKey(player),
+            player: player,
+            sliderWidth: bottomWidth > 980 ? 128 : 104,
+            onMute: () => _execute(_PlaybackCommand.mute),
+            onVolume: (value) =>
+                unawaited(widget.run(() => player.setVolume(value))),
+            onInteraction: _showChrome,
+          ),
         const Spacer(),
         if (supportsPlaybackUpscale)
           Builder(
