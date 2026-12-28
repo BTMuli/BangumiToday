@@ -16,6 +16,16 @@ target_include_directories(playback_gpu_regression PRIVATE
   "${REPO_ROOT}/windows/playback")
 target_link_libraries(playback_gpu_regression PRIVATE d3d11 d3d12 dxgi)
 enable_testing()
+add_executable(video_export_regression video_export_regression.cc)
+target_compile_features(video_export_regression PRIVATE cxx_std_17)
+target_compile_definitions(video_export_regression PRIVATE
+  NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(video_export_regression PRIVATE /W4 /WX /EHsc /utf-8)
+target_include_directories(video_export_regression PRIVATE
+  "${REPO_ROOT}/windows/playback")
+add_test(NAME video_export_regression COMMAND video_export_regression)
+set_tests_properties(video_export_regression PROPERTIES TIMEOUT 10)
+
 add_executable(warm_cache_regression warm_cache_regression.cc)
 target_compile_features(warm_cache_regression PRIVATE cxx_std_17)
 target_compile_options(warm_cache_regression PRIVATE /W4 /WX /EHsc /utf-8)
