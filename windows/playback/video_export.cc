@@ -1,19 +1,15 @@
 #include "video_export.h"
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
-#include <cstring>
-#include <deque>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <vector>
 
 #include <client.h>
 #include <render.h>
@@ -21,11 +17,13 @@
 #include <stream_cb.h>
 
 #include "angle_surface_manager.h"
+#include "video_export_cleanup.h"
+#include "video_export_gpu.h"
+#include "video_export_stream.h"
+#include "video_export_summary.h"
 
 namespace {
-using Bytes = std::vector<uint8_t>;
-using Frame = std::shared_ptr<Bytes>;
-using Clock = std::chrono::steady_clock;
+using namespace bangumi::video_export;
 
 // Both mpv queues wake the same worker. Callbacks only signal; all core and GL
 // work stays on the rendering thread, including advanced-control updates.
@@ -93,109 +91,58 @@ struct Core {
   }
 };
 
-// A bounded stream connects GPU readback to mpv's existing H.264/AAC encoder.
-// Neither a second FFmpeg distribution nor an on-disk frame sequence is needed.
-class FrameStream {
- public:
-  explicit FrameStream(size_t frame_bytes) : frame_bytes_(frame_bytes) {}
-  Frame Acquire(const std::atomic<bool>& cancelled) {
-    std::unique_lock<std::mutex> lock(mutex_);
-    for (;;) {
-      if (cancelled || stopped_) throw std::runtime_error("Export interrupted");
-      // A queued frame is immutable, including VFR duplicates. Reuse its
-      // storage only after both the renderer and stream reader release it.
-      for (auto& frame : buffers_) {
-        // Allocate on the export worker, never on the FFI caller's UI thread.
-        if (!frame) frame = std::make_shared<Bytes>(frame_bytes_);
-        if (frame.use_count() == 1) return frame;
-      }
-      changed_.wait(lock);
-    }
-  }
-  void Push(const Frame& frame, const std::atomic<bool>& cancelled) {
-    std::unique_lock<std::mutex> lock(mutex_);
-    changed_.wait(lock,
-                  [&] { return frames_.size() < 2 || stopped_ || cancelled; });
-    if (cancelled || stopped_) throw std::runtime_error("Export interrupted");
-    frames_.push_back(frame);
-    changed_.notify_all();
-  }
-  void Finish() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    eof_ = true;
-    changed_.notify_all();
-  }
-  void Stop() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    stopped_ = true;
-    changed_.notify_all();
-  }
-  static int Open(void* cookie, char*, mpv_stream_cb_info* info) {
-    info->cookie = cookie;
-    info->read_fn = [](void* p, char* data, uint64_t size) -> int64_t {
-      return static_cast<FrameStream*>(p)->Read(data, size);
-    };
-    info->close_fn = [](void*) {};
-    info->cancel_fn = [](void* p) { static_cast<FrameStream*>(p)->Stop(); };
-    return 0;
-  }
-
- private:
-  int64_t Read(char* data, uint64_t size) {
-    std::unique_lock<std::mutex> lock(mutex_);
-    changed_.wait(lock, [&] { return stopped_ || eof_ || !frames_.empty(); });
-    if (stopped_) return -1;
-    if (frames_.empty()) return 0;
-    auto& frame = frames_.front();
-    const size_t count =
-        static_cast<size_t>(std::min<uint64_t>(size, frame->size() - offset_));
-    std::memcpy(data, frame->data() + offset_, count);
-    offset_ += count;
-    if (offset_ == frame->size()) {
-      frames_.pop_front();
-      offset_ = 0;
-      changed_.notify_all();
-    }
-    return static_cast<int64_t>(count);
-  }
-  std::mutex mutex_;
-  std::condition_variable changed_;
-  // Two queued frames plus the renderer's current and previous frame. The
-  // fixed pool bounds memory even when the encoder is slower than rendering.
-  std::array<Frame, 4> buffers_;
-  const size_t frame_bytes_;
-  std::deque<Frame> frames_;
-  size_t offset_ = 0;
-  bool eof_ = false;
-  bool stopped_ = false;
-};
+int OpenStream(void* cookie, char*, mpv_stream_cb_info* info) {
+  info->cookie = cookie;
+  info->read_fn = [](void* p, char* data, uint64_t size) -> int64_t {
+    return static_cast<FrameStream*>(p)->Read(data, size);
+  };
+  info->cancel_fn = [](void* p) { static_cast<FrameStream*>(p)->CancelRead(); };
+  info->close_fn = info->cancel_fn;  // close need not be preceded by cancel.
+  return 0;
+}
 
 struct Export {
   std::string source, target, shaders, filter, format;
   int width, height;
   double fps;
-  std::atomic<bool> cancelled{false};
+  const size_t frame_bytes;
+  Stats stats;
+  Resources resources;
   std::atomic<int> state{0};
   std::atomic<double> progress{0};
   RenderWakeup wakeup;
+  InferenceSummary inference;
   FrameStream stream;
-  std::string error;
+  std::string error, summary;
   std::thread worker;
 
   explicit Export(const PlaybackExportRequest& r)
       : source(r.source), target(r.target), shaders(r.shaders), filter(r.filter),
         format(r.format), width(r.width), height(r.height), fps(r.fps),
-        stream(static_cast<size_t>(r.width) * r.height * 4) {}
+        frame_bytes(static_cast<size_t>(r.width) * r.height * 4),
+        inference(r.build_cancel_name),
+        stream(stats, frame_bytes, filter.empty() ? std::chrono::seconds(30)
+                                                : std::chrono::seconds(1800),
+               [this, event = r.build_cancel_event] {
+                 if (event) SetEvent(event);
+                 RenderWakeup::Notify(&wakeup);
+               }) {}
 
-  void Encode() {
-    Core encoder;
+  const char* Codec() const { return format == "webm" ? "libvpx-vp9" : "libx264"; }
+  const char* Options() const {
+    return format == "webm" ? "crf=24,b=0" : "crf=18,preset=medium";
+  }
+  const char* Audio() const {
+    return format == "webm" ? "libopus" : format == "avi" ? "libmp3lame" : "aac";
+  }
+
+  void Encode(Core& encoder) {
     encoder.Common();
     encoder.Set("o", target);
     encoder.Set("of", format);
-    const bool webm = format == "webm";
-    encoder.Set("ovc", webm ? "libvpx-vp9" : "libx264");
-    encoder.Set("ovcopts", webm ? "crf=24,b=0" : "crf=18,preset=medium");
-    encoder.Set("oac", webm ? "libopus" : format == "avi" ? "libmp3lame" : "aac");
+    encoder.Set("ovc", Codec());
+    encoder.Set("ovcopts", Options());
+    encoder.Set("oac", Audio());
     encoder.Set("oacopts", "b=192000");
     encoder.Set("vf", "format=fmt=yuv420p:colormatrix=bt.709:colorlevels=limited");
     encoder.Set("demuxer", "rawvideo");
@@ -210,25 +157,45 @@ struct Export {
     Check(mpv_initialize(encoder.handle), "Initialize encoder");
     Check(mpv_request_log_messages(encoder.handle, "error"), "Read encoder errors");
     Check(mpv_stream_cb_add_ro(encoder.handle, "btexport", &stream,
-                               FrameStream::Open), "Register frame stream");
+                               OpenStream), "Register frame stream");
+    stats.encoder_stage = "load";
     encoder.Load("btexport://frames");
-    std::string last_error;
+    Time stopping{};
     for (;;) {
+      resources.Sample();
+      if (stream.stopped()) {
+        if (stopping == Time{}) {
+          stopping = Clock::now();
+          const char* stop[] = {"stop", nullptr};
+          mpv_command_async(encoder.handle, 0, stop);
+        } else if (Clock::now() - stopping > std::chrono::seconds(5)) {
+          return;  // No END_FILE for a load that never started.
+        }
+      } else {
+        stream.CheckEncoder();
+      }
       auto* event = mpv_wait_event(encoder.handle, 0.1);
-      if (event->event_id == MPV_EVENT_LOG_MESSAGE) {
+      if (event->event_id == MPV_EVENT_COMMAND_REPLY && !stream.stopped())
+        Check(event->error, "Load export encoder");
+      if (event->event_id == MPV_EVENT_FILE_LOADED) stats.encoder_stage = "encode";
+      if (event->event_id == MPV_EVENT_QUEUE_OVERFLOW)
+        throw std::runtime_error("Encoder event queue overflow");
+      if (event->event_id == MPV_EVENT_LOG_MESSAGE && !stream.stopped()) {
+        // Only error-level logs are subscribed. Waiting for END_FILE here
+        // could leave a failing encoder waiting on the first TensorRT frame.
         auto* log = static_cast<mpv_event_log_message*>(event->data);
-        if (last_error.size() < 8192)
-          last_error += std::string(log->prefix) + ": " + log->text;
+        throw std::runtime_error(std::string(log->prefix) + ": " + log->text);
       }
       if (event->event_id == MPV_EVENT_END_FILE) {
         const auto end = *static_cast<mpv_event_end_file*>(event->data);
-        // Stop() unblocks raw input. Let the encoder finish unloading before
-        // destroying its core, even if cancelled during encoder startup.
-        if (cancelled) return;
+        if (stream.stopped()) return;
         if (end.reason != MPV_END_FILE_REASON_EOF)
           throw std::runtime_error(std::string("Encoding failed: ") +
-                                   mpv_error_string(end.error) + " " + last_error);
-        if (!last_error.empty()) throw std::runtime_error(last_error);
+                                   mpv_error_string(end.error));
+        if (!stream.Drained())
+          throw std::runtime_error("Encoder ended before consuming all video frames");
+        stats.encoded = Clock::now();
+        stats.encoder_stage = "done";
         return;
       }
       if (event->event_id == MPV_EVENT_SHUTDOWN)
@@ -276,28 +243,46 @@ struct Export {
     mpv_render_context* raw = nullptr;
     Check(mpv_render_context_create(&raw, decoder.handle, params),
           "Create GPU renderer");
-    auto destroy = [&surface](mpv_render_context* p) {
-      surface.MakeCurrent(true);
-      mpv_render_context_free(p);
-      surface.MakeCurrent(false);
+    std::exception_ptr cleanup_error;
+    auto destroy = [&](mpv_render_context* p) noexcept {
+      mpv_render_context_set_update_callback(p, nullptr, nullptr);
+      cleanup_error = ReleaseRenderContext(
+          [&](bool current) { surface.MakeCurrent(current); },
+          [&] { mpv_render_context_free(p); });
     };
     std::unique_ptr<mpv_render_context, decltype(destroy)> render(raw, destroy);
     mpv_render_context_set_update_callback(raw, RenderWakeup::Notify, &wakeup);
+    // Signal before freeing the render context: a filter may be waiting
+    // for the build cancellation event while the core tears down.
+    try {
+      resources.Attach();
+      RenderFrames(decoder, raw);
+    } catch (...) {
+      stream.AbortProducer(std::current_exception());
+    }
+    render.reset();
+    if (cleanup_error) stream.AbortProducer(cleanup_error);
+  }
+
+  void RenderFrames(Core& decoder, mpv_render_context* raw) {
+    RenderTimestamps gpu;
+    stats.render_stage = "load";
     decoder.Load(source);
 
-    Frame current = stream.Acquire(cancelled), previous;
+    Frame current = stream.Acquire(), previous;
     bool have_frame = false, requested_pts = false, eof = false;
-    uint64_t output_frames = 0;
+    Time step{}, request{};
     double previous_pts = 0;
     auto activity = Clock::now();
     auto write_until = [&](double end) {
-      while (static_cast<double>(output_frames) / fps + 1e-7 < end) {
-        stream.Push(previous, cancelled);
-        ++output_frames;
-        progress = static_cast<double>(output_frames) / fps;
+      while (static_cast<double>(stats.output) / fps + 1e-7 < end) {
+        stats.render_stage = "push";
+        stream.Push(previous);
+        progress = static_cast<double>(stats.output) / fps;
       }
+      stats.EndSource();
     };
-    while (!cancelled) {
+    while (!stream.producer_stopped()) {
       // Advanced render control must be pumped even while awaiting async core
       // replies. Never query the core synchronously on the rendering thread.
       const uint64_t updates = mpv_render_context_update(raw);
@@ -307,6 +292,10 @@ struct Export {
         Check(mpv_render_context_get_info(raw, next), "Read frame info");
         if (info.flags & MPV_RENDER_FRAME_INFO_PRESENT) {
           const bool fresh = !(info.flags & MPV_RENDER_FRAME_INFO_REDRAW);
+          if (fresh && step != Time{}) {
+            stats.supply.Record(step);
+            step = {};
+          }
           // This private surface belongs to this worker for the entire export.
           // Keep its context current; no Flutter snapshot or cross-thread
           // surface publication is needed. ReadPixels synchronizes the draw.
@@ -319,20 +308,30 @@ struct Export {
                 {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
                 {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block},
                 {MPV_RENDER_PARAM_INVALID, nullptr}};
+            stats.render_stage = "render";
+            if (fresh) gpu.Begin(stats.gpu_render);
+            const auto submitted = Clock::now();
             Check(mpv_render_context_render(raw, draw), "Render frame");
+            stats.render.Record(submitted);
+            if (fresh) gpu.End();
             if (fresh) {
               // Let the core answer while GPU readback completes. Pausing
               // keeps this PTS stable until we explicitly step the next frame.
               if (!requested_pts) {
+                request = Clock::now();
                 Check(mpv_get_property_async(decoder.handle, 1, "time-pos",
                                              MPV_FORMAT_DOUBLE),
                       "Read frame timestamp");
                 requested_pts = true;
               }
+              stats.render_stage = "readback";
+              const auto reading = Clock::now();
               glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
                            current->data());
+              stats.readback.Record(reading);
               if (glGetError() != GL_NO_ERROR)
                 throw std::runtime_error("GPU frame readback failed");
+              stats.render_stage = "pts";
             }
           }
           if (fresh) have_frame = true;
@@ -344,18 +343,23 @@ struct Export {
       auto* event = mpv_wait_event(decoder.handle, 0);
       if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY &&
           event->reply_userdata == 1) {
+        stats.pts_reply.Record(request);
         Check(event->error, "Read frame timestamp");
         auto* value = static_cast<mpv_event_property*>(event->data);
         if (!value->data) throw std::runtime_error("Missing frame timestamp");
         const double pts = *static_cast<double*>(value->data);
         if (!std::isfinite(pts)) throw std::runtime_error("Invalid frame timestamp");
         if (previous) write_until((std::max)(previous_pts, pts));
+        stream.Source(pts);
         previous = std::move(current);
-        current = stream.Acquire(cancelled);
+        stats.render_stage = "acquire";
+        current = stream.Acquire();
         previous_pts = (std::max)(0.0, pts);
         have_frame = requested_pts = false;
-        const char* step[] = {"frame-step", nullptr};
-        Check(mpv_command_async(decoder.handle, 0, step), "Step export frame");
+        stats.render_stage = "step";
+        step = Clock::now();
+        const char* command[] = {"frame-step", nullptr};
+        Check(mpv_command_async(decoder.handle, 0, command), "Step export frame");
         activity = Clock::now();
       } else if (event->event_id == MPV_EVENT_END_FILE) {
         auto* end = static_cast<mpv_event_end_file*>(event->data);
@@ -369,6 +373,9 @@ struct Export {
         if (property->data) eof = *static_cast<int*>(property->data) != 0;
       } else if (event->event_id == MPV_EVENT_COMMAND_REPLY && event->error < 0) {
         Check(event->error, "Decode command");
+      } else if (event->event_id == MPV_EVENT_SHUTDOWN ||
+                 event->event_id == MPV_EVENT_QUEUE_OVERFLOW) {
+        throw std::runtime_error("Decoder stopped or lost events");
       } else if (event->event_id == MPV_EVENT_LOG_MESSAGE) {
         auto* log = static_cast<mpv_event_log_message*>(event->data);
         const std::string prefix = log->prefix;
@@ -387,8 +394,10 @@ struct Export {
         // ending at that sample's PTS. A terminal duplicate establishes the
         // end boundary of the last real frame; the edit list excludes the
         // zero-duration boundary sample itself. Other muxers need no marker.
-        if (format == "mp4" || format == "mov") stream.Push(previous, cancelled);
+        if (format == "mp4" || format == "mov") stream.Push(previous, true);
         stream.Finish();
+        stats.render_stage = "done";
+        gpu.Collect(stats.gpu_render);
         return;
       }
       const auto timeout = !previous && !filter.empty()
@@ -396,37 +405,63 @@ struct Export {
                                : std::chrono::seconds(30);
       if (Clock::now() - activity > timeout)
         throw std::runtime_error("Video export timed out waiting for a frame");
-      if (event->event_id == MPV_EVENT_NONE) wakeup.Wait(cancelled);
+      if (event->event_id == MPV_EVENT_NONE) wakeup.Wait(stream.producer_stopped());
     }
+  }
+
+  void RunEncoder() noexcept {
+    const auto started = Clock::now();
+    try {
+      Core encoder;
+      try {
+        Encode(encoder);
+      } catch (...) {
+        // Unblock read_fn before mpv_terminate_destroy waits on its threads.
+        stream.Abort(std::current_exception());
+      }
+    } catch (...) {
+      stream.Abort(std::current_exception());
+    }
+    stats.encoder.Record(started);
   }
 
   void Run() noexcept {
     std::thread encoder;
-    std::exception_ptr encoding_error;
     try {
-      encoder = std::thread([&] {
-        try { Encode(); }
-        catch (...) { encoding_error = std::current_exception(); stream.Stop(); }
-      });
-      Render();
-      if (cancelled) stream.Stop();
-      encoder.join();
-      if (encoding_error) std::rethrow_exception(encoding_error);
-      state = cancelled ? 2 : 1;
-    } catch (const std::exception& e) {
-      stream.Stop();
-      if (encoder.joinable()) encoder.join();
-      error = e.what();
-      if (encoding_error && error == "Export interrupted") {
-        try { std::rethrow_exception(encoding_error); }
-        catch (const std::exception& e2) { error = e2.what(); }
-      }
-      state = cancelled ? 2 : 3;
+      encoder = std::thread([this] { RunEncoder(); });
+      if (!stream.producer_stopped()) Render();
     } catch (...) {
-      stream.Stop();
-      if (encoder.joinable()) encoder.join();
-      error = "Unexpected video export failure";
-      state = cancelled ? 2 : 3;
+      stream.AbortProducer(std::current_exception());
+    }
+    if (encoder.joinable()) encoder.join();
+    if (!stream.stopped() && !stats.Consistent(frame_bytes))
+      stream.Abort(std::make_exception_ptr(
+          std::runtime_error("Export frame or byte count mismatch")));
+    try {
+      std::ostringstream out;
+      out.imbue(std::locale::classic());
+      out << std::fixed << std::setprecision(3);
+      stats.Write(out, frame_bytes, fps);
+      resources.Write(out);
+      out << " muxer=" << format << " codec=" << Codec() << " options=" << Options()
+          << " audio=" << Audio() << " audioBitrate=192000"
+          << " color=bt709-limited pixelFormat=yuv420p";
+      if (!filter.empty()) out << ' ' << inference.Read();
+      summary = out.str();
+    } catch (...) {
+      // Diagnostic serialization cannot invalidate a completed file.
+    }
+    if (const auto failure = stream.failure()) {
+      try {
+        std::rethrow_exception(failure);
+      } catch (const std::exception& e) {
+        error = e.what();
+      } catch (...) {
+        error = "Unexpected video export failure";
+      }
+      state = 3;
+    } else {
+      state = stream.stopped() ? 2 : 1;
     }
   }
 };
@@ -453,11 +488,13 @@ const char* bt_video_export_error(void* job) {
   auto* export_job = static_cast<Export*>(job);
   return export_job->state == 0 ? "" : export_job->error.c_str();
 }
+const char* bt_video_export_stats(void* job) {
+  auto* export_job = static_cast<Export*>(job);
+  return export_job->state == 0 ? "" : export_job->summary.c_str();
+}
 void bt_video_export_cancel(void* job) {
   auto* export_job = static_cast<Export*>(job);
-  export_job->cancelled = true;
-  export_job->stream.Stop();
-  RenderWakeup::Notify(&export_job->wakeup);
+  if (export_job->state == 0) export_job->stream.Abort();
 }
 void bt_video_export_close(void* job) {
   auto* export_job = static_cast<Export*>(job);

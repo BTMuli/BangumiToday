@@ -38,11 +38,12 @@
 #include <string>
 #include <vector>
 
+#include "../video_export_summary.h"
 #include "aji_abi.h"
+#include "export_stats.h"
 #include "frame_contract.h"
 #include "frame_pipeline.h"
 #include "gpu_capabilities.h"
-#include "stats_writer.h"
 #include "trt_assets_data.h"
 #include "trt_engine_cache.h"
 
@@ -139,7 +140,7 @@ struct aji_ctx {
   // Low-frequency diagnostics snapshot (config key `stats`). The hot path only
   // updates counters; the file is rewritten at most once per second.
   std::filesystem::path stats_path;
-  PlaybackStatsWriter stats_writer;
+  InferenceDiagnostics diagnostics;
   uint64_t frames_inferred = 0;
   uint64_t frames_failed = 0;
   double last_gpu_ms = 0;
@@ -343,7 +344,7 @@ void DescribePlan(aji_ctx& state) {
 // read. Snapshot serialization is throttled to once per second; ordinary file
 // writes run off the playback thread and replace the file atomically.
 void PublishStats(aji_ctx& state, const char* phase, bool force) noexcept try {
-  if (state.stats_path.empty()) return;
+  if (!state.diagnostics.writer || state.stats_path.empty()) return;
   const auto now = std::chrono::steady_clock::now();
   if (!force &&
       state.stats_written != std::chrono::steady_clock::time_point{} &&
@@ -423,10 +424,35 @@ void PublishStats(aji_ctx& state, const char* phase, bool force) noexcept try {
     stream << "ticket=" << state.last_ticket << "\n";
     stream << "reason=" << state.status_reason << "\n";
   }
-  state.stats_writer.Publish(state.stats_path, stream.str(), force);
+  state.diagnostics.writer->Publish(state.stats_path, stream.str(), force);
 } catch (...) {
   // Diagnostics must never make an inference call cross the C ABI with an
   // exception, including when the user's writable directory is unavailable.
+}
+
+// A reconfiguration can replace the pipeline before the next Submit. Poll its
+// last measurement once, without delaying teardown for a pending GPU sample.
+void CollectOfflineTiming(aji_ctx& state) noexcept try {
+  if (!state.diagnostics.summary || !state.pipeline) return;
+  state.pipeline->CollectTiming();
+  state.diagnostics.summary->RecordGpu(state.pipeline->last_timing());
+} catch (...) {
+  // Device loss must not prevent releasing the filter.
+}
+
+void PublishOfflineSummary(aji_ctx& state) noexcept try {
+  if (!state.diagnostics.summary) return;
+  CollectOfflineTiming(state);
+  std::ostringstream out;
+  out.imbue(std::locale::classic());
+  out << std::fixed << std::setprecision(3)
+      << "inferenceLuid=" << static_cast<DWORD>(state.gpu.luid.HighPart)
+      << ':' << state.gpu.luid.LowPart;
+  state.diagnostics.summary->Write(out);
+  if (out) bangumi::video_export::InferenceSummary::Publish(
+      state.build_cancel_event, out.str());
+} catch (...) {
+  // A missing summary must not prevent filter teardown.
 }
 
 int Fail(aji_ctx* state, const char* reason,
@@ -520,18 +546,22 @@ AJI_EXPORT aji_ctx* aji_create(const aji_create_params* params) try {
                            : state->config_path.parent_path() / L"models";
   }
   if (state->runtime_dir.empty()) state->runtime_dir = module;
-  if (state->stats_path.empty()) state->stats_path = DefaultStatsPath();
+  state->diagnostics = InferenceDiagnostics::Create(state->offline);
+  if (state->diagnostics.writer && state->stats_path.empty())
+    state->stats_path = DefaultStatsPath();
   // Optional components and engines live in writable per-user data, never in
   // WindowsApps or the application bundle. Production AI requires TensorRT;
   // missing components leave ordinary playback available.
-  const auto writable = DefaultStatsPath().parent_path() / L"playback-tensorrt";
-  if (state->trt_dir.empty()) {
-    const auto gpu = QueryGpuCapabilities(state->device.Get());
-    const int sm = gpu.compute_major * 10 + gpu.compute_minor;
-    state->trt_dir = writable / detail::kTrtVersion /
-                     (L"sm" + std::to_wstring(sm));
+  if (state->trt_dir.empty() || state->engine_cache.empty()) {
+    const auto writable = DefaultStatsPath().parent_path() / L"playback-tensorrt";
+    if (state->trt_dir.empty()) {
+      const auto gpu = QueryGpuCapabilities(state->device.Get());
+      const int sm = gpu.compute_major * 10 + gpu.compute_minor;
+      state->trt_dir = writable / detail::kTrtVersion /
+                       (L"sm" + std::to_wstring(sm));
+    }
+    if (state->engine_cache.empty()) state->engine_cache = writable / L"engines";
   }
-  if (state->engine_cache.empty()) state->engine_cache = writable / L"engines";
   DescribePlan(*state);
   state->Log(kLogInfo, "AnimeJaNai shim created (runtime " +
                            FromWide(state->runtime_dir.wstring()) + ")");
@@ -550,14 +580,18 @@ AJI_EXPORT aji_ctx* aji_create(const aji_create_params* params) try {
 AJI_EXPORT int aji_set_slot(aji_ctx* c, int slot) try {
   if (!c) return AJI_ERR;
   std::lock_guard<std::mutex> lock(c->mutex);
+  ExportStats::Attempt config(c->diagnostics.summary.get(),
+                              ExportStats::Call::kConfigure);
   if (slot <= 0) {
     c->slot = slot;
     c->Log(kLogInfo, "Shim slot cleared (passthrough)");
+    config.Success();
     return AJI_OK;
   }
   c->slot = slot;
   c->Log(c->slot_models.count(slot) ? kLogInfo : kLogWarning,
          "Shim slot set to " + std::to_string(slot));
+  config.Success();
   return AJI_OK;
 } catch (const std::exception& error) {
   return Fail(c, error.what(), "failed");
@@ -567,10 +601,14 @@ AJI_EXPORT int aji_set_slot(aji_ctx* c, int slot) try {
 
 AJI_EXPORT int aji_configure(aji_ctx* c, int w, int h, double fps, int* out_w,
                              int* out_h) try {
-  if (!c || !out_w || !out_h) return AJI_ERR;
+  if (!c) return AJI_ERR;
   std::lock_guard<std::mutex> lock(c->mutex);
+  ExportStats::Attempt config(c->diagnostics.summary.get(),
+                              ExportStats::Call::kConfigure);
+  if (!out_w || !out_h) return AJI_ERR;
   *out_w = w;
   *out_h = h;
+  CollectOfflineTiming(*c);
   c->pipeline.reset();
   c->pipeline_format = PixelFormat::kNone;
   c->last_ticket = 0;
@@ -581,6 +619,7 @@ AJI_EXPORT int aji_configure(aji_ctx* c, int w, int h, double fps, int* out_w,
     c->status_reason = "slot " + std::to_string(c->slot) + " 未配置模型";
     DescribePlan(*c);
     PublishStats(*c, "passthrough", true);
+    config.Success();
     return 0;  // no chain: the filter keeps the frame as it is
   }
   if (!c->slot_models.count(c->slot)) {
@@ -652,6 +691,7 @@ AJI_EXPORT int aji_configure(aji_ctx* c, int w, int h, double fps, int* out_w,
           c->build = std::make_unique<TrtEngineBuild>(
               c->trt_dir, c->engine_cache, c->slot_models[c->slot], gpu,
               plan.model_width, plan.model_height, c->build_cancel_event);
+          if (c->diagnostics.summary) c->diagnostics.summary->BeginPreparation();
         }
       }
     }
@@ -664,6 +704,7 @@ AJI_EXPORT int aji_configure(aji_ctx* c, int w, int h, double fps, int* out_w,
         Sleep(20);
         result = c->build->snapshot();
       }
+      if (c->diagnostics.summary) c->diagnostics.summary->RecordPreparation(result);
       if (result.phase == TrtEngineBuild::Phase::kPreparing) {
         c->backend_reason =
             result.reason.empty()
@@ -701,6 +742,7 @@ AJI_EXPORT int aji_configure(aji_ctx* c, int w, int h, double fps, int* out_w,
   c->status_reason.clear();
   DescribePlan(*c);
   PublishStats(*c, "configured", true);
+  config.Success();
   return 1;
 } catch (const std::exception& error) {
   return Fail(c, error.what(), "failed");
@@ -711,8 +753,11 @@ AJI_EXPORT int aji_configure(aji_ctx* c, int w, int h, double fps, int* out_w,
 AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
                          void* cu_stream) try {
   (void)cu_stream;
-  if (!c || !in || !out || !in->plane[0] || !out->plane[0]) return AJI_ERR;
+  if (!c) return AJI_ERR;
   std::lock_guard<std::mutex> lock(c->mutex);
+  ExportStats::Attempt attempt(c->diagnostics.summary.get(),
+                               ExportStats::Call::kInfer);
+  if (!in || !out || !in->plane[0] || !out->plane[0]) return AJI_ERR;
   if (c->slot <= 0 || !c->slot_models.count(c->slot)) {
     c->Log(kLogError, "Inference requested without an active slot");
     return AJI_ERR_CONF;
@@ -749,6 +794,7 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
       c->pipeline_matrix != matrix || c->pipeline_siting != in->siting) {
     // Release the prepared TensorRT session before reattaching it to the
     // converter with new shader constants, even on same-size matrix changes.
+    CollectOfflineTiming(*c);
     c->pipeline.reset();
     FramePipeline::Config config;
     config.runtime_directory = c->runtime_dir;
@@ -784,6 +830,7 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
       PublishStats(*c, "inference_failed", true);
       return AJI_ERR_ENGINE;
     }
+    if (c->diagnostics.summary) c->diagnostics.summary->last_gpu_frame = 0;
     c->pipeline_format = format;
     c->pipeline_matrix = matrix;
     c->pipeline_siting = in->siting;
@@ -810,8 +857,10 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
   }
   c->status_reason.clear();
   const FramePipeline::Timing timing = c->pipeline->last_timing();
+  if (c->diagnostics.summary) c->diagnostics.summary->Record(timing);
   if (timing.gpu_measured) c->last_gpu_ms = timing.gpu_total_ms;
   PublishStats(*c, "active", false);
+  attempt.Success();
   return AJI_OK;
 } catch (const std::exception& error) {
   return Fail(c, error.what());
@@ -959,6 +1008,7 @@ AJI_EXPORT const char* aji_last_error(aji_ctx* c) try {
 
 AJI_EXPORT void aji_destroy(aji_ctx** c) {
   if (!c || !*c) return;
+  PublishOfflineSummary(**c);
   delete *c;
   *c = nullptr;
 }

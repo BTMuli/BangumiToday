@@ -432,6 +432,18 @@ void TrtEngineBuild::Work(const std::filesystem::path& runtime,
                           const GpuCapabilities& gpu, uint32_t width,
                           uint32_t height) noexcept {
   std::filesystem::path build_log;
+  const auto elapsed_ms = [](Clock::time_point since) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - since).count();
+  };
+  // Include failed cache loads, retries and cancelled builder calls.
+  struct StageTimer {
+    double& total;
+    Clock::time_point start = Clock::now();
+    ~StageTimer() {
+      total += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    }
+  };
+  double compile_ms = 0, load_warmup_ms = 0;
   try {
     CheckCancelled();
     const auto prepared_key = PreparedKey(runtime, cache, model, gpu,
@@ -449,7 +461,8 @@ void TrtEngineBuild::Work(const std::filesystem::path& runtime,
       std::lock_guard<std::mutex> lock(mutex_);
       result_ = {Phase::kReady, prepared->engine,
                  "复用已校验并预热的 TensorRT 会话", prepared->resources,
-                 prepared->engine_lease, {}, false, prepared};
+                 prepared->engine_lease, {}, false, prepared, true,
+                 elapsed_ms(started_)};
       return;
     }
     std::filesystem::create_directories(cache);
@@ -533,6 +546,11 @@ void TrtEngineBuild::Work(const std::filesystem::path& runtime,
     const auto used = std::filesystem::path(engine.wstring() + L".used");
     bool valid = false;
     std::unique_ptr<TrtSession> warmed;
+    const auto load = [&](const std::filesystem::path& file) {
+      StageTimer timer{load_warmup_ms};
+      return std::make_unique<TrtSession>(resources, file, gpu,
+          width, height, [this] { CheckCancelled(); }, progress);
+    };
     progress("正在检查引擎缓存");
     try {
       valid =
@@ -540,8 +558,7 @@ void TrtEngineBuild::Work(const std::filesystem::path& runtime,
               identity + LockedAsset::Sha256(engine, checkpoint) + '\n';
       if (valid) {
         progress("命中缓存，正在加载并预热已有引擎");
-        warmed = std::make_unique<TrtSession>(resources, engine, gpu,
-            width, height, [this] { CheckCancelled(); }, progress);
+        warmed = load(engine);
       }
     } catch (...) {
       CheckCancelled();
@@ -564,14 +581,14 @@ void TrtEngineBuild::Work(const std::filesystem::path& runtime,
       } cleanup{temporary, temporary_meta};
       DeleteFileW(temporary.c_str());
       progress("正在编译 TensorRT 引擎（网络优化 / 算子策略搜索）");
-      RunBuilder(*resources, model, temporary, build_log, gpu, width, height,
-                 [this] { CheckCancelled(); }, cancel_event_);
+      {
+        StageTimer timer{compile_ms};
+        RunBuilder(*resources, model, temporary, build_log, gpu, width, height,
+                   [this] { CheckCancelled(); }, cancel_event_);
+      }
       CheckCancelled();
       progress("正在加载并预热编译结果");
-      {
-        TrtSession warm(resources, temporary, gpu, width, height,
-                       [this] { CheckCancelled(); }, progress);
-      }
+      load(temporary);  // Validate before publishing, then release the file.
       progress("正在校验编译结果并写入缓存元数据");
       WriteText(temporary_meta,
                 identity + LockedAsset::Sha256(temporary, checkpoint) + '\n');
@@ -590,9 +607,7 @@ void TrtEngineBuild::Work(const std::filesystem::path& runtime,
     auto engine_lease = std::shared_ptr<LockedAsset>(
         LockedAsset::File(engine, std::filesystem::file_size(engine),
                           engine_hash, checkpoint));
-    if (!warmed)
-      warmed = std::make_unique<TrtSession>(resources, engine, gpu,
-          width, height, [this] { CheckCancelled(); }, progress);
+    if (!warmed) warmed = load(engine);
     prepared->engine = engine;
     prepared->resources = resources;
     prepared->engine_lease = engine_lease;
@@ -613,7 +628,8 @@ void TrtEngineBuild::Work(const std::filesystem::path& runtime,
             Clock::now() - started_).count()) + " 毫秒");
     std::lock_guard<std::mutex> lock(mutex_);
     result_ = {Phase::kReady, engine, {}, resources, engine_lease, result_.log,
-               result_.build_required, prepared};
+               result_.build_required, prepared, false, elapsed_ms(started_),
+               compile_ms, load_warmup_ms};
   } catch (const std::exception& error) {
     AppendBuildLog(build_log, std::string(error.what()) + " · 累计 " +
         std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -621,7 +637,8 @@ void TrtEngineBuild::Work(const std::filesystem::path& runtime,
     {
       std::lock_guard<std::mutex> lock(mutex_);
       result_ = {Phase::kFailed, {}, error.what(), {}, {}, result_.log,
-                 result_.build_required, {}};
+                 result_.build_required, {}, false, elapsed_ms(started_),
+                 compile_ms, load_warmup_ms};
     }
     // Cancellation must not spend time pruning a directory before it joins.
     // Other failures still enforce the diagnostic cache budget, outside the
@@ -637,7 +654,8 @@ void TrtEngineBuild::Work(const std::filesystem::path& runtime,
     std::lock_guard<std::mutex> lock(mutex_);
     result_ = {
         Phase::kFailed, {}, "Unexpected TensorRT preparation failure", {}, {},
-        result_.log, result_.build_required, {}};
+        result_.log, result_.build_required, {}, false, elapsed_ms(started_),
+        compile_ms, load_warmup_ms};
   }
 }
 }  // namespace bangumi::inference

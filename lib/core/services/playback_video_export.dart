@@ -13,6 +13,7 @@ import 'package:win32/win32.dart';
 import '../../models/playback/playback_export.dart';
 import '../../models/playback/playback_item.dart';
 import '../../models/playback/playback_upscale.dart';
+import '../logging/log_tool.dart';
 import 'playback_assets.dart';
 import 'playback_build_cancellation.dart';
 import 'playback_tensorrt_resources.dart';
@@ -27,8 +28,12 @@ class PlaybackVideoExport {
 
   void cancel() {
     _cancelled = true;
-    _buildCancellation?.cancel();
-    if (_job != nullptr) _cancelNative?.call(_job);
+    if (_job != nullptr) {
+      // Native code records cancellation before signalling the build worker.
+      _cancelNative!(_job);
+    } else {
+      _buildCancellation?.cancel();
+    }
   }
 
   Future<bool> run({
@@ -42,6 +47,7 @@ class PlaybackVideoExport {
     required PlaybackTensorRtResources resources,
     required void Function(double seconds) onProgress,
   }) async {
+    var clock = Stopwatch()..start();
     if (_running) throw StateError('已有导出任务正在进行');
     if (!Platform.isWindows) throw UnsupportedError('视频超分导出仅支持 Windows');
     if (PlaybackItem.pathKey(source) == PlaybackItem.pathKey(destination)) {
@@ -57,6 +63,11 @@ class PlaybackVideoExport {
     var size = playbackExportSize(video, mode, resolution);
     _cancelled = false;
     _running = true;
+    var id = '$pid.${DateTime.now().microsecondsSinceEpoch}';
+    var outcome = 'cancelled';
+    var native = '';
+    var seconds = 0.0;
+    int? nativeStartUs, observedEndUs, outputBytes;
     Directory? staging;
     void Function(Pointer<Void>)? close;
     try {
@@ -116,8 +127,7 @@ class PlaybackVideoExport {
             })
             .join('\n');
         var cancellation = _buildCancellation = PlaybackBuildCancellation(
-          'Local\\BangumiToday.Export.$pid.'
-          '${DateTime.now().microsecondsSinceEpoch}',
+          'Local\\BangumiToday.Export.$id',
         );
         await config.writeAsString(
           '$text\nbackend=tensorrt\noffline=yes\n'
@@ -156,6 +166,11 @@ class PlaybackVideoExport {
             Pointer<Utf8> Function(Pointer<Void>),
             Pointer<Utf8> Function(Pointer<Void>)
           >('bt_video_export_error');
+      var stats = library
+          .lookupFunction<
+            Pointer<Utf8> Function(Pointer<Void>),
+            Pointer<Utf8> Function(Pointer<Void>)
+          >('bt_video_export_stats');
       _cancelNative = library
           .lookupFunction<
             Void Function(Pointer<Void>),
@@ -176,7 +191,12 @@ class PlaybackVideoExport {
           ..format = format.muxer.toNativeUtf8(allocator: arena)
           ..width = size.width
           ..height = size.height
-          ..fps = fps;
+          ..fps = fps
+          ..buildCancelEvent = _buildCancellation?.handle ?? nullptr
+          ..buildCancelName =
+              _buildCancellation?.name.toNativeUtf16(allocator: arena) ??
+              nullptr;
+        nativeStartUs = clock.elapsedMicroseconds;
         return start(request);
       });
       if (_job == nullptr) throw StateError('无法启动视频导出');
@@ -185,13 +205,19 @@ class PlaybackVideoExport {
         onProgress(progress(_job));
         await Future<void>.delayed(const Duration(milliseconds: 250));
       }
-      if (_cancelled || state(_job) == 2) return false;
-      if (state(_job) != 1) {
+      observedEndUs = clock.elapsedMicroseconds;
+      native = stats(_job).toDartString();
+      seconds = progress(_job);
+      var terminal = state(_job);
+      if (terminal == 3) {
         throw StateError('视频导出失败：${error(_job).toDartString()}');
       }
+      if (_cancelled || terminal == 2) return false;
+      if (terminal != 1) throw StateError('未知的视频导出状态');
       close(_job);
       _job = nullptr;
-      if (!await output.exists() || await output.length() == 0) {
+      outputBytes = await output.exists() ? await output.length() : 0;
+      if (outputBytes == 0) {
         throw StateError('导出未生成视频文件');
       }
       if (_cancelled) return false;
@@ -218,16 +244,42 @@ class PlaybackVideoExport {
           );
         }
       }
+      outcome = 'published';
       return true;
+    } catch (_) {
+      outcome = 'failed';
+      rethrow;
     } finally {
+      clock.stop();
       if (_job != nullptr) close?.call(_job);
       _job = nullptr;
       _buildCancellation?.dispose();
       _buildCancellation = null;
       _cancelNative = null;
-      _running = false;
-      if (staging != null && await staging.exists()) {
-        await staging.delete(recursive: true);
+      try {
+        var totalUs = clock.elapsedMicroseconds;
+        var realtime = outcome == 'published' && totalUs > 0
+            ? (seconds * Duration.microsecondsPerSecond / totalUs)
+                  .toStringAsFixed(3)
+            : 'n/a';
+        BTLogTool.info(
+          '视频导出 id=$id outcome=$outcome mode=${mode.name} '
+          'size=${size.width}x${size.height} fps=$fps '
+          'totalUs=$totalUs nativeStartUs=$nativeStartUs '
+          'observedEndUs=$observedEndUs outputBytes=$outputBytes '
+          'realtime=$realtime $native',
+        );
+      } catch (_) {
+        // Diagnostic I/O must not affect publication or the original error.
+      } finally {
+        _running = false;
+        try {
+          if (staging != null && await staging.exists()) {
+            await staging.delete(recursive: true);
+          }
+        } on FileSystemException catch (error) {
+          BTLogTool.warn('视频导出临时目录清理失败 id=$id $error');
+        }
       }
     }
   }
@@ -245,4 +297,6 @@ final class _ExportRequest extends Struct {
   external int height;
   @Double()
   external double fps;
+  external Pointer<Void> buildCancelEvent;
+  external Pointer<Utf16> buildCancelName;
 }

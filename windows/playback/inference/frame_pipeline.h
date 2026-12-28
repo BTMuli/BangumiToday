@@ -107,6 +107,8 @@ class FramePipeline final {
     uint64_t gpu_frame = 0;
     bool gpu_measured = false;
   };
+  // Poll once without waiting, including for the final offline submission.
+  void CollectTiming();
   Timing last_timing() const;
   uint64_t submitted_frames() const;
 

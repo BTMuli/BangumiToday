@@ -55,6 +55,8 @@ class TrtEngineBuild final {
     // Remains true through validation/publication after a cache miss.
     bool build_required = false;
     std::shared_ptr<TrtPreparedEngine> prepared;
+    bool reused_session = false;
+    double prepare_ms = 0, compile_ms = 0, load_warmup_ms = 0;
   };
   TrtEngineBuild(std::filesystem::path runtime, std::filesystem::path cache,
                  std::filesystem::path model, GpuCapabilities gpu,

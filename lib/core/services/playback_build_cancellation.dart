@@ -17,6 +17,10 @@ class PlaybackBuildCancellation {
 
   final String name;
   Pointer<Void> _handle = nullptr;
+
+  /// Borrowed by the export worker until the job is closed.
+  Pointer<Void> get handle => _handle;
+
   static final _kernel = DynamicLibrary.open('kernel32.dll');
   static final _createEvent = _kernel
       .lookupFunction<

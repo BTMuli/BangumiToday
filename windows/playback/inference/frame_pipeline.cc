@@ -347,28 +347,8 @@ std::filesystem::path FramePipeline::EndPlacementProfiling() {
                           : std::filesystem::path();
 }
 
-uint64_t FramePipeline::Submit(ID3D11DeviceContext* context,
-                               ID3D11ShaderResourceView* luma,
-                               ID3D11ShaderResourceView* chroma,
-                               ID3D11Texture2D* output) {
-  if (!context || !luma || !chroma)
-    throw std::invalid_argument("Missing decoded frame planes");
+void FramePipeline::CollectTiming() {
   auto& state = *state_;
-  auto& plan = state.plan;
-  if (state.context4_source != context) {
-    // The shared fence needs the ID3D11DeviceContext4 signal/wait entry points.
-    ComPtr<ID3D11DeviceContext4> context4;
-    Check(context->QueryInterface(IID_PPV_ARGS(&context4)),
-          "ID3D11DeviceContext4 is required for the JaNai bridge");
-    ComPtr<ID3D11Multithread> multithread;
-    Check(context->QueryInterface(IID_PPV_ARGS(&multithread)),
-          "ID3D11Multithread is required for the JaNai bridge");
-    multithread->SetMultithreadProtected(TRUE);
-    state.context4 = context4;
-    state.multithread = multithread;
-    state.context4_source = context;
-  }
-
   // Retire an earlier GPU measurement when its fence completed. This is what
   // feeds the performance gate; it never blocks.
   if (state.measurement.pending) {
@@ -406,6 +386,31 @@ uint64_t FramePipeline::Submit(ID3D11DeviceContext* context,
       state.measured_frame = state.measurement.frame;
     }
   }
+}
+
+uint64_t FramePipeline::Submit(ID3D11DeviceContext* context,
+                               ID3D11ShaderResourceView* luma,
+                               ID3D11ShaderResourceView* chroma,
+                               ID3D11Texture2D* output) {
+  if (!context || !luma || !chroma)
+    throw std::invalid_argument("Missing decoded frame planes");
+  auto& state = *state_;
+  auto& plan = state.plan;
+  if (state.context4_source != context) {
+    // The shared fence needs the ID3D11DeviceContext4 signal/wait entry points.
+    ComPtr<ID3D11DeviceContext4> context4;
+    Check(context->QueryInterface(IID_PPV_ARGS(&context4)),
+          "ID3D11DeviceContext4 is required for the JaNai bridge");
+    ComPtr<ID3D11Multithread> multithread;
+    Check(context->QueryInterface(IID_PPV_ARGS(&multithread)),
+          "ID3D11Multithread is required for the JaNai bridge");
+    multithread->SetMultithreadProtected(TRUE);
+    state.context4 = context4;
+    state.multithread = multithread;
+    state.context4_source = context;
+  }
+
+  CollectTiming();
 
   // Keep the CUDA events and D3D timestamps attached to one frame until both
   // are consumed. Skipping measurements under load never stalls rendering.
