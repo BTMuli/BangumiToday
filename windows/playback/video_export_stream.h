@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -17,6 +18,31 @@
 namespace bangumi::video_export {
 using Bytes = std::vector<uint8_t>;
 using Frame = std::shared_ptr<Bytes>;
+
+// mpv reports a missing optional external audio track at error level, even
+// when the source is a valid silent video. Keep all actual I/O errors fatal.
+class OptionalAudioLogs {
+ public:
+  bool Consume(std::string_view prefix, std::string_view text,
+               std::string_view source) {
+    const bool followup = std::exchange(missing_, false);
+    if (prefix != "cplayer" || source.empty()) return false;
+    constexpr std::string_view missing = "No audio streams in file ";
+    constexpr std::string_view external = "Can not open external file ";
+    const bool first = text.substr(0, missing.size()) == missing;
+    if (!first && (!followup || text.substr(0, external.size()) != external))
+      return false;
+    text.remove_prefix(first ? missing.size() : external.size());
+    if (text.substr(0, source.size()) != source) return false;
+    text.remove_prefix(source.size());
+    if (text != "." && text != ".\n" && text != ".\r\n") return false;
+    missing_ = first;
+    return true;
+  }
+
+ private:
+  bool missing_ = false;
+};
 
 // One producer and one rawvideo reader. No callback ever calls an mpv API.
 class FrameStream {

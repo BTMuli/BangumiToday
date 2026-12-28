@@ -54,6 +54,23 @@ void CheckCounts(bool boundary) {
   Require(!stats.Consistent(4), "Truncated stream counted as complete");
 }
 
+void CheckSilentSource() {
+  const std::string source = "D:\\短片 测试.mp4";
+  const auto message = "No audio streams in file " + source + ".\n";
+  const auto followup = "Can not open external file " + source + ".\n";
+  OptionalAudioLogs logs;
+  Require(!logs.Consume("cplayer", followup, source) &&
+              logs.Consume("cplayer", message, source) &&
+              logs.Consume("cplayer", followup, source) &&
+              !logs.Consume("cplayer", followup, source),
+          "Silent source was rejected");
+  Require(!logs.Consume("cplayer", message, "different.mp4") &&
+              !logs.Consume("encode", message, source) &&
+              !logs.Consume("cplayer", message + "I/O error", source) &&
+              !logs.Consume("cplayer", "Failed to open " + source, source),
+          "Suppressed an unrelated encoder failure");
+}
+
 void CheckInterruption() {
   Stats stats;
   unsigned notifications = 0;
@@ -408,6 +425,7 @@ void CheckTiming() {
 int main() try {
   CheckCounts(false);
   CheckCounts(true);
+  CheckSilentSource();
   CheckInterruption();
   CheckTimeouts();
   CheckRenderCleanup();

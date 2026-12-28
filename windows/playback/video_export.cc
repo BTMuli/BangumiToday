@@ -180,6 +180,7 @@ struct Export {
   }
 
   void WaitForEncoder(Core& encoder, bool& active) {
+    OptionalAudioLogs audio_logs;
     while (!stream.stopped()) {
       resources.Sample();
       stream.CheckEncoder();
@@ -196,6 +197,7 @@ struct Export {
         // Only error-level logs are subscribed. Waiting for END_FILE here
         // could leave a failing encoder waiting on the first TensorRT frame.
         auto* log = static_cast<mpv_event_log_message*>(event->data);
+        if (audio_logs.Consume(log->prefix, log->text, source)) continue;
         throw std::runtime_error(std::string(log->prefix) + ": " + log->text);
       }
       if (event->event_id == MPV_EVENT_END_FILE) {
