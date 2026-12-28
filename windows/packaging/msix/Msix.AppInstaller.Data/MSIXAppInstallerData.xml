@@ -4,6 +4,6 @@
                 xmlns:ux2="http://schemas.microsoft.com/msix/appinstallerux/2"
                 IgnorableNamespaces="ux ux2" Version="1.0.0">
   <UX AllowUserInteraction="true">
-    <Icon HorizontalAlignment="right" Logo="Images\Square150x150Logo.scale-200.png" />
+    <Icon HorizontalAlignment="right" Logo="Msix.AppInstaller.Data\InstallerLogo.png" />
   </UX>
 </AppInstallerUX>
