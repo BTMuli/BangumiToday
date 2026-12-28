@@ -160,21 +160,33 @@ struct Export {
                                OpenStream), "Register frame stream");
     stats.encoder_stage = "load";
     encoder.Load("btexport://frames");
-    Time stopping{};
-    for (;;) {
+    bool active = true;
+    try {
+      WaitForEncoder(encoder, active);
+    } catch (...) {
+      stream.Abort(std::current_exception());
+    }
+    if (!active) return;
+    // A failed muxer can still own an active rawvideo demuxer. Destroying
+    // that core directly can deadlock. Stop after waking read_fn, just as
+    // for user cancellation, and drain events before terminating the core.
+    const char* stop[] = {"stop", nullptr};
+    mpv_command_async(encoder.handle, 0, stop);
+    const auto deadline = Clock::now() + std::chrono::seconds(5);
+    while (Clock::now() < deadline) {
+      const auto id = mpv_wait_event(encoder.handle, 0.1)->event_id;
+      if (id == MPV_EVENT_END_FILE || id == MPV_EVENT_SHUTDOWN) break;
+    }
+  }
+
+  void WaitForEncoder(Core& encoder, bool& active) {
+    while (!stream.stopped()) {
       resources.Sample();
-      if (stream.stopped()) {
-        if (stopping == Time{}) {
-          stopping = Clock::now();
-          const char* stop[] = {"stop", nullptr};
-          mpv_command_async(encoder.handle, 0, stop);
-        } else if (Clock::now() - stopping > std::chrono::seconds(5)) {
-          return;  // No END_FILE for a load that never started.
-        }
-      } else {
-        stream.CheckEncoder();
-      }
+      stream.CheckEncoder();
       auto* event = mpv_wait_event(encoder.handle, 0.1);
+      if (event->event_id == MPV_EVENT_END_FILE ||
+          event->event_id == MPV_EVENT_SHUTDOWN)
+        active = false;
       if (event->event_id == MPV_EVENT_COMMAND_REPLY && !stream.stopped())
         Check(event->error, "Load export encoder");
       if (event->event_id == MPV_EVENT_FILE_LOADED) stats.encoder_stage = "encode";
