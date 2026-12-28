@@ -1,56 +1,133 @@
 // Project imports:
 import '../../core/cache/cache_manager.dart';
 import '../../core/logging/log_tool.dart';
+import '../../core/utils/async_pool.dart';
 import '../../domain/repositories/bangumi_repository.dart';
 import '../../models/bangumi/bangumi_model_episode.dart';
 import '../../models/bangumi/bangumi_model_index.dart';
+import 'bmf_subject_data.dart';
 
 /// 按日期定位当前附近的章节分页，分钟级放送更新只读内存。
 class BmfEpisodeScheduleLoader {
-  BmfEpisodeScheduleLoader({BTCacheManager? cache})
-    : _cache = cache ?? BTCacheManager.instance;
+  BmfEpisodeScheduleLoader({BTCacheManager? cache, DateTime Function()? now})
+    : _cache = cache ?? BTCacheManager.instance,
+      _now = now ?? DateTime.now;
 
-  static const maxAge = Duration(hours: 6);
+  static const retryDelay = Duration(minutes: 10);
+  static const _activeAge = Duration(days: 3);
+  static const _completedAge = Duration(days: 30);
   final BTCacheManager _cache;
+  final DateTime Function() _now;
   final _pending = <String, Future<List<BangumiEpisode>?>>{};
+  final _retryAt = <String, DateTime>{};
 
-  Future<List<BangumiEpisode>?> load({
-    required int subject,
+  Duration _refreshInterval(BmfSubjectData data, DateTime now) {
+    var last = data.broadcastAt(at: now, upcoming: false);
+    if (last != null &&
+        data.canConfirmCompletion(last) &&
+        data.broadcastAt(at: now, upcoming: true) == null) {
+      return _completedAge;
+    }
+    return _activeAge;
+  }
+
+  static List<BangumiEpisode> _decode(Map<String, dynamic> json) => [
+    for (var item in json['episodes'] as List)
+      BangumiEpisode.fromJson(Map<String, dynamic>.from(item as Map)),
+  ];
+
+  /// 先一次性展示所有本地记录，再限流刷新到期的条目。返回最早刷新时间。
+  Future<DateTime?> loadAll({
+    required Map<int, BmfSubjectData> subjects,
     required String source,
     required BTBangumiRepository repository,
     required bool Function() isCurrent,
-    DateTime? at,
-  }) {
-    var now = at ?? DateTime.now();
-    var japan = now.toUtc().add(const Duration(hours: 9));
-    var day = DateTime.utc(japan.year, japan.month, japan.day);
-    var key =
-        'bmf_main_episode_schedule_v1_${source}_${subject}_'
-        '${day.toIso8601String()}';
-    return _pending[key] ??= _load(key, subject, repository, isCurrent, day)
-        .whenComplete(() {
-          _pending.remove(key);
-        });
+    required void Function(Map<int, BmfSubjectData>) onCached,
+    required void Function(int, BmfSubjectData) onUpdated,
+  }) async {
+    DateTime? next;
+    void schedule(DateTime time) {
+      if (next == null || time.isBefore(next!)) next = time;
+    }
+
+    var now = _now();
+    _retryAt.removeWhere((_, time) => !time.isAfter(now));
+    var local = Map.of(subjects);
+    var due = <int>[];
+    var prefix = 'bmf_main_episode_schedule_v1_${source}_';
+    Set<String>? legacyKeys;
+    for (var entry in subjects.entries) {
+      if (!isCurrent()) return null;
+      if (entry.value.schedules.isEmpty) continue;
+      var key = '$prefix${entry.key}';
+      var cached = await _cache.getJsonEntry(key, fromJson: _decode);
+      if (cached == null) {
+        // 旧版按日本日期分键，沿用最近的有效记录及其原始写入时间。
+        legacyKeys ??= await _cache.keysWithPrefix(prefix);
+        var keys = legacyKeys.where((k) => k.startsWith('${key}_')).toList()
+          ..sort();
+        for (var oldKey in keys.reversed) {
+          cached = await _cache.getJsonEntry(oldKey, fromJson: _decode);
+          if (cached != null) break;
+        }
+      }
+      if (cached != null) {
+        var data = entry.value.withEpisodes(cached.data);
+        local[entry.key] = data;
+        var expires = cached.timestamp.add(_refreshInterval(data, now));
+        if (expires.isAfter(now)) {
+          schedule(expires);
+          continue;
+        }
+      }
+      // 其他条目先到期时，仍遵守本条目的重试时间。
+      var retry = _retryAt[key];
+      if (retry != null) {
+        schedule(retry);
+      } else {
+        due.add(entry.key);
+      }
+    }
+    if (!isCurrent()) return null;
+    onCached(local);
+    await forEachConcurrent(
+      due,
+      maxConcurrent: 3,
+      action: (subject) async {
+        if (!isCurrent()) return;
+        var key = '$prefix$subject';
+        var episodes = await (_pending[key] ??=
+            _refresh(key, subject, repository, isCurrent).whenComplete(() {
+              _pending.remove(key);
+            }));
+        if (!isCurrent()) return;
+        var fetchedAt = _now();
+        if (episodes == null || episodes.isEmpty) {
+          // 空响应不能覆盖已有放送记录。
+          var noEpisodes =
+              episodes != null && (local[subject]!.episodes?.isEmpty ?? true);
+          var retry = fetchedAt.add(noEpisodes ? _activeAge : retryDelay);
+          _retryAt[key] = retry;
+          schedule(retry);
+          return;
+        }
+        var data = local[subject]!.withEpisodes(episodes);
+        schedule(fetchedAt.add(_refreshInterval(data, fetchedAt)));
+        onUpdated(subject, data);
+      },
+    );
+    return next;
   }
 
-  Future<List<BangumiEpisode>?> _load(
+  Future<List<BangumiEpisode>?> _refresh(
     String key,
     int subject,
     BTBangumiRepository repository,
     bool Function() isCurrent,
-    DateTime day,
   ) async {
     try {
-      var cached = await _cache.getJson<List<BangumiEpisode>>(
-        key,
-        fromJson: (json) => [
-          for (var item in json['episodes'] as List)
-            BangumiEpisode.fromJson(Map<String, dynamic>.from(item as Map)),
-        ],
-        maxAge: maxAge,
-      );
-      if (!isCurrent()) return null;
-      if (cached != null) return cached;
+      var japan = _now().toUtc().add(const Duration(hours: 9));
+      var day = DateTime.utc(japan.year, japan.month, japan.day);
       Future<BangumiPageT<BangumiEpisode>> read(int offset, int limit) async {
         var response = await repository.getBroadcastEpisodePage(
           subject,
@@ -128,16 +205,14 @@ class BmfEpisodeScheduleLoader {
       var episodes = {
         for (var episode in [first.data.first, ...nearby]) episode.id: episode,
       }.values.toList();
+      if (!isCurrent()) return null;
       await _cache.setJson<List<BangumiEpisode>>(
         key,
         episodes,
         toJson: (items) => {
           'episodes': [for (var item in items) item.toJson()],
         },
-        fromJson: (json) => [
-          for (var item in json['episodes'] as List)
-            BangumiEpisode.fromJson(Map<String, dynamic>.from(item as Map)),
-        ],
+        fromJson: _decode,
       );
       return isCurrent() ? episodes : null;
     } catch (error) {

@@ -44,6 +44,15 @@ class BmfSubjectData {
 
   static bool _hasText(String value) => value.trim().isNotEmpty;
 
+  BmfSubjectData withEpisodes(List<BangumiEpisode> value) => BmfSubjectData(
+    imageUrl: imageUrl,
+    airDate: airDate,
+    names: names,
+    schedules: schedules,
+    totalEpisodes: totalEpisodes,
+    episodes: value,
+  );
+
   /// 章节日期决定话数和停播周，BangumiData 提供各档期的放送时刻。
   BmfBroadcast? broadcastAt({
     required DateTime at,

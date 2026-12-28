@@ -18,7 +18,6 @@ import '../../core/services/download_directory.dart';
 import '../../core/services/file_service.dart';
 import '../../core/services/notification_visibility.dart';
 import '../../core/theme/bt_theme.dart';
-import '../../core/utils/async_pool.dart';
 import '../../core/utils/rss_date.dart';
 import '../../database/app/app_subscription.dart';
 import '../../database/drift/bt_database.dart';
@@ -236,7 +235,7 @@ abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
         '${bmfList.map((item) => item.subject).join('|')}';
     if (_loadedSubjectSignature != subjectSignature) {
       _loadedSubjectSignature = subjectSignature;
-      _nextSubjectRefresh = DateTime.now().add(BmfEpisodeScheduleLoader.maxAge);
+      _nextSubjectRefresh = null;
       var generation = ++_subjectLoadGeneration;
       unawaited(_loadSubjectData(bmfList, generation));
     }
@@ -308,19 +307,12 @@ abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
                 cached?.eps,
                 collection?.eps,
               ].whereType<int>().where((total) => total > 0).firstOrNull,
-              episodes:
-                  _filterModel.subjectData[item.subject]?.episodes ?? const [],
+              episodes: const [],
             ),
           );
         }),
       );
       if (!mounted || generation != _subjectLoadGeneration) return;
-      setState(() {
-        _filterModel.nightMode = nightMode;
-        _filterModel.subjectData
-          ..clear()
-          ..addEntries(entries);
-      });
       var repository = ref.read(bangumiRepositoryProvider);
       var routing = BtrBangumiApi.routingGeneration;
       var source = '${BtrBangumiApi.baseUrl}:${BtrBangumiApi.usePrivateApi}';
@@ -328,40 +320,28 @@ abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
           mounted &&
           generation == _subjectLoadGeneration &&
           routing == BtrBangumiApi.routingGeneration;
-      await forEachConcurrent(
-        entries.where((entry) => entry.value.schedules.isNotEmpty),
-        maxConcurrent: 3,
-        action: (entry) async {
-          if (!isCurrent()) return;
-          var episodes = await _episodeSchedules.load(
-            subject: entry.key,
-            source: source,
-            repository: repository,
-            isCurrent: isCurrent,
-          );
-          if (!isCurrent()) return;
-          if (episodes == null) {
-            _nextSubjectRefresh = DateTime.now().add(
-              const Duration(minutes: 10),
-            );
-            return;
-          }
-          var data = entry.value;
+      var next = await _episodeSchedules.loadAll(
+        subjects: Map.fromEntries(entries),
+        source: source,
+        repository: repository,
+        isCurrent: isCurrent,
+        onCached: (subjects) {
           setState(() {
-            _filterModel.subjectData[entry.key] = BmfSubjectData(
-              imageUrl: data.imageUrl,
-              airDate: data.airDate,
-              names: data.names,
-              schedules: data.schedules,
-              totalEpisodes: data.totalEpisodes,
-              episodes: episodes,
-            );
+            _filterModel.nightMode = nightMode;
+            _filterModel.subjectData
+              ..clear()
+              ..addAll(subjects);
           });
         },
+        onUpdated: (subject, data) =>
+            setState(() => _filterModel.subjectData[subject] = data),
       );
+      if (isCurrent()) _nextSubjectRefresh = next;
     } catch (error) {
       if (mounted && generation == _subjectLoadGeneration) {
-        _nextSubjectRefresh = DateTime.now().add(const Duration(minutes: 10));
+        _nextSubjectRefresh = DateTime.now().add(
+          BmfEpisodeScheduleLoader.retryDelay,
+        );
       }
       BTLogTool.warn('Failed to load BMF subject cache: $error');
     }

@@ -193,12 +193,30 @@ class BTCacheManager {
     bool checkMemory = true,
     bool checkDisk = true,
   }) async {
+    var entry = await getJsonEntry<T>(
+      key,
+      fromJson: fromJson,
+      maxAge: maxAge,
+      checkMemory: checkMemory,
+      checkDisk: checkDisk,
+    );
+    return entry?.data;
+  }
+
+  /// 不传 maxAge 时保留原始写入时间，由调用方决定何时刷新。
+  Future<CacheEntry<T>?> getJsonEntry<T>(
+    String key, {
+    required T Function(Map<String, dynamic>) fromJson,
+    Duration? maxAge,
+    bool checkMemory = true,
+    bool checkDisk = true,
+  }) async {
     if (checkDisk) await _ensureReady();
     if (checkMemory) {
       var memData = _memoryCache[key];
       if (memData != null && memData is CacheEntry<T>) {
         if (maxAge == null || !memData.isExpired(maxAge)) {
-          return memData.data;
+          return memData;
         }
         _memoryCache.remove(key);
       }
@@ -217,7 +235,7 @@ class BTCacheManager {
           );
           if (maxAge == null || !entry.isExpired(maxAge)) {
             _setMemoryCache(key, entry);
-            return entry.data;
+            return entry;
           }
           await delete(key);
         } catch (_) {
@@ -227,6 +245,17 @@ class BTCacheManager {
     }
 
     return null;
+  }
+
+  Future<Set<String>> keysWithPrefix(String prefix) async {
+    await _ensureReady();
+    return {
+      ..._memoryCache.keys.where((key) => key.startsWith(prefix)),
+      if (_box != null)
+        ..._box!.keys.whereType<String>().where(
+          (key) => key.startsWith(prefix),
+        ),
+    };
   }
 
   Future<void> setList<T>(
