@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #include "frame_scheduler.h"
+#include "playback_presentation.h"
 
 namespace {
 constexpr int64_t k24Fps = 41'708'375;
@@ -142,6 +143,34 @@ void CheckCadenceChanges() {
           "Playback did not recalibrate after a backwards clock");
 }
 
+void CheckInactiveGpuScheduling() {
+  using State = PlaybackPresentation;
+  PlaybackGpuScheduling policy;
+  for (auto reset : {State::active, State::hidden, State::windowed}) {
+    Require(!policy.Update(State::inactive), "Boost on focus loss alone");
+    for (double wait : {70.0, 70.0, 2.0, 70.0, 70.0}) {
+      policy.ObserveWait(wait);
+      Require(!policy.Update(State::inactive), "Boost on transient waits");
+    }
+    policy.ObserveWait(70.0);
+    Require(policy.Update(State::inactive), "Sustained GPU waits ignored");
+    policy.ObserveWait(2.0);
+    Require(policy.Update(State::inactive), "Priority oscillates after recovery");
+    Require(!policy.Update(reset), "Priority leaked out of background playback");
+    for (int i = 0; i < 4; ++i) policy.ObserveWait(90.0);
+    Require(!policy.Update(reset), "Boost outside inactive fullscreen");
+  }
+  policy.Update(State::inactive);
+  for (int i = 0; i < 15; ++i) policy.ObserveWait(70.0);
+  Require(!policy.Update(State::inactive), "Ineffective boost was retained");
+  for (int i = 0; i < 3; ++i) policy.ObserveWait(70.0);
+  Require(!policy.Update(State::inactive), "Ineffective boost was retried");
+  policy.Update(State::active);
+  policy.Update(State::inactive);
+  for (int i = 0; i < 3; ++i) policy.ObserveWait(70.0);
+  Require(policy.Update(State::inactive), "Backoff survived reactivation");
+}
+
 void CheckProtectedFramesAndInvalidSamples() {
   Playback playback;
   playback.Warm(k30Fps, 3.6);
@@ -193,6 +222,7 @@ int main() {
     CheckOrdinaryPlayback();
     CheckRenderCostAndOverload();
     CheckCadenceChanges();
+    CheckInactiveGpuScheduling();
     CheckProtectedFramesAndInvalidSamples();
     std::cout << "PASS: ordinary playback jitter, render budgets, overload "
                  "progress, cadence changes and protected frames\n";

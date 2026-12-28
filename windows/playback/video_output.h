@@ -26,6 +26,7 @@
 
 #include "angle_surface_manager.h"
 #include "frame_scheduler.h"
+#include "playback_presentation.h"
 #include "d3d11_surface_manager.h"
 #include "render_d3d11.h"
 #include "render_diagnostics.h"
@@ -113,6 +114,7 @@ class VideoOutput {
   void NotifyRender();
 
   void ProcessRender(bool force, double queue_ms, uint64_t requests);
+  void UpdatePresentation();
   void RecoverSoftwareRendering();
   bool InitializeNativeD3D11();
 
@@ -164,6 +166,11 @@ class VideoOutput {
   std::atomic<bool> destroyed_{false};
   PlaybackRenderQueue render_queue_;
   PlaybackFrameScheduler frame_scheduler_;
+  HWND playback_window_ = nullptr;
+  PlaybackGpuScheduling gpu_scheduling_;
+  bool boost_requested_ = false;
+  bool boost_applied_ = false;
+  PlaybackRenderClock::time_point restore_retry_{};
   std::chrono::steady_clock::time_point statistics_since_ =
       std::chrono::steady_clock::now();
   std::chrono::steady_clock::time_point last_render_error_{};

@@ -24,6 +24,7 @@
 #include <windows_taskbar/windows_taskbar_plugin.h>
 
 #include "../playback/native_log.h"
+#include "../playback/playback_presentation.h"
 #include "resource.h"
 
 namespace {
@@ -93,6 +94,7 @@ class PlaybackWindowFramePlugin : public flutter::Plugin {
     display_delegate_ = registrar_->RegisterTopLevelWindowProcDelegate(
         [this](HWND window, UINT message, WPARAM wparam,
                LPARAM) -> std::optional<LRESULT> {
+          if (message == WM_DESTROY) RemovePropW(window, kPlaybackFullscreen);
           if (message == WM_DISPLAYCHANGE || message == WM_SETTINGCHANGE) {
             display_rate_cached_ = false;
           }
@@ -241,6 +243,12 @@ class PlaybackWindowFramePlugin : public flutter::Plugin {
         return;
       }
       fullscreen_ = *fullscreen;
+      if (fullscreen_) {
+        if (!SetPropW(window, kPlaybackFullscreen, window))
+          BangumiNativeLog("Playback fullscreen marker unavailable", true);
+      } else {
+        RemovePropW(window, kPlaybackFullscreen);
+      }
       if (!UpdatePresentation(window, GetForegroundWindow() == window)) {
         result->Error("z_order_update_failed", "Could not update fullscreen order.");
         return;

@@ -156,7 +156,9 @@ class _PlaybackOverlayController extends ChangeNotifier {
   bool showInfo = false;
   bool showHelp = false;
   double audibleVolume = 100;
-  _PlaybackFeedback? feedback;
+  // Feedback changes must not rebuild menus, chrome or upscale transitions.
+  final feedbackListenable = ValueNotifier<_PlaybackFeedback?>(null);
+  _PlaybackFeedback? get feedback => feedbackListenable.value;
   final menuClosers = <bool Function()>{};
   final upscalePreparers = <Future<bool> Function(PlaybackUpscaleMode mode)>{};
   final upscaleCancellers = <void Function(bool resume)>{};
@@ -194,25 +196,22 @@ class _PlaybackOverlayController extends ChangeNotifier {
   }) {
     if (_disposed) return;
     _timer?.cancel();
-    feedback = _PlaybackFeedback(
+    feedbackListenable.value = _PlaybackFeedback(
       replaceId != null && feedback?.id == replaceId ? replaceId : ++_sequence,
       text,
       icon,
       detail: detail,
       level: level?.clamp(0.0, 1.0),
     );
-    notifyListeners();
     _timer = Timer(const Duration(milliseconds: 1400), () {
-      feedback = null;
-      notifyListeners();
+      feedbackListenable.value = null;
     });
   }
 
   void clearFeedback(int id) {
     if (_disposed || feedback?.id != id) return;
     _timer?.cancel();
-    feedback = null;
-    notifyListeners();
+    feedbackListenable.value = null;
   }
 
   void toggleInfo() {
@@ -235,74 +234,83 @@ class _PlaybackOverlayController extends ChangeNotifier {
     menuClosers.clear();
     upscalePreparers.clear();
     upscaleCancellers.clear();
+    feedbackListenable.dispose();
     super.dispose();
   }
 }
 
 class _PlaybackFeedbackView extends StatelessWidget {
-  const _PlaybackFeedbackView({required this.feedback});
+  const _PlaybackFeedbackView({required this.feedback, required this.animate});
 
   final _PlaybackFeedback? feedback;
+  final bool animate;
 
   @override
   Widget build(BuildContext context) => Center(
-    child: AnimatedSwitcher(
-      duration: const Duration(milliseconds: 120),
-      child: feedback == null
-          ? const SizedBox.shrink()
-          : Container(
-              key: ValueKey(feedback!.id),
-              constraints: const BoxConstraints(maxWidth: 280),
-              margin: const EdgeInsets.symmetric(horizontal: 20),
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.72),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(feedback!.icon, size: 32, color: Colors.white),
-                  const SizedBox(height: 8),
-                  Text(
-                    feedback!.text,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  if (feedback!.detail != null) ...[
-                    const SizedBox(height: 5),
-                    Text(
-                      feedback!.detail!,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: material.Colors.white70,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                  if (feedback!.level != null) ...[
-                    const SizedBox(height: 12),
-                    SizedBox(
-                      width: 140,
-                      child: material.LinearProgressIndicator(
-                        value: feedback!.level,
-                        minHeight: 3,
-                        backgroundColor: material.Colors.white24,
-                        color: FluentTheme.of(context).accentColor,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
+    // Keep HUD fades and level repaints bounded to the small feedback panel.
+    child: RepaintBoundary(
+      child: animate
+          ? AnimatedSwitcher(
+              duration: const Duration(milliseconds: 120),
+              child: _panel(context),
+            )
+          : _panel(context),
     ),
   );
+
+  Widget _panel(BuildContext context) => feedback == null
+      ? const SizedBox.shrink()
+      : Container(
+          key: ValueKey(feedback!.id),
+          constraints: const BoxConstraints(maxWidth: 280),
+          margin: const EdgeInsets.symmetric(horizontal: 20),
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.72),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(feedback!.icon, size: 32, color: Colors.white),
+              const SizedBox(height: 8),
+              Text(
+                feedback!.text,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              if (feedback!.detail != null) ...[
+                const SizedBox(height: 5),
+                Text(
+                  feedback!.detail!,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: material.Colors.white70,
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+              if (feedback!.level != null) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: 140,
+                  child: material.LinearProgressIndicator(
+                    value: feedback!.level,
+                    minHeight: 3,
+                    backgroundColor: material.Colors.white24,
+                    color: FluentTheme.of(context).accentColor,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        );
 }
 
 class _PlaybackShortcutHelp extends StatelessWidget {

@@ -55,6 +55,7 @@ class _PlaybackVideoControlsState
   StreamSubscription<double>? _volumeSubscription;
   Timer? _hideTimer;
   bool _chromeVisible = true;
+  bool _fadingOut = false;
   bool _barHovered = false;
   bool _seeking = false;
   bool _takingScreenshot = false;
@@ -92,7 +93,10 @@ class _PlaybackVideoControlsState
   void _showChrome() {
     if (!mounted) return;
     if (!_chromeVisible) {
-      setState(() => _chromeVisible = true);
+      setState(() {
+        _chromeVisible = true;
+        _fadingOut = false;
+      });
     }
     _scheduleHide();
   }
@@ -112,8 +116,16 @@ class _PlaybackVideoControlsState
           widget.overlay.showHelp) {
         return;
       }
-      setState(() => _chromeVisible = false);
+      if (!_chromeVisible) return;
+      setState(() {
+        _chromeVisible = false;
+        _fadingOut = !_upscalingActive;
+      });
     });
+  }
+
+  void _finishChromeFade() {
+    if (_fadingOut) setState(() => _fadingOut = false);
   }
 
   void _hoverBar(bool value) {
@@ -202,7 +214,11 @@ class _PlaybackVideoControlsState
             if (constraints.maxWidth < 300 || constraints.maxHeight < 140) {
               return const SizedBox.shrink();
             }
-            var theme = _controlsTheme(constraints.maxWidth);
+            // Unmount both bars after fading so hidden controls no longer
+            // subscribe to playing, volume or rate. Re-read state on reveal.
+            var theme = _mountBars
+                ? _controlsTheme(constraints.maxWidth)
+                : const MaterialDesktopVideoControlsThemeData();
             var warningBottom = constraints.maxHeight >= 300 ? 92.0 : 16.0;
             return BTKeyboardShortcuts(
               bindings: {
@@ -328,9 +344,18 @@ class _PlaybackVideoControlsState
                                 ),
                               Positioned.fill(
                                 child: IgnorePointer(
-                                  child: _PlaybackFeedbackView(
-                                    feedback: widget.overlay.feedback,
-                                  ),
+                                  child:
+                                      ValueListenableBuilder<
+                                        _PlaybackFeedback?
+                                      >(
+                                        valueListenable:
+                                            widget.overlay.feedbackListenable,
+                                        builder: (context, feedback, _) =>
+                                            _PlaybackFeedbackView(
+                                              feedback: feedback,
+                                              animate: !_upscalingActive,
+                                            ),
+                                      ),
                                 ),
                               ),
                               if (widget.overlay.showHelp)

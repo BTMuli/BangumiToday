@@ -2,6 +2,8 @@ part of 'playback_page.dart';
 
 /// Control bar layout and video chrome; interaction state stays in the State.
 extension _PlaybackControlBar on _PlaybackVideoControlsState {
+  bool get _mountBars => _chromeVisible || (_fadingOut && !_upscalingActive);
+
   MaterialDesktopVideoControlsThemeData _controlsTheme(double width) {
     var store = widget.store;
     var player = widget.player;
@@ -309,84 +311,97 @@ extension _PlaybackControlBar on _PlaybackVideoControlsState {
             ignoring: !_chromeVisible,
             child: AnimatedOpacity(
               opacity: _chromeVisible ? 1 : 0,
-              duration: const Duration(milliseconds: 150),
-              child: RepaintBoundary(
-                child: Stack(
-                  alignment: top ? Alignment.topCenter : Alignment.bottomCenter,
-                  children: [
-                    SizedBox(
-                      width: double.infinity,
-                      height: top ? 90 : 100,
-                      child: IgnorePointer(
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: top
-                                  ? Alignment.topCenter
-                                  : Alignment.bottomCenter,
-                              end: top
-                                  ? Alignment.bottomCenter
-                                  : Alignment.topCenter,
-                              colors: const [
-                                Color(0x99000000),
-                                Color(0x00000000),
-                              ],
+              duration: _upscalingActive
+                  ? Duration.zero
+                  : const Duration(milliseconds: 150),
+              onEnd: top ? null : _finishChromeFade,
+              child: !_mountBars
+                  ? null
+                  : RepaintBoundary(
+                      child: Stack(
+                        alignment: top
+                            ? Alignment.topCenter
+                            : Alignment.bottomCenter,
+                        children: [
+                          SizedBox(
+                            width: double.infinity,
+                            height: top ? 90 : 100,
+                            child: IgnorePointer(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: top
+                                        ? Alignment.topCenter
+                                        : Alignment.bottomCenter,
+                                    end: top
+                                        ? Alignment.bottomCenter
+                                        : Alignment.topCenter,
+                                    colors: const [
+                                      Color(0x99000000),
+                                      Color(0x00000000),
+                                    ],
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
-                        ),
+                          SafeArea(
+                            top: top,
+                            bottom: !top,
+                            child: MouseRegion(
+                              onEnter: (_) => _hoverBar(true),
+                              onExit: (_) => _hoverBar(false),
+                              child: top
+                                  ? Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                      ),
+                                      child: SizedBox(
+                                        height: 48,
+                                        child: Row(
+                                          children: theme.topButtonBar,
+                                        ),
+                                      ),
+                                    )
+                                  : Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        RepaintBoundary(
+                                          child: _PlaybackSeekBar(
+                                            key: ValueKey(
+                                              widget.store.current!.key,
+                                            ),
+                                            player: widget.player,
+                                            store: widget.store,
+                                            visible: _chromeVisible,
+                                            chapters: _availableChapters,
+                                            onChapter: (chapter) => unawaited(
+                                              widget.run(
+                                                () => _seekChapter(chapter),
+                                              ),
+                                            ),
+                                            run: widget.run,
+                                            onInteraction: _seekInteraction,
+                                          ),
+                                        ),
+                                        Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                          ),
+                                          child: SizedBox(
+                                            height: 48,
+                                            child: Row(
+                                              children: theme.bottomButtonBar,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    SafeArea(
-                      top: top,
-                      bottom: !top,
-                      child: MouseRegion(
-                        onEnter: (_) => _hoverBar(true),
-                        onExit: (_) => _hoverBar(false),
-                        child: top
-                            ? Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                ),
-                                child: SizedBox(
-                                  height: 48,
-                                  child: Row(children: theme.topButtonBar),
-                                ),
-                              )
-                            : Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  RepaintBoundary(
-                                    child: _PlaybackSeekBar(
-                                      key: ValueKey(widget.store.current!.key),
-                                      player: widget.player,
-                                      store: widget.store,
-                                      visible: _chromeVisible,
-                                      chapters: _availableChapters,
-                                      onChapter: (chapter) => unawaited(
-                                        widget.run(() => _seekChapter(chapter)),
-                                      ),
-                                      run: widget.run,
-                                      onInteraction: _seekInteraction,
-                                    ),
-                                  ),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                    ),
-                                    child: SizedBox(
-                                      height: 48,
-                                      child: Row(
-                                        children: theme.bottomButtonBar,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
             ),
           ),
         ),

@@ -87,6 +87,8 @@ VideoOutput::VideoOutput(int64_t handle, VideoOutputConfiguration configuration,
             ProcessRender(force, queue_ms, requests);
           }) {
   BangumiNativeLog("VideoOutput: creating render context");
+  if (auto* view = registrar_->GetView())
+    playback_window_ = GetAncestor(view->GetNativeWindow(), GA_ROOT);
   // The constructor must be invoked through the thread pool, because
   // |ANGLESurfaceManager| & libmpv render context creation can conflict with
   // the existing |Render| or |Resize| calls from another |VideoOutput|
@@ -330,9 +332,53 @@ bool VideoOutput::InitializeNativeD3D11() {
 
 void VideoOutput::NotifyRender() { render_queue_.Request(); }
 
+void VideoOutput::UpdatePresentation() {
+  const auto state = ReadPlaybackPresentation(playback_window_);
+  const bool changed = state != gpu_scheduling_.state();
+  if (changed) {
+    // Split counters before changing the label on the render worker.
+    const auto now = PlaybackRenderClock::now();
+    FlushRenderStatistics(now);
+    statistics_since_ = now;
+  }
+  const bool boost = gpu_scheduling_.Update(state);
+  if (!d3d11_surface_manager_) return;
+  if (boost == boost_requested_ &&
+      (boost || !boost_applied_ || PlaybackRenderClock::now() < restore_retry_))
+    return;
+  if (!changed) FlushRenderStatistics(PlaybackRenderClock::now());
+  boost_requested_ = boost;
+  if (boost == boost_applied_) return;
+
+  // This device is private to the video producer. Leave non-default driver
+  // settings alone, and never change the Flutter device or process priority.
+  Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
+  HRESULT hr = d3d11_surface_manager_->device()->QueryInterface(
+      IID_PPV_ARGS(&dxgi));
+  int previous = 0;
+  if (SUCCEEDED(hr)) hr = dxgi->GetGPUThreadPriority(&previous);
+  if (SUCCEEDED(hr) && previous == (boost ? 0 : 2)) {
+    hr = dxgi->SetGPUThreadPriority(boost ? 2 : 0);
+    if (SUCCEEDED(hr)) boost_applied_ = boost;
+  } else if (SUCCEEDED(hr) && !boost) {
+    // Another component has already replaced our priority.
+    boost_applied_ = false;
+  }
+  if (FAILED(hr) && !boost)
+    restore_retry_ = PlaybackRenderClock::now() + std::chrono::seconds(5);
+  char message[256]{};
+  _snprintf_s(message, sizeof(message), _TRUNCATE,
+              "VideoOutput handle=%p presentation=%s gpu_boost_requested=%d "
+              "gpu_boost_applied=%d previous_priority=%d hr=0x%08lX",
+              handle_, PresentationName(state), boost, boost_applied_, previous,
+              static_cast<unsigned long>(hr));
+  BangumiNativeLog(message, FAILED(hr));
+}
+
 void VideoOutput::ProcessRender(bool force, double queue_ms,
                                 uint64_t requests) {
   if (destroyed_ || !render_context_) return;
+  UpdatePresentation();
   const auto started = PlaybackRenderClock::now();
   PlaybackRenderSample sample;
   sample.sequence = ++render_sequence_;
@@ -454,6 +500,7 @@ void VideoOutput::RecoverSoftwareRendering() {
   render_context_ = nullptr;
   surface_manager_.reset();
   d3d11_surface_manager_.reset();
+  boost_requested_ = boost_applied_ = false;
   // Clear any stale GL or native adapter evidence even after ANGLE loss.
   PublishNativeRenderer(handle_, "software renderer");
   native_renderer_identity_published_ = true;
@@ -572,6 +619,9 @@ void VideoOutput::RecordRender(PlaybackRenderSample& sample, bool success,
   sample.width = width();
   sample.height = height();
   if (success && !sample.force) {
+    if (d3d11_surface_manager_ && sample.target_time_ns > 0)
+      gpu_scheduling_.ObserveWait(
+          sample.stages[static_cast<size_t>(PlaybackRenderStage::copy_wait)]);
     frame_scheduler_.RecordRender(
         {sample.frame_flags, sample.target_time_ns}, sample.elapsed_ms);
   }
@@ -628,7 +678,7 @@ void VideoOutput::FlushRenderStatistics(
               "skip_avg_ms=%.2f skip_max_ms=%.2f skip_queue_max_ms=%.2f "
               "skip_lateness_max_ms=%.2f lateness_max_ms=%.2f "
               "output_lateness_max_ms=%.2f "
-              "stages_avg_max_ms={%s}",
+              "presentation=%s gpu_boost_applied=%d stages_avg_max_ms={%s}",
               handle_,
               d3d11_surface_manager_ ? "d3d11" : surface_manager_ ? "angle"
                                                                : "software",
@@ -649,7 +699,8 @@ void VideoOutput::FlushRenderStatistics(
                   : 0,
               stats.worst_skip.elapsed_ms, stats.skip_queue_max_ms,
               stats.skip_lateness_max_ms, stats.lateness_max_ms,
-              stats.output_lateness_max_ms, stages);
+              stats.output_lateness_max_ms,
+              PresentationName(gpu_scheduling_.state()), boost_applied_, stages);
   BangumiNativeLog(message);
   if (stats.attempts && (stats.over_20 > 0 || stats.failures > 0 ||
                         stats.queue_max_ms >= 50))

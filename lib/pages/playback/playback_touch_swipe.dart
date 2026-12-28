@@ -1,10 +1,48 @@
 // Dart imports:
+import 'dart:async';
 import 'dart:ui';
 
 /// Locked direction of a coherent two-finger swipe on the playback surface.
 enum PlaybackTouchAxis { position, volume }
 
 typedef PlaybackTouchAdjustment = ({PlaybackTouchAxis axis, double pixels});
+
+/// Only sample the HUD at 24 Hz. Show the first value immediately, read the
+/// latest value on each tick, and flush a final change on release.
+class PlaybackTouchFeedbackThrottle {
+  PlaybackTouchFeedbackThrottle(this._show);
+
+  static const _interval = Duration(microseconds: 41667);
+
+  final VoidCallback _show;
+  Timer? _timer;
+  bool _pending = false;
+
+  void request() {
+    if (_timer != null) {
+      _pending = true;
+      return;
+    }
+    _timer = Timer(_interval, () {
+      _timer = null;
+      if (_pending) request();
+    });
+    _pending = false;
+    _show();
+  }
+
+  void finish() {
+    var flush = _pending;
+    cancel();
+    if (flush) _show();
+  }
+
+  void cancel() {
+    _timer?.cancel();
+    _timer = null;
+    _pending = false;
+  }
+}
 
 /// Touchscreens supply two contacts. Precision trackpads supply one cumulative
 /// pan for the whole gesture. Never combine contacts from different devices.

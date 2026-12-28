@@ -156,6 +156,8 @@ class _PlaybackTouchSession {
   final double volume;
   final double audibleVolume;
   final Size surface;
+  final elapsed = Stopwatch()..start();
+  int previews = 0;
 
   bool isCurrent(PlaybackStore store) =>
       mediaKey != null &&
@@ -193,6 +195,7 @@ class _PlaybackTouchSurfaceState extends State<_PlaybackTouchSurface> {
   Duration? _previewPosition;
   int? _previewVolume;
   int? _feedbackId;
+  late final _feedback = PlaybackTouchFeedbackThrottle(_showPreview);
   Timer? _volumeTimer;
   ({_PlaybackTouchSession session, double value, bool restore})? _pendingVolume;
   bool _volumeWriting = false;
@@ -204,6 +207,7 @@ class _PlaybackTouchSurfaceState extends State<_PlaybackTouchSurface> {
       !widget.overlay.showHelp;
 
   void _begin(Size surface) {
+    _feedback.cancel();
     _previewPosition = null;
     _previewVolume = null;
     _feedbackId = null;
@@ -233,19 +237,6 @@ class _PlaybackTouchSurfaceState extends State<_PlaybackTouchSurface> {
         );
         if (_previewPosition == target) return;
         _previewPosition = target;
-        var seconds = (target - session.position).inMilliseconds / 1000;
-        widget.overlay.show(
-          seconds == 0
-              ? '当前进度'
-              : '${seconds < 0 ? '后退' : '前进'} ${seconds.abs().round()} 秒',
-          seconds < 0
-              ? material.Icons.fast_rewind_rounded
-              : material.Icons.fast_forward_rounded,
-          detail:
-              '${_playbackTime(target)} / ${_playbackTime(session.duration)}',
-          level: target.inMilliseconds / session.duration.inMilliseconds,
-          replaceId: _feedbackId,
-        );
       case PlaybackTouchAxis.volume:
         var target = playbackTouchVolume(
           session.volume,
@@ -260,16 +251,51 @@ class _PlaybackTouchSurfaceState extends State<_PlaybackTouchSurface> {
           restore: false,
         );
         _scheduleVolume();
-        widget.overlay.show(
-          target == 0 ? '已静音' : '音量 $target%',
-          target == 0
-              ? material.Icons.volume_off_rounded
-              : material.Icons.volume_up_rounded,
-          level: target / 100,
-          replaceId: _feedbackId,
-        );
+    }
+    _feedback.request();
+  }
+
+  void _showPreview() {
+    var session = _session;
+    if (session == null || !_isCurrent(session)) return;
+    if (_previewPosition case var target?) {
+      var seconds = (target - session.position).inMilliseconds / 1000;
+      widget.overlay.show(
+        seconds == 0
+            ? '当前进度'
+            : '${seconds < 0 ? '后退' : '前进'} ${seconds.abs().round()} 秒',
+        seconds < 0
+            ? material.Icons.fast_rewind_rounded
+            : material.Icons.fast_forward_rounded,
+        detail: '${_playbackTime(target)} / ${_playbackTime(session.duration)}',
+        level: target.inMilliseconds / session.duration.inMilliseconds,
+        replaceId: _feedbackId,
+      );
+    } else if (_previewVolume case var target?) {
+      widget.overlay.show(
+        target == 0 ? '已静音' : '音量 $target%',
+        target == 0
+            ? material.Icons.volume_off_rounded
+            : material.Icons.volume_up_rounded,
+        level: target / 100,
+        replaceId: _feedbackId,
+      );
     }
     _feedbackId = widget.overlay.feedback?.id;
+    session.previews++;
+  }
+
+  // A single interval lets playback logs correlate GPU stalls with actual
+  // gestures without logging individual pointer events.
+  void _finishSession(_PlaybackTouchSession session, {bool cancelled = false}) {
+    _session = null;
+    if (session.previews == 0) return;
+    BTLogTool.info(
+      '播放双指手势 axis=${_previewVolume == null ? 'position' : 'volume'} '
+      'duration_ms=${session.elapsed.elapsedMilliseconds} '
+      'previews=${session.previews} cancelled=$cancelled '
+      'configured=${widget.store.upscaler?.configuredMode?.name}',
+    );
   }
 
   // Coalesce rapid touch movement into a single in-flight native volume
@@ -322,7 +348,8 @@ class _PlaybackTouchSurfaceState extends State<_PlaybackTouchSurface> {
       _cancel();
       return;
     }
-    _session = null;
+    _feedback.finish();
+    _finishSession(session);
     if (adjustment.axis == PlaybackTouchAxis.position &&
         target != null &&
         target != session.position) {
@@ -340,9 +367,10 @@ class _PlaybackTouchSurfaceState extends State<_PlaybackTouchSurface> {
   }
 
   void _cancel() {
+    _feedback.cancel();
     var session = _session;
     if (session == null) return;
-    _session = null;
+    _finishSession(session, cancelled: true);
     var current = _isCurrent(session);
     if (_previewVolume != null) {
       // Serialize rollback after any in-flight preview. A second cancellation
@@ -368,6 +396,7 @@ class _PlaybackTouchSurfaceState extends State<_PlaybackTouchSurface> {
 
   @override
   void dispose() {
+    _feedback.cancel();
     _volumeTimer?.cancel();
     _pendingVolume = null;
     super.dispose();
