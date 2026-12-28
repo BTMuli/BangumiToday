@@ -258,14 +258,20 @@ class _PlaybackVideoControlsState
                             fit: StackFit.expand,
                             children: [
                               _PlaybackTouchSurface(
-                                key: ValueKey(item.key),
+                                key: ValueKey((
+                                  _PlaybackTouchSurface,
+                                  item.key,
+                                )),
                                 player: widget.player,
                                 store: widget.store,
                                 overlay: widget.overlay,
                                 run: widget.run,
                               ),
                               _PlaybackUpscaleTransition(
-                                key: ValueKey(item.key),
+                                key: ValueKey((
+                                  _PlaybackUpscaleTransition,
+                                  item.key,
+                                )),
                                 mode: _upscaleTransitionMode,
                                 selectedMode: widget.store.upscaleMode,
                                 aspectRatio: widget.store.aspectRatio,
@@ -275,7 +281,12 @@ class _PlaybackVideoControlsState
                               MaterialDesktopVideoControlsTheme(
                                 normal: theme,
                                 fullscreen: theme,
-                                child: _buildChrome(theme),
+                                // The fullscreen route supplies Flutter's
+                                // legacy Material, not material_ui's surface.
+                                child: material.Material(
+                                  type: material.MaterialType.transparency,
+                                  child: _buildChrome(theme),
+                                ),
                               ),
                               if (Platform.isWindows &&
                                   widget.store.tensorRtResources.visible &&
