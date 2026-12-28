@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iomanip>
+#include <sstream>
 
 #include "native_log.h"
 
@@ -87,6 +89,13 @@ VideoOutput::VideoOutput(int64_t handle, VideoOutputConfiguration configuration,
             ProcessRender(force, queue_ms, requests);
           }) {
   BangumiNativeLog("VideoOutput: creating render context");
+  wchar_t diagnostics_flag[2]{};
+  if (GetEnvironmentVariableW(L"BANGUMI_PLAYBACK_DIAGNOSTICS",
+                              diagnostics_flag, 2) != 1 ||
+      diagnostics_flag[0] != L'0') {
+    frame_timings_ = std::make_unique<PlaybackFrameTimings>();
+    texture_store_->first_import = std::make_unique<bangumi::TimingSamples>();
+  }
   if (auto* view = registrar_->GetView())
     playback_window_ = GetAncestor(view->GetNativeWindow(), GA_ROOT);
   // The constructor must be invoked through the thread pool, because
@@ -291,6 +300,7 @@ bool VideoOutput::InitializeNativeD3D11() {
       throw std::runtime_error(
           "Native D3D11 producer and Flutter consumer adapters differ.");
     }
+    producer_luid_ = producer_desc.AdapterLuid;
     mpv_d3d11_init_params init{d3d11_surface_manager_->device()};
     int advanced_control = 1;
     mpv_render_param params[]{
@@ -429,6 +439,7 @@ void VideoOutput::ProcessRender(bool force, double queue_ms,
     }
     if (!Render(&sample)) return;
   } catch (const PlaybackGraphicsDeviceLost& error) {
+    sample.device_lost = true;
     sample.finished = PlaybackRenderClock::now();
     sample.elapsed_ms = PlaybackRenderMilliseconds(sample.finished - started);
     RecordRender(sample, false, error.what());
@@ -458,9 +469,11 @@ bool VideoOutput::SkipLateFrame(PlaybackRenderSample* sample,
   sample->frame_flags = frame.flags;
   if (frame.target_time > 0 && now > frame.target_time)
     sample->lateness_ms = (now - frame.target_time) / 1'000'000.0;
-  if (!frame_scheduler_.ShouldSkip(FrameInfo(frame), now, sample->force,
-                                   texture_update_pending_))
-    return false;
+  const auto info = FrameInfo(frame);
+  const bool skip_frame = frame_scheduler_.ShouldSkip(
+      info, now, sample->force, texture_update_pending_);
+  sample->interval_ns = frame_scheduler_.IntervalFor(info, sample->force);
+  if (!skip_frame) return false;
 
   // Acknowledge the frame to mpv, allowing its audio clock to advance the VO.
   // This deliberately bypasses Draw/Read, glFinish, snapshot allocation and
@@ -490,6 +503,7 @@ bool VideoOutput::SkipLateFrame(PlaybackRenderSample* sample,
 }
 
 void VideoOutput::RecoverSoftwareRendering() {
+  FlushRenderStatistics(PlaybackRenderClock::now());
   // The lost EGL context cannot service update callbacks or be retried. Free
   // the old render context on its worker so the core can make progress again.
   BangumiNativeLog("VideoOutput: GPU device lost; recovering software output",
@@ -573,8 +587,9 @@ void VideoOutput::PrefetchSnapshot() {
     // a lost device or a persistent failure there.
     return;
   }
-  render_statistics_.RecordPrefetch(
-      PlaybackRenderMilliseconds(PlaybackRenderClock::now() - started));
+  const auto elapsed = PlaybackRenderMilliseconds(PlaybackRenderClock::now() - started);
+  render_statistics_.RecordPrefetch(elapsed);
+  if (frame_timings_) frame_timings_->prefetch.Add(elapsed);
 }
 
 void VideoOutput::LogRenderSample(const PlaybackRenderSample& sample,
@@ -631,6 +646,7 @@ void VideoOutput::RecordRender(PlaybackRenderSample& sample, bool success,
       sample.output_lateness_ms = (now - sample.target_time_ns) / 1'000'000.0;
   }
   render_statistics_.Record(sample, success);
+  if (frame_timings_) frame_timings_->Record(sample, success);
   if (!success) {
     ++render_errors_;
     if (render_errors_ == 1 ||
@@ -652,8 +668,16 @@ void VideoOutput::RecordRender(PlaybackRenderSample& sample, bool success,
 void VideoOutput::FlushRenderStatistics(
     PlaybackRenderClock::time_point finished) {
   const auto& stats = render_statistics_;
+  // A first import can arrive after the last producer interval. Take it
+  // under the existing callback lock, then format and log outside the lock.
+  bangumi::TimingSamples imports;
+  if (frame_timings_) {
+    std::lock_guard<std::mutex> lock(texture_store_->mutex);
+    imports = *texture_store_->first_import;
+    *texture_store_->first_import = {};
+  }
   if (stats.attempts == 0 && stats.deadline_skips == 0 &&
-      stats.prefetches == 0)
+      stats.prefetches == 0 && !imports.count())
     return;
   const auto divisor = stats.attempts ? stats.attempts : uint64_t{1};
   char stages[1536]{};
@@ -702,6 +726,32 @@ void VideoOutput::FlushRenderStatistics(
               stats.output_lateness_max_ms,
               PresentationName(gpu_scheduling_.state()), boost_applied_, stages);
   BangumiNativeLog(message);
+  if (frame_timings_) {
+    try {
+      std::ostringstream out;
+      out.imbue(std::locale::classic());
+      out << std::fixed << std::setprecision(3)
+          << "VideoOutput timings handle=" << handle_ << " texture=" << texture_id_
+          << " backend=" << (d3d11_surface_manager_ ? "d3d11" :
+                             surface_manager_ ? "angle" : "software")
+          << " presentation=" << PresentationName(gpu_scheduling_.state())
+          << " gpu_boost_applied=" << boost_applied_
+          << " size=" << width() << 'x' << height()
+          << " sequence=" << render_sequence_ << " size_request=" << size_request_
+          << " interval_ms=" << PlaybackRenderMilliseconds(finished - statistics_since_);
+      const auto* luid = d3d11_surface_manager_ ? &producer_luid_ :
+                         surface_manager_ ? surface_manager_->adapter_luid() : nullptr;
+      if (luid)
+        out << " renderLuid=" << static_cast<DWORD>(luid->HighPart)
+            << ':' << luid->LowPart;
+      frame_timings_->Write(out);
+      imports.Write(out, "readyToFirstImport");
+      BangumiNativeLog(out.str().c_str());
+    } catch (...) {
+      // Diagnostics must not interrupt teardown or device recovery.
+    }
+    *frame_timings_ = {};
+  }
   if (stats.attempts && (stats.over_20 > 0 || stats.failures > 0 ||
                         stats.queue_max_ms >= 50))
     LogRenderSample(stats.worst, "worst");
@@ -760,7 +810,9 @@ bool VideoOutput::Render(PlaybackRenderSample* sample) {
   }
   if (surface_manager_ || d3d11_surface_manager_) {
     ScopedPlaybackTiming frame_timing(sample, PlaybackRenderStage::frame_store);
+    const auto ready = PlaybackRenderClock::now();
     auto frame = std::make_shared<PlaybackGpuFrame>();
+    if (frame_timings_) frame->timing.ready = ready;
     frame->resource = d3d11_surface_manager_
                           ? d3d11_surface_manager_->texture()
                           : surface_manager_->texture();
@@ -859,6 +911,8 @@ void VideoOutput::CheckAndResize(PlaybackRenderSample* sample) {
 
 void VideoOutput::Resize(int64_t required_width, int64_t required_height,
                          PlaybackRenderSample* sample) {
+  if (texture_id_ && frame_timings_)
+    FlushRenderStatistics(PlaybackRenderClock::now());
   const auto started = PlaybackRenderClock::now();
   char message[512]{};
   _snprintf_s(message, sizeof(message), _TRUNCATE,
@@ -897,6 +951,9 @@ void VideoOutput::Resize(int64_t required_width, int64_t required_height,
               std::lock_guard<std::mutex> lock(store->mutex);
               if (store->closed || !texture->frame) return nullptr;
               if (store->active_id == texture->id) {
+                if (store->first_import)
+                  texture->frame->timing.Sample(*store->first_import,
+                                                PlaybackRenderClock::now());
                 if (store->sampled_id != texture->id) {
                   store->sampled_id = texture->id;
                   render_queue_.Request();

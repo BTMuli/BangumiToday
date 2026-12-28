@@ -278,6 +278,7 @@ void ANGLESurfaceManager::WaitForCopy(PlaybackRenderSample* sample,
     }
     const auto elapsed = std::chrono::steady_clock::now() - started;
     if (elapsed >= timeout) {
+      if (sample) sample->gpu_timeout = true;
       const auto removed = d3d_11_device_->GetDeviceRemovedReason();
       char detail[256]{};
       _snprintf_s(
@@ -510,6 +511,7 @@ bool ANGLESurfaceManager::CreateD3DTexture() {
   }
 
   Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device = nullptr;
+  have_luid_ = false;
   auto dxgi_device_success = d3d_11_device_->QueryInterface(
       __uuidof(IDXGIDevice), (void**)&dxgi_device);
   if (SUCCEEDED(dxgi_device_success) && dxgi_device != nullptr) {
@@ -519,6 +521,8 @@ bool ANGLESurfaceManager::CreateD3DTexture() {
     DXGI_ADAPTER_DESC description{};
     if (SUCCEEDED(dxgi_device->GetAdapter(&adapter)) &&
         SUCCEEDED(adapter->GetDesc(&description))) {
+      luid_ = description.AdapterLuid;
+      have_luid_ = true;
       char name[512]{};
       WideCharToMultiByte(CP_UTF8, 0, description.Description, -1, name,
                           sizeof(name), nullptr, nullptr);

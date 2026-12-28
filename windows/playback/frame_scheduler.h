@@ -22,6 +22,13 @@ struct PlaybackFrameInfo {
 // stale microsecond comment in render.h); compare it with mpv_get_time_ns.
 class PlaybackFrameScheduler {
  public:
+  // Untimed redraws, repeats and forced changes are not deadline samples.
+  int64_t IntervalFor(const PlaybackFrameInfo& frame, bool force) const {
+    return !force && IsTimed(frame) && frame.target_time == last_target_ns_
+               ? frame_interval_ns_
+               : 0;
+  }
+
   bool ShouldSkip(const PlaybackFrameInfo& frame, int64_t now_ns, bool force,
                   bool first_frame) {
     if (first_frame) Reset();

@@ -193,8 +193,10 @@ class D3D11SurfaceManager {
       }
       Check(result, "Unable to complete the native D3D11 frame.");
       Check(device_->GetDeviceRemovedReason(), "Native D3D11 device removed.");
-      if (PlaybackRenderClock::now() - started >= std::chrono::seconds(1))
+      if (PlaybackRenderClock::now() - started >= std::chrono::seconds(1)) {
+        if (sample) sample->gpu_timeout = true;
         throw std::runtime_error("Timed out completing the native D3D11 frame.");
+      }
       wait_.Wait(2);
     }
   }

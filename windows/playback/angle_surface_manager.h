@@ -60,6 +60,8 @@ class ANGLESurfaceManager {
 
   void Read(PlaybackRenderSample* sample = nullptr);
 
+  const LUID* adapter_luid() const { return have_luid_ ? &luid_ : nullptr; }
+
   void MakeCurrent(bool value, PlaybackRenderSample* sample = nullptr);
 
   // Allocate the immutable snapshot for the next published frame. Returns false
@@ -69,6 +71,8 @@ class ANGLESurfaceManager {
   bool PrepareSnapshot(PlaybackRenderSample* sample = nullptr);
 
  private:
+  LUID luid_{};
+  bool have_luid_ = false;
   void SwapBuffers();
 
   // Initialize the copy/query path once while the player is still opening

@@ -47,6 +47,7 @@ typedef struct _VideoOutputConfiguration {
 } VideoOutputConfiguration;
 
 struct PlaybackGpuFrame {
+  PlaybackTextureTiming timing;
   FlutterDesktopGpuSurfaceDescriptor descriptor{};
   Microsoft::WRL::ComPtr<ID3D11Texture2D> resource;
 };
@@ -65,6 +66,7 @@ struct PlaybackGpuTexture {
 // finish after another texture is registered without touching a dead player.
 struct PlaybackTextureStore {
   std::mutex mutex;
+  std::unique_ptr<bangumi::TimingSamples> first_import;
   bool closed = false;
   int64_t active_id = 0;
   int64_t sampled_id = 0;
@@ -180,6 +182,8 @@ class VideoOutput {
   uint64_t render_errors_ = 0;
   uint64_t deadline_skips_ = 0;
   PlaybackRenderStatistics render_statistics_;
+  std::unique_ptr<PlaybackFrameTimings> frame_timings_;
+  LUID producer_luid_{};
 
   std::shared_ptr<PlaybackTextureStore> texture_store_ =
       std::make_shared<PlaybackTextureStore>();

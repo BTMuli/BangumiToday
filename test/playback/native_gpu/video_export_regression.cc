@@ -1,10 +1,12 @@
 // Pure frame-stream and timing checks. No player, media file, codec, or GPU.
 #include <future>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <thread>
 
 #include "inference/export_stats.h"
+#include "render_diagnostics.h"
 #include "video_export_cleanup.h"
 #include "video_export_stream.h"
 #include "video_export_summary.h"
@@ -391,6 +393,83 @@ void CheckSummaryTransfer() {
           "Duplicate or oversized summary reported misleading totals");
 }
 
+void CheckSharedTimingDistributions() {
+  Samples samples;
+  samples.Add(-1);
+  samples.Add(std::numeric_limits<double>::quiet_NaN());
+  samples.Add(std::numeric_limits<double>::infinity());
+  Require(samples.count() == 0 && samples.Percentile(95) == 0,
+          "Invalid samples polluted timing distribution");
+  for (int i = 1; i <= 100; ++i) samples.Add(i);
+  Require(samples.count() == 100 && samples.maximum() == 100 &&
+              samples.Percentile(50) >= 50 && samples.Percentile(50) <= 51.1 &&
+              samples.Percentile(95) >= 95 && samples.Percentile(95) <= 97 &&
+              samples.Percentile(99) >= 99 && samples.Percentile(99) <= 100 &&
+              samples.Percentile(100) == 100,
+          "Bounded timing percentile outside expected bin or measured maximum");
+  Samples one;
+  one.Add(0.003);
+  Require(one.Percentile(99) == one.maximum(), "Percentile exceeded actual max");
+
+  auto timings = std::make_unique<PlaybackFrameTimings>();
+  PlaybackRenderSample frame{};
+  const auto wait = static_cast<size_t>(PlaybackRenderStage::copy_wait);
+  frame.measured[wait] = true;
+  frame.stages[wait] = 7;
+  frame.gpu_polls = 3;
+  frame.interval_ns = 41'666'667;
+  frame.output_lateness_ms = 42;
+  timings->Record(frame, true);
+  frame.gpu_polls = 5;
+  frame.gpu_timeout = true;
+  frame.device_lost = true;
+  timings->Record(frame, false);
+  Require(timings->elapsed.count() == 1 && timings->wait.count() == 1 &&
+              timings->wait.maximum() == 7 && timings->render.count() == 0 &&
+              timings->publish.count() == 0 && timings->past_interval == 1 &&
+              timings->polls == 8 && timings->max_polls == 5 &&
+              timings->timeouts == 1 && timings->device_losses == 1,
+          "Failed or unavailable stages polluted successful-frame statistics");
+  PlaybackTextureTiming texture;
+  Samples imports;
+  const auto ready = PlaybackRenderClock::now();
+  texture.ready = ready;
+  texture.Sample(imports, ready + 3ms);
+  texture.Sample(imports, ready + 8ms);
+  Require(imports.count() == 1 && imports.maximum() == 3,
+          "Repeated import duplicated immutable-frame timing");
+}
+
+void CheckInferenceGenerations() {
+  using bangumi::inference::InferenceDiagnostics;
+  using bangumi::inference::FramePipeline;
+  const auto disabled = InferenceDiagnostics::Create(false, false);
+  Require(disabled.writer && !disabled.timings(),
+          "Disabling playback histogram also disabled status writer");
+  auto playback = InferenceDiagnostics::Create(false);
+  auto offline = InferenceDiagnostics::Create(true, false);
+  Require(playback.timings() && offline.timings() && !offline.writer,
+          "Playback and offline diagnostic sinks are not isolated");
+  FramePipeline::Timing sample{};
+  sample.gpu_measured = true;
+  sample.gpu_frame = 1;
+  sample.gpu_inference_ms = 8;
+  for (bool is_offline : {false, true}) {
+    auto* times = is_offline ? offline.timings() : playback.timings();
+    times->BeginPipeline(is_offline);
+    times->Record(sample);
+    times->Record(sample);
+    Require(times->submit.count() == 2 && times->inference.count() == 1,
+            "Repeated GPU timing counted as another measured frame");
+    times->BeginPipeline(is_offline);
+    times->Record(sample);
+    Require(times->generation == 2 &&
+                times->submit.count() == (is_offline ? 3u : 1u) &&
+                times->inference.count() == (is_offline ? 2u : 1u),
+            "Pipeline generation reset or offline accumulation incorrect");
+  }
+}
+
 void CheckTiming() {
   Stats stats;
   const auto origin = Clock::now();
@@ -436,6 +515,8 @@ int main() try {
   CheckInferenceAccounting();
   CheckSummaryTransfer();
   CheckTiming();
+  CheckSharedTimingDistributions();
+  CheckInferenceGenerations();
   std::cout << "PASS: frame stream, cleanup, cancellation, JaNai and TensorRT statistics\n";
   return 0;
 } catch (const std::exception& e) {

@@ -9,11 +9,58 @@ namespace bangumi::inference {
 
 // CPU timings describe the current submission. GPU timings may stay unchanged
 // across several submissions while the D3D and CUDA measurements retire.
-struct ExportStats {
+struct InferenceTimings {
   video_export::Samples context_wait, context_hold, map, unmap, submit,
       input, inference, output, total;
   uint64_t last_gpu_frame = 0;
 
+  uint64_t generation = 0;
+
+  // A playback snapshot describes one pipeline. Exports accumulate across
+  // reconfiguration; GPU frame numbers restart for both.
+  void BeginPipeline(bool offline) {
+    const auto next = generation + 1;
+    if (!offline) *this = {};
+    generation = next;
+    last_gpu_frame = 0;
+  }
+
+  void Record(const FramePipeline::Timing& timing) {
+    context_wait.Add(timing.context_wait_ms);
+    context_hold.Add(timing.context_hold_ms);
+    map.Add(timing.cuda_map_ms);
+    unmap.Add(timing.cuda_unmap_ms);
+    submit.Add(timing.to_frame_ms);
+    RecordGpu(timing);
+  }
+
+  void RecordGpu(const FramePipeline::Timing& timing) {
+    if (!timing.gpu_measured || timing.gpu_frame <= last_gpu_frame) return;
+    last_gpu_frame = timing.gpu_frame;
+    input.Add(timing.gpu_input_copy_ms);
+    inference.Add(timing.gpu_inference_ms);
+    output.Add(timing.gpu_output_copy_ms);
+    total.Add(timing.gpu_total_ms);
+  }
+
+  void WriteTimings(std::ostream& out) const {
+    out << " pipelineGeneration=" << generation;
+    if (submit.count())
+      out << " gpuCoveragePct=" << 100.0 * static_cast<double>(total.count()) /
+                                       static_cast<double>(submit.count());
+    context_wait.Write(out, "contextWait");
+    context_hold.Write(out, "contextHold");
+    map.Write(out, "cudaMap");
+    unmap.Write(out, "cudaUnmap");
+    submit.Write(out, "frameSubmit");
+    input.Write(out, "gpuInput");
+    inference.Write(out, "gpuInference");
+    output.Write(out, "gpuOutput");
+    total.Write(out, "gpuTotal");
+  }
+};
+
+struct ExportStats : InferenceTimings {
   uint64_t frames = 0, failed = 0, config_errors = 0;
   uint64_t memory = 0, disk = 0, compile = 0, prepare_failed = 0;
   double prepare_ms = 0, compile_ms = 0, load_warmup_ms = 0;
@@ -69,24 +116,6 @@ struct ExportStats {
     return prepare_failed ? "failed" : "unavailable";
   }
 
-  void Record(const FramePipeline::Timing& timing) {
-    context_wait.Add(timing.context_wait_ms);
-    context_hold.Add(timing.context_hold_ms);
-    map.Add(timing.cuda_map_ms);
-    unmap.Add(timing.cuda_unmap_ms);
-    submit.Add(timing.to_frame_ms);
-    RecordGpu(timing);
-  }
-
-  void RecordGpu(const FramePipeline::Timing& timing) {
-    if (!timing.gpu_measured || timing.gpu_frame <= last_gpu_frame) return;
-    last_gpu_frame = timing.gpu_frame;
-    input.Add(timing.gpu_input_copy_ms);
-    inference.Add(timing.gpu_inference_ms);
-    output.Add(timing.gpu_output_copy_ms);
-    total.Add(timing.gpu_total_ms);
-  }
-
   void Write(std::ostream& out) const {
     out << " janaiAttempts=" << frames + failed << " janaiFrames=" << frames
         << " janaiFailed=" << failed << " janaiConfigErrors=" << config_errors
@@ -95,15 +124,7 @@ struct ExportStats {
         << " trtFailedCount=" << prepare_failed
         << " trtPrepareMs=" << prepare_ms << " trtCompileMs=" << compile_ms
         << " trtLoadWarmupMs=" << load_warmup_ms;
-    context_wait.Write(out, "contextWait");
-    context_hold.Write(out, "contextHold");
-    map.Write(out, "cudaMap");
-    unmap.Write(out, "cudaUnmap");
-    submit.Write(out, "frameSubmit");
-    input.Write(out, "gpuInput");
-    inference.Write(out, "gpuInference");
-    output.Write(out, "gpuOutput");
-    total.Write(out, "gpuTotal");
+    WriteTimings(out);
   }
 };
 
@@ -113,9 +134,16 @@ struct InferenceDiagnostics {
   std::unique_ptr<ExportStats> summary;
   std::unique_ptr<PlaybackStatsWriter> writer;
 
-  static InferenceDiagnostics Create(bool offline) {
-    if (offline) return {std::make_unique<ExportStats>(), nullptr};
-    return {nullptr, std::make_unique<PlaybackStatsWriter>()};
+  std::unique_ptr<InferenceTimings> realtime;
+
+  InferenceTimings* timings() const {
+    return summary ? summary.get() : realtime.get();
+  }
+
+  static InferenceDiagnostics Create(bool offline, bool measure = true) {
+    if (offline) return {std::make_unique<ExportStats>(), nullptr, nullptr};
+    return {nullptr, std::make_unique<PlaybackStatsWriter>(),
+            measure ? std::make_unique<InferenceTimings>() : nullptr};
   }
 };
 }  // namespace bangumi::inference

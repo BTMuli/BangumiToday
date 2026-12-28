@@ -141,6 +141,7 @@ struct aji_ctx {
   // updates counters; the file is rewritten at most once per second.
   std::filesystem::path stats_path;
   InferenceDiagnostics diagnostics;
+  bool active_snapshot = false;
   uint64_t frames_inferred = 0;
   uint64_t frames_failed = 0;
   double last_gpu_ms = 0;
@@ -345,6 +346,7 @@ void DescribePlan(aji_ctx& state) {
 // writes run off the playback thread and replace the file atomically.
 void PublishStats(aji_ctx& state, const char* phase, bool force) noexcept try {
   if (!state.diagnostics.writer || state.stats_path.empty()) return;
+  state.active_snapshot = phase && std::strcmp(phase, "active") == 0;
   const auto now = std::chrono::steady_clock::now();
   if (!force &&
       state.stats_written != std::chrono::steady_clock::time_point{} &&
@@ -421,6 +423,13 @@ void PublishStats(aji_ctx& state, const char* phase, bool force) noexcept try {
     stream << "gpuTotalMs=" << timing.gpu_total_ms << "\n";
     stream << "gpuMeasuredFrame=" << timing.gpu_frame << "\n";
     stream << "gpuTimingValid=" << (timing.gpu_measured ? 1 : 0) << "\n";
+    if (state.diagnostics.realtime && state.pipeline) {
+      stream << "timings=inferenceLuid="
+             << static_cast<DWORD>(state.gpu.luid.HighPart)
+             << ':' << state.gpu.luid.LowPart;
+      state.diagnostics.realtime->WriteTimings(stream);
+      stream << '\n';
+    }
     stream << "ticket=" << state.last_ticket << "\n";
     stream << "reason=" << state.status_reason << "\n";
   }
@@ -432,17 +441,22 @@ void PublishStats(aji_ctx& state, const char* phase, bool force) noexcept try {
 
 // A reconfiguration can replace the pipeline before the next Submit. Poll its
 // last measurement once, without delaying teardown for a pending GPU sample.
-void CollectOfflineTiming(aji_ctx& state) noexcept try {
-  if (!state.diagnostics.summary || !state.pipeline) return;
+void CollectPipelineTiming(aji_ctx& state) noexcept try {
+  auto* timings = state.diagnostics.timings();
+  if (!timings || !state.pipeline) return;
   state.pipeline->CollectTiming();
-  state.diagnostics.summary->RecordGpu(state.pipeline->last_timing());
+  timings->RecordGpu(state.pipeline->last_timing());
 } catch (...) {
   // Device loss must not prevent releasing the filter.
 }
 
-void PublishOfflineSummary(aji_ctx& state) noexcept try {
+void PublishFinalSummary(aji_ctx& state) noexcept try {
+  CollectPipelineTiming(state);
+  // Flush short clips through the existing writer without replacing an
+  // error or preparing snapshot with a fabricated successful phase.
+  if (state.diagnostics.realtime && state.pipeline && state.active_snapshot)
+    PublishStats(state, "active", true);
   if (!state.diagnostics.summary) return;
-  CollectOfflineTiming(state);
   std::ostringstream out;
   out.imbue(std::locale::classic());
   out << std::fixed << std::setprecision(3)
@@ -546,7 +560,10 @@ AJI_EXPORT aji_ctx* aji_create(const aji_create_params* params) try {
                            : state->config_path.parent_path() / L"models";
   }
   if (state->runtime_dir.empty()) state->runtime_dir = module;
-  state->diagnostics = InferenceDiagnostics::Create(state->offline);
+  wchar_t flag[2]{};
+  const bool measure = GetEnvironmentVariableW(
+      L"BANGUMI_PLAYBACK_DIAGNOSTICS", flag, 2) != 1 || flag[0] != L'0';
+  state->diagnostics = InferenceDiagnostics::Create(state->offline, measure);
   if (state->diagnostics.writer && state->stats_path.empty())
     state->stats_path = DefaultStatsPath();
   // Optional components and engines live in writable per-user data, never in
@@ -608,7 +625,7 @@ AJI_EXPORT int aji_configure(aji_ctx* c, int w, int h, double fps, int* out_w,
   if (!out_w || !out_h) return AJI_ERR;
   *out_w = w;
   *out_h = h;
-  CollectOfflineTiming(*c);
+  CollectPipelineTiming(*c);
   c->pipeline.reset();
   c->pipeline_format = PixelFormat::kNone;
   c->last_ticket = 0;
@@ -794,7 +811,7 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
       c->pipeline_matrix != matrix || c->pipeline_siting != in->siting) {
     // Release the prepared TensorRT session before reattaching it to the
     // converter with new shader constants, even on same-size matrix changes.
-    CollectOfflineTiming(*c);
+    CollectPipelineTiming(*c);
     c->pipeline.reset();
     FramePipeline::Config config;
     config.runtime_directory = c->runtime_dir;
@@ -830,7 +847,8 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
       PublishStats(*c, "inference_failed", true);
       return AJI_ERR_ENGINE;
     }
-    if (c->diagnostics.summary) c->diagnostics.summary->last_gpu_frame = 0;
+    if (auto* timings = c->diagnostics.timings())
+      timings->BeginPipeline(c->offline);
     c->pipeline_format = format;
     c->pipeline_matrix = matrix;
     c->pipeline_siting = in->siting;
@@ -849,6 +867,11 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
     return AJI_ERR;
   }
   ++c->frames_inferred;
+  // A completed submission still consumed GPU time if this frame triggered
+  // the budget guard. Include it in the terminal failure snapshot.
+  const FramePipeline::Timing timing = c->pipeline->last_timing();
+  if (auto* timings = c->diagnostics.timings()) timings->Record(timing);
+  if (timing.gpu_measured) c->last_gpu_ms = timing.gpu_total_ms;
   if (c->pipeline->fallback_recommended()) {
     c->status_reason = "AnimeJaNai exceeded the frame budget for three windows";
     c->Log(kLogError, c->status_reason);
@@ -856,9 +879,6 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
     return AJI_ERR_ENGINE;
   }
   c->status_reason.clear();
-  const FramePipeline::Timing timing = c->pipeline->last_timing();
-  if (c->diagnostics.summary) c->diagnostics.summary->Record(timing);
-  if (timing.gpu_measured) c->last_gpu_ms = timing.gpu_total_ms;
   PublishStats(*c, "active", false);
   attempt.Success();
   return AJI_OK;
@@ -1008,7 +1028,7 @@ AJI_EXPORT const char* aji_last_error(aji_ctx* c) try {
 
 AJI_EXPORT void aji_destroy(aji_ctx** c) {
   if (!c || !*c) return;
-  PublishOfflineSummary(**c);
+  PublishFinalSummary(**c);
   delete *c;
   *c = nullptr;
 }

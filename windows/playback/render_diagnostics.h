@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <exception>
+#include "timing_samples.h"
 
 enum class PlaybackRenderStage {
   retire,
@@ -43,6 +44,7 @@ struct PlaybackRenderSample {
   static constexpr size_t stage_count =
       static_cast<size_t>(PlaybackRenderStage::count);
   std::array<double, stage_count> stages{};
+  std::array<bool, stage_count> measured{};
   PlaybackRenderClock::time_point finished{};
   uint64_t sequence = 0;
   uint64_t size_request = 0;
@@ -52,6 +54,9 @@ struct PlaybackRenderSample {
   int64_t width = 0;
   int64_t height = 0;
   int64_t target_time_ns = 0;
+  int64_t interval_ns = 0;
+  bool gpu_timeout = false;
+  bool device_lost = false;
   uint64_t frame_flags = 0;
   double elapsed_ms = 0;
   double queue_ms = 0;
@@ -75,6 +80,7 @@ class ScopedPlaybackTiming {
   ScopedPlaybackTiming& operator=(const ScopedPlaybackTiming&) = delete;
   void Finish() noexcept {
     if (!sample_) return;
+    sample_->measured[static_cast<size_t>(stage_)] = true;
     sample_->stages[static_cast<size_t>(stage_)] +=
         PlaybackRenderMilliseconds(PlaybackRenderClock::now() - started_);
     if (std::uncaught_exceptions() > exceptions_ && !sample_->failed_stage) {
@@ -88,6 +94,61 @@ class ScopedPlaybackTiming {
   PlaybackRenderStage stage_;
   PlaybackRenderClock::time_point started_;
   int exceptions_;
+};
+
+// One timestamp per immutable GPU frame, protected by the texture-store
+// mutex. A repeated Flutter import must not count as another video frame.
+struct PlaybackTextureTiming {
+  PlaybackRenderClock::time_point ready{};
+  void Sample(bangumi::TimingSamples& samples,
+              PlaybackRenderClock::time_point now) {
+    if (ready == PlaybackRenderClock::time_point{}) return;
+    samples.Add(PlaybackRenderMilliseconds(now - ready));
+    ready = {};
+  }
+};
+
+// Only the render worker accesses these distributions. Keep failures and
+// scheduler skips out of successful-frame timings. No per-frame allocations.
+struct PlaybackFrameTimings {
+  bangumi::TimingSamples queue, render, wait, publish, elapsed, prefetch, late;
+  uint64_t polls = 0, max_polls = 0, timeouts = 0, device_losses = 0;
+  uint64_t past_interval = 0;
+
+  void Record(const PlaybackRenderSample& sample, bool success) {
+    polls += sample.gpu_polls;
+    max_polls = (std::max)(max_polls, sample.gpu_polls);
+    if (sample.gpu_timeout) ++timeouts;
+    if (sample.device_lost) ++device_losses;
+    if (!success) return;
+    queue.Add(sample.queue_ms);
+    elapsed.Add(sample.elapsed_ms);
+    const auto add = [&](PlaybackRenderStage stage, bangumi::TimingSamples& dest) {
+      const auto index = static_cast<size_t>(stage);
+      if (sample.measured[index]) dest.Add(sample.stages[index]);
+    };
+    add(PlaybackRenderStage::mpv_render, render);
+    add(PlaybackRenderStage::copy_wait, wait);
+    add(PlaybackRenderStage::publish, publish);
+    if (sample.interval_ns > 0) {
+      late.Add(sample.output_lateness_ms);
+      if (sample.output_lateness_ms >= sample.interval_ns / 1'000'000.0)
+        ++past_interval;
+    }
+  }
+
+  void Write(std::ostream& out) const {
+    queue.Write(out, "queue");
+    render.Write(out, "mpvRender");
+    wait.Write(out, "gpuWait");
+    prefetch.Write(out, "prefetch");
+    publish.Write(out, "publish");
+    elapsed.Write(out, "frame");
+    late.Write(out, "producerLate");
+    out << " pastInterval=" << past_interval << " gpuPolls=" << polls
+        << " gpuMaxPolls=" << max_polls << " gpuTimeouts=" << timeouts
+        << " deviceLosses=" << device_losses;
+  }
 };
 
 struct PlaybackRenderStatistics {

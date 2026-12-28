@@ -1,7 +1,7 @@
 #pragma once
 
 #include <algorithm>
-#include <array>
+#include "timing_samples.h"
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -17,43 +17,7 @@ inline double Milliseconds(Clock::duration elapsed) {
   return std::chrono::duration<double, std::milli>(elapsed).count();
 }
 
-// Bounded even for long exports. Percentiles use the upper edge of 2%
-// logarithmic bins on (1 + microseconds). Means use the original samples.
-class Samples {
- public:
-  void Add(double ms) {
-    if (!std::isfinite(ms) || ms < 0) return;
-    ++count_;
-    total_ += ms;
-    const auto index = std::ceil(std::log1p(ms * 1000) / std::log(1.02));
-    ++bins_[static_cast<size_t>((std::min)(
-        index, static_cast<double>(bins_.size() - 1)))];
-  }
-
-  void Write(std::ostream& out, const char* name) const {
-    out << ' ' << name << "Count=" << count_;
-    if (count_) {
-      out << ' ' << name << "MeanMs=" << total_ / static_cast<double>(count_)
-          << ' ' << name << "P50Ms=" << Percentile(50)
-          << ' ' << name << "P95Ms=" << Percentile(95);
-    }
-  }
-
- private:
-  double Percentile(uint64_t p) const {
-    const auto rank = (count_ * p + 99) / 100;
-    uint64_t n = 0;
-    for (size_t i = 0; i < bins_.size(); ++i) {
-      n += bins_[i];
-      if (n >= rank)
-        return (std::pow(1.02, static_cast<double>(i)) - 1) / 1000;
-    }
-    return 0;
-  }
-  std::array<uint64_t, 1280> bins_{};
-  uint64_t count_ = 0;
-  double total_ = 0;
-};
+using Samples = TimingSamples;
 
 struct Timer {
   uint64_t count = 0;

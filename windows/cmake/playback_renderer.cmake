@@ -72,7 +72,7 @@ function(bangumi_configure_playback_renderer)
         "${_overlay_dir}/render_diagnostics.h" COPYONLY)
     configure_file("${_override_dir}/playback_presentation.h"
         "${_overlay_dir}/playback_presentation.h" COPYONLY)
-    foreach(_header graphics_device_lost.h d3d11_surface_manager.h render_d3d11.h)
+    foreach(_header graphics_device_lost.h d3d11_surface_manager.h render_d3d11.h timing_samples.h)
         configure_file("${_override_dir}/${_header}"
             "${_overlay_dir}/${_header}" COPYONLY)
     endforeach()
