@@ -6,25 +6,58 @@ enum PlaybackTouchAxis { position, volume }
 
 typedef PlaybackTouchAdjustment = ({PlaybackTouchAxis axis, double pixels});
 
-/// Pointer-independent swipe policy. The first finger alone never adjusts
-/// playback. A third finger or cancellation invalidates the entire sequence.
+/// Touchscreens supply two contacts. Precision trackpads supply one cumulative
+/// pan for the whole gesture. Never combine contacts from different devices.
 class PlaybackTouchSwipe {
   static const _slop = 16.0;
   static const _directionRatio = 1.35;
+  static const _turnDistance = 24.0;
 
   final _positions = <int, Offset>{};
   Map<int, Offset>? _origins;
-  PlaybackTouchAxis? _axis;
+  int? _panPointer;
+  Offset _turnOrigin = Offset.zero;
   PlaybackTouchAdjustment? _last;
   bool _cancelled = false;
 
   bool contains(int pointer) => _positions.containsKey(pointer);
-  bool get hasContacts => _positions.isNotEmpty;
+  bool get hasContacts => _positions.isNotEmpty || _panPointer != null;
   bool get hasPair => _origins != null;
   bool get cancelled => _cancelled;
+  bool get panning => _panPointer != null;
+  bool isPan(int pointer) => _panPointer == pointer;
+
+  bool startPan(int pointer) {
+    if (hasContacts) return false;
+    _panPointer = pointer;
+    return true;
+  }
+
+  PlaybackTouchAdjustment? pan(
+    int pointer,
+    Offset displacement, {
+    required double scale,
+    required double rotation,
+  }) {
+    if (!isPan(pointer) || _cancelled) return null;
+    // Allow small sensor noise, but never commit a pinch or rotation as a seek.
+    if ((scale - 1).abs() > 0.02 || rotation.abs() > 0.05) {
+      cancel();
+      return null;
+    }
+    return _adjust(displacement);
+  }
+
+  PlaybackTouchAdjustment? endPan(int pointer) {
+    if (!isPan(pointer)) return null;
+    var result = _last;
+    _reset();
+    return result;
+  }
 
   /// Returns true only when the initial pair is formed.
   bool down(int pointer, Offset position) {
+    if (panning) return false;
     if (_positions.isEmpty) _reset();
     _positions[pointer] = position;
     if (_origins != null) {
@@ -44,29 +77,54 @@ class PlaybackTouchSwipe {
     var deltas = [
       for (var entry in _positions.entries) entry.value - origins[entry.key]!,
     ];
-    var average = (deltas[0] + deltas[1]) / 2;
-    if (_axis == null) {
-      var x = average.dx.abs();
-      var y = average.dy.abs();
-      // A pinch or turn must not select an axis, and ambiguous diagonal
-      // movement waits for a clearer direction.
-      bool coherent(double a, double b) =>
-          a * b > 0 && a.abs() >= _slop / 2 && b.abs() >= _slop / 2;
-      if (x >= _slop &&
-          x >= y * _directionRatio &&
-          coherent(deltas[0].dx, deltas[1].dx)) {
-        _axis = PlaybackTouchAxis.position;
-      } else if (y >= _slop &&
-          y >= x * _directionRatio &&
-          coherent(deltas[0].dy, deltas[1].dy)) {
-        _axis = PlaybackTouchAxis.volume;
+    return _adjust((deltas[0] + deltas[1]) / 2, contacts: deltas);
+  }
+
+  PlaybackTouchAdjustment? _adjust(
+    Offset displacement, {
+    List<Offset>? contacts,
+  }) {
+    var axis = _last?.axis;
+    if (axis == null) {
+      var x = displacement.dx.abs();
+      var y = displacement.dy.abs();
+      if (x >= _slop && x >= y * _directionRatio) {
+        axis = PlaybackTouchAxis.position;
+      } else if (y >= _slop && y >= x * _directionRatio) {
+        axis = PlaybackTouchAxis.volume;
       } else {
         return null;
       }
+      if (contacts != null) {
+        double component(Offset p) =>
+            axis == PlaybackTouchAxis.position ? p.dx : p.dy;
+        var a = component(contacts[0]);
+        var b = component(contacts[1]);
+        if (a * b <= 0 || a.abs() < _slop / 2 || b.abs() < _slop / 2) {
+          return null;
+        }
+      }
+      _turnOrigin = displacement;
+    } else {
+      // Measure the turn locally, so a short vertical stroke can cancel even
+      // after a long horizontal seek (and vice versa). Ignore gradual drift.
+      var movement = displacement - _turnOrigin;
+      var horizontal = axis == PlaybackTouchAxis.position;
+      var along = (horizontal ? movement.dx : movement.dy).abs();
+      var across = (horizontal ? movement.dy : movement.dx).abs();
+      if (across >= _turnDistance && across >= along * _directionRatio) {
+        cancel();
+        return null;
+      }
+      if (along >= _slop && along >= across) _turnOrigin = displacement;
     }
-    var delta = _axis == PlaybackTouchAxis.position ? average.dx : -average.dy;
-    var pixels = delta.sign * (delta.abs() - _slop).clamp(0.0, double.infinity);
-    return _last = (axis: _axis!, pixels: pixels);
+    // The threshold selects an axis. Subtracting it from a seek would make
+    // half-width and full-width swipes fall short of 60 and 120 seconds.
+    var dy = -displacement.dy;
+    var pixels = axis == PlaybackTouchAxis.position
+        ? displacement.dx
+        : dy.sign * (dy.abs() - _slop).clamp(0.0, double.infinity);
+    return _last = (axis: axis, pixels: pixels);
   }
 
   void cancel() {
@@ -88,7 +146,7 @@ class PlaybackTouchSwipe {
 
   void _reset() {
     _origins = null;
-    _axis = null;
+    _panPointer = null;
     _last = null;
     _cancelled = false;
   }
@@ -100,7 +158,7 @@ int playbackTouchVolume(double initial, double pixels, double height) {
   return (initial + pixels / height * 100).clamp(0.0, 100.0).round();
 }
 
-/// A full-width swipe seeks at most one minute (or the clip's duration).
+/// One video width moves two minutes in either direction, bounded by the clip.
 /// Whole seconds keep feedback stable and avoid micro-seeks.
 Duration playbackTouchPosition({
   required Duration initial,
@@ -110,8 +168,8 @@ Duration playbackTouchPosition({
 }) {
   var durationMs = duration.inMilliseconds;
   if (durationMs <= 0) return Duration.zero;
-  var span = durationMs.clamp(0, 60000);
-  var delta = width <= 0 ? 0 : (pixels / width * span / 1000).round() * 1000;
+  if (width <= 0) return initial;
+  var delta = ((pixels / width).clamp(-1.0, 1.0) * 120).round() * 1000;
   return Duration(
     milliseconds: (initial.inMilliseconds + delta).clamp(0, durationMs),
   );

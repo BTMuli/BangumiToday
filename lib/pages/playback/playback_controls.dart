@@ -226,6 +226,7 @@ class _PlaybackVideoControlsState
                       },
                       onPointerSignal: (event) {
                         if (event is PointerScrollEvent &&
+                            event.scrollDelta.dy != 0 &&
                             !widget.overlay.showHelp &&
                             !_contextMenu.isOpen) {
                           GestureBinding.instance.pointerSignalResolver

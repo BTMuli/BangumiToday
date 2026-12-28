@@ -5,11 +5,16 @@ part of 'playback_page.dart';
 /// A lone touch is rejected on release, leaving existing gestures alone.
 class _PlaybackTwoFingerRecognizer extends OneSequenceGestureRecognizer {
   _PlaybackTwoFingerRecognizer()
-    : super(supportedDevices: const {PointerDeviceKind.touch});
+    : super(
+        supportedDevices: const {
+          PointerDeviceKind.touch,
+          PointerDeviceKind.trackpad,
+        },
+      );
 
   final _swipe = PlaybackTouchSwipe();
   int? _pairViewId;
-  VoidCallback? onPair;
+  VoidCallback? onBegin;
   ValueChanged<PlaybackTouchAdjustment>? onUpdate;
   ValueChanged<PlaybackTouchAdjustment?>? onEnd;
   VoidCallback? onCancel;
@@ -19,6 +24,7 @@ class _PlaybackTwoFingerRecognizer extends OneSequenceGestureRecognizer {
 
   @override
   void addAllowedPointer(PointerDownEvent event) {
+    if (event.kind != PointerDeviceKind.touch || _swipe.panning) return;
     super.addAllowedPointer(event);
     var cancelled = _swipe.cancelled;
     var pair = _swipe.down(event.pointer, event.localPosition);
@@ -28,10 +34,18 @@ class _PlaybackTwoFingerRecognizer extends OneSequenceGestureRecognizer {
     if (pair && !_swipe.cancelled) {
       _pairViewId = event.viewId;
       GestureBinding.instance.pointerRouter.addGlobalRoute(_extraTouch);
-      onPair?.call();
+      onBegin?.call();
     } else if (!cancelled && _swipe.cancelled) {
       onCancel?.call();
     }
+  }
+
+  @override
+  void addAllowedPointerPanZoom(PointerPanZoomStartEvent event) {
+    if (!_swipe.startPan(event.pointer)) return;
+    startTrackingPointer(event.pointer, event.transform);
+    resolvePointer(event.pointer, GestureDisposition.accepted);
+    onBegin?.call();
   }
 
   // Only while a pair already owns the video gesture, catch an additional
@@ -54,13 +68,34 @@ class _PlaybackTwoFingerRecognizer extends OneSequenceGestureRecognizer {
 
   @override
   void handleNonAllowedPointer(PointerDownEvent event) {
-    // Mouse, stylus and trackpad events do not participate in this sequence.
+    // Mouse and stylus events do not participate in this sequence.
   }
 
   @override
   void handleEvent(PointerEvent event) {
+    if (_swipe.isPan(event.pointer)) {
+      if (event is PointerPanZoomUpdateEvent) {
+        var cancelled = _swipe.cancelled;
+        var adjustment = _swipe.pan(
+          event.pointer,
+          event.pan,
+          scale: event.scale,
+          rotation: event.rotation,
+        );
+        if (!cancelled && _swipe.cancelled) onCancel?.call();
+        if (adjustment != null) onUpdate?.call(adjustment);
+      } else if (event is PointerPanZoomEndEvent ||
+          event is PointerCancelEvent) {
+        var result = _swipe.endPan(event.pointer);
+        stopTrackingPointer(event.pointer);
+        onEnd?.call(event is PointerCancelEvent ? null : result);
+      }
+      return;
+    }
     if (event is PointerMoveEvent) {
+      var cancelled = _swipe.cancelled;
       var adjustment = _swipe.move(event.pointer, event.localPosition);
+      if (!cancelled && _swipe.cancelled) onCancel?.call();
       if (adjustment != null) onUpdate?.call(adjustment);
     } else if (event is PointerUpEvent || event is PointerCancelEvent) {
       var paired = _swipe.hasPair;
@@ -78,7 +113,10 @@ class _PlaybackTwoFingerRecognizer extends OneSequenceGestureRecognizer {
 
   @override
   void rejectGesture(int pointer) {
-    if (_swipe.contains(pointer)) {
+    if (_swipe.isPan(pointer)) {
+      _swipe.endPan(pointer);
+      onCancel?.call();
+    } else if (_swipe.contains(pointer)) {
       if (_swipe.hasPair && !_swipe.cancelled) onCancel?.call();
       _swipe.up(pointer, cancelled: true);
     }
@@ -99,8 +137,12 @@ class _PlaybackTwoFingerRecognizer extends OneSequenceGestureRecognizer {
 }
 
 class _PlaybackTouchSession {
-  _PlaybackTouchSession(this.player, PlaybackStore store, this.surface)
-    : mediaKey = store.current?.key,
+  _PlaybackTouchSession(
+    this.player,
+    PlaybackStore store,
+    this.surface,
+    this.audibleVolume,
+  ) : mediaKey = store.current?.key,
       sessionId = store.sessionId,
       position = player.state.position,
       duration = player.state.duration,
@@ -112,6 +154,7 @@ class _PlaybackTouchSession {
   final Duration position;
   final Duration duration;
   final double volume;
+  final double audibleVolume;
   final Size surface;
 
   bool isCurrent(PlaybackStore store) =>
@@ -151,7 +194,7 @@ class _PlaybackTouchSurfaceState extends State<_PlaybackTouchSurface> {
   int? _previewVolume;
   int? _feedbackId;
   Timer? _volumeTimer;
-  ({_PlaybackTouchSession session, int value})? _pendingVolume;
+  ({_PlaybackTouchSession session, double value, bool restore})? _pendingVolume;
   bool _volumeWriting = false;
 
   bool _isCurrent(_PlaybackTouchSession session) =>
@@ -164,7 +207,12 @@ class _PlaybackTouchSurfaceState extends State<_PlaybackTouchSurface> {
     _previewPosition = null;
     _previewVolume = null;
     _feedbackId = null;
-    var session = _PlaybackTouchSession(widget.player, widget.store, surface);
+    var session = _PlaybackTouchSession(
+      widget.player,
+      widget.store,
+      surface,
+      widget.overlay.audibleVolume,
+    );
     _session = _isCurrent(session) ? session : null;
   }
 
@@ -185,9 +233,11 @@ class _PlaybackTouchSurfaceState extends State<_PlaybackTouchSurface> {
         );
         if (_previewPosition == target) return;
         _previewPosition = target;
-        var seconds = (target - session.position).inSeconds;
+        var seconds = (target - session.position).inMilliseconds / 1000;
         widget.overlay.show(
-          '${seconds < 0 ? '后退' : '前进'} ${seconds.abs()} 秒',
+          seconds == 0
+              ? '当前进度'
+              : '${seconds < 0 ? '后退' : '前进'} ${seconds.abs().round()} 秒',
           seconds < 0
               ? material.Icons.fast_rewind_rounded
               : material.Icons.fast_forward_rounded,
@@ -204,7 +254,11 @@ class _PlaybackTouchSurfaceState extends State<_PlaybackTouchSurface> {
         );
         if (_previewVolume == target) return;
         _previewVolume = target;
-        _pendingVolume = (session: session, value: target);
+        _pendingVolume = (
+          session: session,
+          value: target.toDouble(),
+          restore: false,
+        );
         _scheduleVolume();
         widget.overlay.show(
           target == 0 ? '已静音' : '音量 $target%',
@@ -239,13 +293,23 @@ class _PlaybackTouchSurfaceState extends State<_PlaybackTouchSurface> {
       widget.run(() async {
         try {
           if (!_isCurrent(pending.session)) return;
-          await pending.session.player.setVolume(pending.value.toDouble());
-          if (pending.value > 0 && _isCurrent(pending.session)) {
-            widget.overlay.audibleVolume = pending.value.toDouble();
+          await pending.session.player.setVolume(pending.value);
+          if (_isCurrent(pending.session)) {
+            if (pending.restore) {
+              widget.overlay.audibleVolume = pending.session.audibleVolume;
+            } else if (pending.value > 0) {
+              widget.overlay.audibleVolume = pending.value;
+            }
           }
         } finally {
           _volumeWriting = false;
-          if (mounted) _scheduleVolume();
+          if (mounted && _pendingVolume != null) {
+            if (_pendingVolume!.restore) {
+              _writePendingVolume();
+            } else {
+              _scheduleVolume();
+            }
+          }
         }
       }),
     );
@@ -254,11 +318,11 @@ class _PlaybackTouchSurfaceState extends State<_PlaybackTouchSurface> {
   void _end(PlaybackTouchAdjustment? adjustment) {
     var session = _session;
     var target = _previewPosition;
-    _session = null;
     if (session == null || adjustment == null || !_isCurrent(session)) {
       _cancel();
       return;
     }
+    _session = null;
     if (adjustment.axis == PlaybackTouchAxis.position &&
         target != null &&
         target != session.position) {
@@ -276,11 +340,29 @@ class _PlaybackTouchSurfaceState extends State<_PlaybackTouchSurface> {
   }
 
   void _cancel() {
+    var session = _session;
+    if (session == null) return;
     _session = null;
-    _pendingVolume = null;
-    _volumeTimer?.cancel();
-    _volumeTimer = null;
-    if (_feedbackId case var id?) widget.overlay.clearFeedback(id);
+    var current = _isCurrent(session);
+    if (_previewVolume != null) {
+      // Serialize rollback after any in-flight preview. A second cancellation
+      // on pointer release must not discard the pending restore.
+      _pendingVolume = current
+          ? (session: session, value: session.volume, restore: true)
+          : null;
+      _writePendingVolume();
+    }
+    if (_feedbackId case var id?) {
+      if (current && widget.overlay.feedback?.id == id) {
+        widget.overlay.show(
+          _previewVolume == null ? '已取消进度调整' : '已取消音量调整',
+          material.Icons.undo_rounded,
+          replaceId: id,
+        );
+      } else {
+        widget.overlay.clearFeedback(id);
+      }
+    }
     _feedbackId = null;
   }
 
@@ -317,7 +399,7 @@ class _PlaybackTouchSurfaceState extends State<_PlaybackTouchSurface> {
                       ..onUpdate = _update
                       ..onEnd = _end
                       ..onCancel = _cancel
-                      ..onPair = () => _begin(surface);
+                      ..onBegin = () => _begin(surface);
                   }),
             },
             child: const SizedBox.expand(),
