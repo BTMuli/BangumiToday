@@ -185,11 +185,17 @@ class _PlaybackOverlayController extends ChangeNotifier {
     return closed;
   }
 
-  void show(String text, IconData icon, {String? detail, double? level}) {
+  void show(
+    String text,
+    IconData icon, {
+    String? detail,
+    double? level,
+    int? replaceId,
+  }) {
     if (_disposed) return;
     _timer?.cancel();
     feedback = _PlaybackFeedback(
-      ++_sequence,
+      replaceId != null && feedback?.id == replaceId ? replaceId : ++_sequence,
       text,
       icon,
       detail: detail,
@@ -200,6 +206,13 @@ class _PlaybackOverlayController extends ChangeNotifier {
       feedback = null;
       notifyListeners();
     });
+  }
+
+  void clearFeedback(int id) {
+    if (_disposed || feedback?.id != id) return;
+    _timer?.cancel();
+    feedback = null;
+    notifyListeners();
   }
 
   void toggleInfo() {

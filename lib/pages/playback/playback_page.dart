@@ -57,6 +57,7 @@ import 'playback_label.dart';
 import 'playback_material_scope.dart';
 import 'playback_position_label.dart';
 import 'playback_seek_pixels.dart';
+import 'playback_touch_swipe.dart';
 import 'playback_window_mode.dart';
 
 part 'playback_control_commands.dart';
@@ -65,6 +66,7 @@ part 'playback_control_menus.dart';
 part 'playback_control_buttons.dart';
 part 'playback_control_settings.dart';
 part 'playback_controls.dart';
+part 'playback_touch_gesture.dart';
 part 'playback_overlay.dart';
 part 'playback_seek_bar.dart';
 part 'playback_seek_preview.dart';

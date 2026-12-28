@@ -1,0 +1,329 @@
+part of 'playback_page.dart';
+
+/// Claims the two touch arenas as soon as a pair forms, so the surrounding
+/// single-pointer double-tap recognizer cannot interpret a two-finger swipe.
+/// A lone touch is rejected on release, leaving existing gestures alone.
+class _PlaybackTwoFingerRecognizer extends OneSequenceGestureRecognizer {
+  _PlaybackTwoFingerRecognizer()
+    : super(supportedDevices: const {PointerDeviceKind.touch});
+
+  final _swipe = PlaybackTouchSwipe();
+  int? _pairViewId;
+  VoidCallback? onPair;
+  ValueChanged<PlaybackTouchAdjustment>? onUpdate;
+  ValueChanged<PlaybackTouchAdjustment?>? onEnd;
+  VoidCallback? onCancel;
+
+  @override
+  String get debugDescription => 'playback two-finger swipe';
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    var cancelled = _swipe.cancelled;
+    var pair = _swipe.down(event.pointer, event.localPosition);
+    if (!_swipe.hasPair) return;
+    resolve(GestureDisposition.accepted);
+    // An additional contact cancels without releasing the claimed arenas.
+    if (pair && !_swipe.cancelled) {
+      _pairViewId = event.viewId;
+      GestureBinding.instance.pointerRouter.addGlobalRoute(_extraTouch);
+      onPair?.call();
+    } else if (!cancelled && _swipe.cancelled) {
+      onCancel?.call();
+    }
+  }
+
+  // Only while a pair already owns the video gesture, catch an additional
+  // touch in this view (even if it lands on the control bar). Claim its arena
+  // as well and cancel the pending adjustment, rather than clicking a button.
+  void _extraTouch(PointerEvent event) {
+    if (event is PointerDownEvent &&
+        event.kind == PointerDeviceKind.touch &&
+        event.viewId == _pairViewId &&
+        !_swipe.contains(event.pointer)) {
+      addPointer(event);
+    }
+  }
+
+  void _stopExtraTouch() {
+    if (_pairViewId == null) return;
+    _pairViewId = null;
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_extraTouch);
+  }
+
+  @override
+  void handleNonAllowedPointer(PointerDownEvent event) {
+    // Mouse, stylus and trackpad events do not participate in this sequence.
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event is PointerMoveEvent) {
+      var adjustment = _swipe.move(event.pointer, event.localPosition);
+      if (adjustment != null) onUpdate?.call(adjustment);
+    } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+      var paired = _swipe.hasPair;
+      var cancelled = _swipe.cancelled;
+      var result = _swipe.up(
+        event.pointer,
+        cancelled: event is PointerCancelEvent,
+      );
+      if (paired && !cancelled && event is PointerCancelEvent) onCancel?.call();
+      if (!paired) resolvePointer(event.pointer, GestureDisposition.rejected);
+      stopTrackingPointer(event.pointer);
+      if (paired && !_swipe.hasContacts) onEnd?.call(result);
+    }
+  }
+
+  @override
+  void rejectGesture(int pointer) {
+    if (_swipe.contains(pointer)) {
+      if (_swipe.hasPair && !_swipe.cancelled) onCancel?.call();
+      _swipe.up(pointer, cancelled: true);
+    }
+    stopTrackingPointer(pointer);
+  }
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {
+    _stopExtraTouch();
+    resolve(GestureDisposition.rejected);
+  }
+
+  @override
+  void dispose() {
+    _stopExtraTouch();
+    super.dispose();
+  }
+}
+
+class _PlaybackTouchSession {
+  _PlaybackTouchSession(this.player, PlaybackStore store, this.surface)
+    : mediaKey = store.current?.key,
+      sessionId = store.sessionId,
+      position = player.state.position,
+      duration = player.state.duration,
+      volume = player.state.volume;
+
+  final Player player;
+  final String? mediaKey;
+  final String sessionId;
+  final Duration position;
+  final Duration duration;
+  final double volume;
+  final Size surface;
+
+  bool isCurrent(PlaybackStore store) =>
+      mediaKey != null &&
+      store.current?.key == mediaKey &&
+      store.sessionId == sessionId &&
+      identical(store.player, player) &&
+      !store.isClosed &&
+      !store.loading &&
+      !store.isOpening;
+}
+
+/// Occupies only the video image, below the normal interactive controls.
+/// It is reused for windowed and fullscreen playback, without intercepting
+/// taps on the seek bar, volume controls, or menus.
+class _PlaybackTouchSurface extends StatefulWidget {
+  const _PlaybackTouchSurface({
+    super.key,
+    required this.player,
+    required this.store,
+    required this.overlay,
+    required this.run,
+  });
+
+  final Player player;
+  final PlaybackStore store;
+  final _PlaybackOverlayController overlay;
+  final Future<void> Function(Future<void> Function()) run;
+
+  @override
+  State<_PlaybackTouchSurface> createState() => _PlaybackTouchSurfaceState();
+}
+
+class _PlaybackTouchSurfaceState extends State<_PlaybackTouchSurface> {
+  _PlaybackTouchSession? _session;
+  Duration? _previewPosition;
+  int? _previewVolume;
+  int? _feedbackId;
+  Timer? _volumeTimer;
+  ({_PlaybackTouchSession session, int value})? _pendingVolume;
+  bool _volumeWriting = false;
+
+  bool _isCurrent(_PlaybackTouchSession session) =>
+      mounted &&
+      identical(widget.player, session.player) &&
+      session.isCurrent(widget.store) &&
+      !widget.overlay.showHelp;
+
+  void _begin(Size surface) {
+    _previewPosition = null;
+    _previewVolume = null;
+    _feedbackId = null;
+    var session = _PlaybackTouchSession(widget.player, widget.store, surface);
+    _session = _isCurrent(session) ? session : null;
+  }
+
+  void _update(PlaybackTouchAdjustment adjustment) {
+    var session = _session;
+    if (session == null || !_isCurrent(session)) {
+      _cancel();
+      return;
+    }
+    switch (adjustment.axis) {
+      case PlaybackTouchAxis.position:
+        if (session.duration <= Duration.zero) return;
+        var target = playbackTouchPosition(
+          initial: session.position,
+          duration: session.duration,
+          pixels: adjustment.pixels,
+          width: session.surface.width,
+        );
+        if (_previewPosition == target) return;
+        _previewPosition = target;
+        var seconds = (target - session.position).inSeconds;
+        widget.overlay.show(
+          '${seconds < 0 ? '后退' : '前进'} ${seconds.abs()} 秒',
+          seconds < 0
+              ? material.Icons.fast_rewind_rounded
+              : material.Icons.fast_forward_rounded,
+          detail:
+              '${_playbackTime(target)} / ${_playbackTime(session.duration)}',
+          level: target.inMilliseconds / session.duration.inMilliseconds,
+          replaceId: _feedbackId,
+        );
+      case PlaybackTouchAxis.volume:
+        var target = playbackTouchVolume(
+          session.volume,
+          adjustment.pixels,
+          session.surface.height,
+        );
+        if (_previewVolume == target) return;
+        _previewVolume = target;
+        _pendingVolume = (session: session, value: target);
+        _scheduleVolume();
+        widget.overlay.show(
+          target == 0 ? '已静音' : '音量 $target%',
+          target == 0
+              ? material.Icons.volume_off_rounded
+              : material.Icons.volume_up_rounded,
+          level: target / 100,
+          replaceId: _feedbackId,
+        );
+    }
+    _feedbackId = widget.overlay.feedback?.id;
+  }
+
+  // Coalesce rapid touch movement into a single in-flight native volume
+  // request, retaining the latest target and flushing it on release.
+  void _scheduleVolume() {
+    if (_volumeTimer != null || _volumeWriting || _pendingVolume == null) {
+      return;
+    }
+    _volumeTimer = Timer(const Duration(milliseconds: 60), _writePendingVolume);
+  }
+
+  void _writePendingVolume() {
+    _volumeTimer?.cancel();
+    _volumeTimer = null;
+    if (_volumeWriting) return;
+    var pending = _pendingVolume;
+    _pendingVolume = null;
+    if (pending == null || !_isCurrent(pending.session)) return;
+    _volumeWriting = true;
+    unawaited(
+      widget.run(() async {
+        try {
+          if (!_isCurrent(pending.session)) return;
+          await pending.session.player.setVolume(pending.value.toDouble());
+          if (pending.value > 0 && _isCurrent(pending.session)) {
+            widget.overlay.audibleVolume = pending.value.toDouble();
+          }
+        } finally {
+          _volumeWriting = false;
+          if (mounted) _scheduleVolume();
+        }
+      }),
+    );
+  }
+
+  void _end(PlaybackTouchAdjustment? adjustment) {
+    var session = _session;
+    var target = _previewPosition;
+    _session = null;
+    if (session == null || adjustment == null || !_isCurrent(session)) {
+      _cancel();
+      return;
+    }
+    if (adjustment.axis == PlaybackTouchAxis.position &&
+        target != null &&
+        target != session.position) {
+      // No seek while tracking the fingers. Only the final target is applied.
+      unawaited(
+        widget.run(() async {
+          if (!_isCurrent(session)) return;
+          widget.overlay.cancelUpscaleTransition(resume: true);
+          await widget.store.seek(target);
+        }),
+      );
+    } else if (adjustment.axis == PlaybackTouchAxis.volume) {
+      _writePendingVolume();
+    }
+  }
+
+  void _cancel() {
+    _session = null;
+    _pendingVolume = null;
+    _volumeTimer?.cancel();
+    _volumeTimer = null;
+    if (_feedbackId case var id?) widget.overlay.clearFeedback(id);
+    _feedbackId = null;
+  }
+
+  @override
+  void dispose() {
+    _volumeTimer?.cancel();
+    _pendingVolume = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      var fitted = playbackSurfaceSize(
+        constraints.maxWidth,
+        constraints.maxHeight,
+        widget.store.aspectRatio,
+      );
+      var surface = Size(fitted.width, fitted.height);
+      return Center(
+        child: SizedBox.fromSize(
+          size: surface,
+          child: RawGestureDetector(
+            behavior: HitTestBehavior.opaque,
+            // This augments the existing input; it is not a new accessibility
+            // action or keyboard control.
+            excludeFromSemantics: true,
+            gestures: {
+              _PlaybackTwoFingerRecognizer:
+                  GestureRecognizerFactoryWithHandlers<
+                    _PlaybackTwoFingerRecognizer
+                  >(_PlaybackTwoFingerRecognizer.new, (recognizer) {
+                    recognizer
+                      ..onUpdate = _update
+                      ..onEnd = _end
+                      ..onCancel = _cancel
+                      ..onPair = () => _begin(surface);
+                  }),
+            },
+            child: const SizedBox.expand(),
+          ),
+        ),
+      );
+    },
+  );
+}

@@ -257,6 +257,13 @@ class _PlaybackVideoControlsState
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
+                              _PlaybackTouchSurface(
+                                key: ValueKey(item.key),
+                                player: widget.player,
+                                store: widget.store,
+                                overlay: widget.overlay,
+                                run: widget.run,
+                              ),
                               _PlaybackUpscaleTransition(
                                 key: ValueKey(item.key),
                                 mode: _upscaleTransitionMode,
