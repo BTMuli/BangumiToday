@@ -45,7 +45,8 @@ class InteropContext final {
   uint64_t SignalQueue();
   // Advances the shared fence from the D3D11 immediate context (GPU-side only).
   uint64_t SignalFromD3D11(ID3D11DeviceContext4* context4);
-  // Makes later D3D11 work wait for a value on the GPU; never blocks the CPU.
+  // Makes later D3D11 work wait for an outstanding value on the GPU. Already
+  // completed values need no queue wait; neither case blocks the CPU.
   void WaitOnD3D11(ID3D11DeviceContext4* context4, uint64_t value);
 
   bool Complete(uint64_t value) const;

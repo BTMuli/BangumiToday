@@ -264,7 +264,9 @@ uint64_t InteropContext::SignalFromD3D11(ID3D11DeviceContext4* context4) {
 void InteropContext::WaitOnD3D11(ID3D11DeviceContext4* context4,
                                  uint64_t value) {
   if (!context4) throw std::invalid_argument("Missing D3D11 context4");
-  if (value == 0) return;
+  // An already retired ticket does not need another GPU queue wait.
+  // Complete also validates the ticket and detects device removal.
+  if (Complete(value)) return;
   Check(context4->Wait(state_->fence11.Get(), value),
         "Wait for shared D3D12 work on D3D11");
 }
@@ -275,9 +277,12 @@ uint64_t InteropContext::Submit(
   auto& state = *state_;
   if (wait_value > state.value)
     throw std::invalid_argument("Unknown interop fence value");
+  // A single fence snapshot is sufficient for allocator selection: completion
+  // only advances along the ordered shared-fence timeline.
+  const uint64_t completed = state.CompletedValue();
   State::Slot* slot = nullptr;
   for (auto& candidate : state.slots) {
-    if (candidate.value == 0 || state.CompletedValue() >= candidate.value) {
+    if (candidate.value == 0 || completed >= candidate.value) {
       slot = &candidate;
       break;
     }
@@ -313,7 +318,9 @@ uint64_t InteropContext::Submit(
         "Reset the D3D12 command list");
   record(slot->list.Get());
   Check(slot->list->Close(), "Close the D3D12 command list");
-  if (wait_value)
+  // Reuse the allocator scan's completion snapshot. If the dependency was
+  // still outstanding, retain the GPU-side wait (no CPU synchronization).
+  if (wait_value > completed)
     Check(state.queue->Wait(state.fence.Get(), wait_value),
           "Wait for shared D3D11 work on D3D12");
   ID3D12CommandList* lists[] = {slot->list.Get()};
