@@ -122,8 +122,12 @@ class BmfFilterModel {
   BmfBroadcastFilter broadcastFilter = BmfBroadcastFilter.all;
 
   /// null 表示全选，空集合表示未选任何项。
-  Set<int>? selectedYears;
-  Set<int>? selectedSeasons;
+  Set<int>? _selectedYears;
+  Set<int>? _selectedSeasons;
+  Set<int>? get selectedYears => _selectedYears;
+  Set<int>? get selectedSeasons => _selectedSeasons;
+  BmfQuarter? _currentQuarter;
+  BmfQuarter? get currentQuarter => _currentQuarter;
   BmfSortOrder sortOrder = BmfSortOrder.attention;
   List<int> yearOptions = [];
   String searchQuery = '';
@@ -202,14 +206,21 @@ class BmfFilterModel {
       selectedYears!.contains(BmfQuarter.unknown.year);
 
   void selectYears(Set<int>? years) {
-    selectedYears = years == null ? null : Set.of(years);
-    if (hasOnlyUnknownYear) selectedSeasons = null;
+    _currentQuarter = null;
+    _selectedYears = years == null ? null : Set.of(years);
+    if (hasOnlyUnknownYear) _selectedSeasons = null;
+  }
+
+  void selectSeasons(Set<int>? seasons) {
+    _currentQuarter = null;
+    _selectedSeasons = seasons == null ? null : Set.of(seasons);
   }
 
   void selectCurrentQuarter({DateTime? now}) {
     var current = BmfQuarter.current(now: now);
-    selectedYears = {current.year};
-    selectedSeasons = {current.quarter};
+    _currentQuarter = current;
+    _selectedYears = {current.year};
+    _selectedSeasons = {current.quarter};
   }
 
   void resetFilters() {
@@ -217,9 +228,26 @@ class BmfFilterModel {
     associationFilter = BmfAssociationFilter.all;
     updateFilter = BmfUpdateFilter.all;
     broadcastFilter = BmfBroadcastFilter.all;
-    selectedYears = null;
-    selectedSeasons = null;
+    _currentQuarter = null;
+    _selectedYears = null;
+    _selectedSeasons = null;
     searchQuery = '';
+  }
+
+  bool _matchesPeriod(AppBmfModel item) {
+    var premiere = quarterFor(item);
+    if ((_selectedYears?.contains(premiere.year) ?? true) &&
+        (_selectedSeasons?.contains(premiere.quarter) ?? true)) {
+      return true;
+    }
+    // 仅「只看本季」纳入跨季番。季末提前首播仍归下一季，续播按实际日期。
+    var current = _currentQuarter;
+    if (current == null || premiere.index > current.index) return false;
+    bool inQuarter(BmfBroadcast? broadcast) =>
+        broadcast != null &&
+        BmfQuarter.current(now: broadcast.time.toLocal()) == current;
+    return inQuarter(recentBroadcasts[item.subject]) ||
+        inQuarter(nextBroadcasts[item.subject]);
   }
 
   void applyFilter(List<AppBmfModel> bmfList, {DateTime? now}) {
@@ -244,6 +272,9 @@ class BmfFilterModel {
     }
     var today = DateTime(at.year, at.month, at.day);
     var current = BmfQuarter.current(now: at);
+    if (_currentQuarter != null && _currentQuarter != current) {
+      selectCurrentQuarter(now: at);
+    }
     var years = bmfList.map((item) => quarterFor(item).year).toSet()
       ..add(current.year);
     // 保留当前选择，让删除最后一条结果后的筛选仍可清除。
@@ -252,14 +283,7 @@ class BmfFilterModel {
 
     var queries = searchQuery.trim().toLowerCase().split(RegExp(r'\s+'));
     var scoped = bmfList.where((item) {
-      var quarter = quarterFor(item);
-      if (selectedYears != null && !selectedYears!.contains(quarter.year)) {
-        return false;
-      }
-      if (selectedSeasons != null &&
-          !selectedSeasons!.contains(quarter.quarter)) {
-        return false;
-      }
+      if (!_matchesPeriod(item)) return false;
       var searchText = [
         titleFor(item),
         item.subject.toString(),

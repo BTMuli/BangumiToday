@@ -36,6 +36,74 @@ BangumiDataItem _schedule({
 }
 
 void main() {
+  test('只看本季包含跨年续播和本季已完结的番剧，排除整季停播的番剧', () {
+    var now = DateTime(2027, 1, 10);
+    var model = BmfFilterModel(now: now);
+    var items = [
+      for (var id in [1, 2, 3, 4])
+        AppBmfModel(subject: id, airDate: '2026-10-05'),
+      AppBmfModel(subject: 5, airDate: '2026-12-28'),
+      AppBmfModel(subject: 6, airDate: '2027-03-28'),
+    ];
+    BmfSubjectData series(String last) => BmfSubjectData(
+      schedules: [_schedule(first: DateTime.utc(2026, 10, 5, 10))],
+      totalEpisodes: 13,
+      episodes: [
+        episodeFixture(number: 1, date: '2026-10-05'),
+        episodeFixture(number: 12, date: '2026-12-21'),
+        episodeFixture(number: 13, date: last),
+      ],
+    );
+
+    model.subjectData.addAll({
+      1: series('2027-01-11'),
+      2: series('2027-01-04'),
+      3: series('2026-12-28'),
+      4: series('2027-04-05'),
+      6: BmfSubjectData(schedules: [_schedule(first: DateTime(2027, 3, 28))]),
+    });
+    model.applyFilter(items, now: now);
+    expect(
+      model.filteredList.map((item) => item.subject),
+      unorderedEquals([1, 2, 5]),
+    );
+    expect(model.filterStats.total, 3);
+    expect(model.quarterFor(items.first), const BmfQuarter(2026, 4));
+
+    model.broadcastFilter = BmfBroadcastFilter.airing;
+    model.applyFilter(items, now: now);
+    expect(model.filteredList.single.subject, 1);
+  });
+
+  test('手选年份或季度仅按首播筛选，重新选择本季后随日历换季', () {
+    var now = DateTime(2026, 12, 29);
+    var model = BmfFilterModel(now: now);
+    var items = [
+      AppBmfModel(subject: 1, airDate: '2026-07-05'),
+      AppBmfModel(subject: 2, airDate: '2026-10-05'),
+    ];
+    model.subjectData[1] = BmfSubjectData(
+      schedules: [_schedule(first: DateTime(2026, 7, 5))],
+    );
+    model.selectYears({2026});
+    model.applyFilter(items, now: now);
+    expect(model.filteredList.single.subject, 2);
+    model.selectCurrentQuarter(now: now);
+    model.selectSeasons({4});
+    model.applyFilter(items, now: now);
+    expect(model.filteredList.single.subject, 2);
+    model.selectCurrentQuarter(now: now);
+    model.applyFilter(items, now: now);
+    expect(model.filteredList, hasLength(2));
+    model.applyFilter(items, now: DateTime(2027, 1, 1));
+    expect(model.filteredList.single.subject, 1);
+    expect(model.selectedYears, {2027});
+    expect(model.selectedSeasons, {1});
+    model.resetFilters();
+    model.applyFilter(items, now: DateTime(2027, 1, 1));
+    expect(model.filteredList, hasLength(2));
+  });
+
   test('哥布林总集篇不计入正片，12月28日仍为第12话且不提前完结', () {
     var fixture =
         jsonDecode(

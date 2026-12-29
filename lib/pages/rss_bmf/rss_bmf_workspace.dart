@@ -147,8 +147,10 @@ abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
     }
     var beforeNext = Map<int, BmfBroadcast>.of(_filterModel.nextBroadcasts);
     var beforeRecent = Map<int, BmfBroadcast>.of(_filterModel.recentBroadcasts);
+    var beforeQuarter = _filterModel.currentQuarter;
     _filterModel.applyFilter(bmfList);
-    if (_sameBroadcastMaps(beforeNext, _filterModel.nextBroadcasts) &&
+    if (beforeQuarter == _filterModel.currentQuarter &&
+        _sameBroadcastMaps(beforeNext, _filterModel.nextBroadcasts) &&
         _sameBroadcastMaps(beforeRecent, _filterModel.recentBroadcasts)) {
       return;
     }

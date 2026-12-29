@@ -205,29 +205,21 @@ mixin _RssBmfWorkspaceHeader on _RssBmfWorkspaceStateBase {
     );
   }
 
-  int get _advancedFilterCount =>
-      (_filterModel.associationFilter != BmfAssociationFilter.all ? 1 : 0) +
-      (_filterModel.updateFilter != BmfUpdateFilter.all ? 1 : 0) +
-      (_filterModel.broadcastFilter != BmfBroadcastFilter.all ? 1 : 0) +
-      (_filterModel.selectedYears != null ? 1 : 0) +
-      (_filterModel.selectedSeasons != null &&
-              _filterModel.selectedSeasons!.isNotEmpty
-          ? 1
-          : 0);
-
-  String get _advancedFilterSummary {
+  List<String> get _advancedFilterLabels {
     var parts = <String>[];
-    if (_filterModel.selectedYears != null) {
-      var years = _filterModel.selectedYears!;
-      if (years.length == 1 && years.contains(BmfQuarter.unknown.year)) {
-        parts.add('年份未知');
-      } else {
-        parts.add('年份 ${years.length}');
+    if (_filterModel.currentQuarter != null) {
+      parts.add('只看本季');
+    } else {
+      var years = _filterModel.selectedYears;
+      var seasons = _filterModel.selectedSeasons;
+      if (years != null) {
+        parts.add(
+          _filterModel.hasOnlyUnknownYear ? '年份未知' : '年份 ${years.length}',
+        );
       }
-    }
-    if (_filterModel.selectedSeasons != null &&
-        _filterModel.selectedSeasons!.isNotEmpty) {
-      parts.add('季度 ${_filterModel.selectedSeasons!.length}');
+      if (seasons != null && seasons.isNotEmpty) {
+        parts.add('季度 ${seasons.length}');
+      }
     }
     if (_filterModel.associationFilter != BmfAssociationFilter.all) {
       parts.add(_filterModel.associationFilter.label);
@@ -238,11 +230,11 @@ mixin _RssBmfWorkspaceHeader on _RssBmfWorkspaceStateBase {
     if (_filterModel.broadcastFilter != BmfBroadcastFilter.all) {
       parts.add(_filterModel.broadcastFilter.label);
     }
-    return parts.join(' · ');
+    return parts;
   }
 
   Widget _buildToolbar(BuildContext context) {
-    var additionalFilters = _advancedFilterCount;
+    var additionalFilters = _advancedFilterLabels.length;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       child: Wrap(
@@ -339,7 +331,7 @@ mixin _RssBmfWorkspaceHeader on _RssBmfWorkspaceStateBase {
                 updateFlyout(() {});
               }
 
-              var summary = _advancedFilterSummary;
+              var summary = _advancedFilterLabels.join(' · ');
               return SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -571,7 +563,7 @@ mixin _RssBmfWorkspaceHeader on _RssBmfWorkspaceStateBase {
         maxHeight: 200,
         onChanged: _filterModel.hasOnlyUnknownYear
             ? null
-            : (values) => apply(() => _filterModel.selectedSeasons = values),
+            : (values) => apply(() => _filterModel.selectSeasons(values)),
       ),
     );
   }
