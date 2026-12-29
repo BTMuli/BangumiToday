@@ -136,7 +136,7 @@ class PlaybackVideoExport {
           'build_cancel_event=${cancellation.name}\n',
         );
         filter =
-            'animejanai=slot=${mode.janaiSlot}:'
+            'animejanai=slot=${mode.janaiSlot}:queue-depth=3:'
             'conf=%${utf8.encode(config.path).length}%${config.path}';
       }
       if (_cancelled) return false;

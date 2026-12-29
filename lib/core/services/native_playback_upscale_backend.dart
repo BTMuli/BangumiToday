@@ -206,10 +206,14 @@ class NativePlaybackUpscaleBackend extends PlaybackUpscaleBackend {
     // The config path is what makes the pinned filter load the shim at all, so
     // it is part of the chain string rather than a separate option. This is the
     // only place that builds the chain; verification reads it back from mpv.
+    // Keep one frame of lookahead, rather than two: further queued inference
+    // competes with the render queue for GPU time during realtime playback.
+    // Offline exports retain the deeper queue and their own pacing.
     var filter = slot == null
         ? null
         : '@${PlaybackUpscaleBackend.janaiFilterLabel}:'
-              'animejanai=slot=$slot:conf=${await _janaiConfiguration()}';
+              'animejanai=slot=$slot:queue-depth=2:'
+              'conf=${await _janaiConfiguration()}';
     // Install selection and inference atomically: no accelerated frame may
     // reach a fresh AI filter before its workload limit is in place.
     await adapter.setVideoFilters(
