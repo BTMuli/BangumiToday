@@ -74,11 +74,83 @@ void CheckDirectTargets() {
   CheckPixels(consumer.Get(), consumer_context.Get(), imported.Get(),
               0xffff0000u);
 }
+void CheckAsyncTargets() {
+  D3D11SurfaceManager surface(8, 4, nullptr, D3D_DRIVER_TYPE_WARP);
+  Require(surface.SupportsAsync(), "Two queries unavailable");
+  const float red[]{1, 0, 0, 1};
+  const float green[]{0, 1, 0, 1};
+  const float blue[]{0, 0, 1, 1};
+  PlaybackRenderSample first_sample{}, second_sample{};
+  first_sample.sequence = 1;
+  second_sample.sequence = 2;
+  surface.Submit([&](ID3D11Texture2D* target) { Clear(target, red); },
+                 first_sample, PlaybackRenderClock::now());
+  surface.Submit([&](ID3D11Texture2D* target) { Clear(target, green); },
+                 second_sample, PlaybackRenderClock::now());
+  Require(!surface.HasCapacity() && surface.HasPending(),
+          "Async queue did not enforce its two-frame limit");
+  Require(!surface.texture() && !surface.handle(),
+          "Submitted but unretired frame was exposed");
+  Require(!surface.PrepareSnapshot(), "Allocated beyond the queue limit");
+  bool rejected = false;
+  try {
+    surface.Submit([&](ID3D11Texture2D* target) { Clear(target, blue); },
+                   {}, PlaybackRenderClock::now());
+  } catch (const std::logic_error&) {
+    rejected = true;
+  }
+  Require(rejected, "Third in-flight frame was accepted");
+  // Polling is nonblocking and never publishes until its own EVENT is ready.
+  auto first = surface.Poll();
+  if (!first) first = surface.Poll(true);
+  Require(first && first->published && first->sample.sequence == 1 &&
+              first->sample.gpu_polls > 0 && surface.HasCapacity(),
+          "First async completion was lost or reordered");
+  auto immutable = surface.texture();
+  auto second = surface.Poll(true);
+  Require(second && second->published && second->sample.sequence == 2 &&
+              !surface.HasPending() && surface.texture() != immutable,
+          "Second async completion was lost or reused the old target");
+  ComPtr<ID3D11DeviceContext> context;
+  surface.device()->GetImmediateContext(&context);
+  CheckPixels(surface.device(), context.Get(), immutable.Get(), 0xffff0000u);
+  CheckPixels(surface.device(), context.Get(), surface.texture().Get(), 0xff00ff00u);
+
+  auto previous = surface.texture();
+  surface.Submit([&](ID3D11Texture2D* target) { Clear(target, blue); },
+                 {}, PlaybackRenderClock::now());
+  surface.DiscardPending();
+  auto stale = surface.Poll(true);
+  Require(stale && !stale->published && surface.texture() == previous,
+          "Invalidated snapshot escaped the generation barrier");
+
+  surface.Submit([&](ID3D11Texture2D* target) {
+    Clear(target, blue);
+    throw std::runtime_error("Expected async render failure");
+  }, {}, PlaybackRenderClock::now());
+  auto failed = surface.Poll(true);
+  Require(failed && failed->error && !failed->published &&
+              surface.texture() == previous,
+          "Failed asynchronous render replaced the last completed frame");
+
+  surface.Submit([&](ID3D11Texture2D* target) { Clear(target, blue); },
+                 {}, PlaybackRenderClock::now());
+  surface.SetSize(16, 8);
+  Require(!surface.HasPending() && surface.texture() == previous,
+          "Resize leaked an old pending snapshot");
+  surface.Draw([&](ID3D11Texture2D* target) { Clear(target, red); });
+  D3D11_TEXTURE2D_DESC desc{};
+  surface.texture()->GetDesc(&desc);
+  Require(desc.Width == 16 && desc.Height == 8,
+          "Synchronous barrier did not restore publication");
+}
+
 }  // namespace
 
 int main() {
   try {
     CheckDirectTargets();
+    CheckAsyncTargets();
     std::cout << "Native D3D11 immutable targets: PASS\n";
     return 0;
   } catch (const std::exception& error) {

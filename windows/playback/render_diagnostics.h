@@ -46,6 +46,7 @@ struct PlaybackRenderSample {
   std::array<double, stage_count> stages{};
   std::array<bool, stage_count> measured{};
   PlaybackRenderClock::time_point finished{};
+
   uint64_t sequence = 0;
   uint64_t size_request = 0;
   uint64_t requests = 0;
@@ -55,6 +56,7 @@ struct PlaybackRenderSample {
   int64_t height = 0;
   int64_t target_time_ns = 0;
   int64_t interval_ns = 0;
+  uint64_t scheduler_generation = 0;
   bool gpu_timeout = false;
   bool device_lost = false;
   uint64_t frame_flags = 0;
@@ -81,6 +83,7 @@ class ScopedPlaybackTiming {
   void Finish() noexcept {
     if (!sample_) return;
     sample_->measured[static_cast<size_t>(stage_)] = true;
+
     sample_->stages[static_cast<size_t>(stage_)] +=
         PlaybackRenderMilliseconds(PlaybackRenderClock::now() - started_);
     if (std::uncaught_exceptions() > exceptions_ && !sample_->failed_stage) {

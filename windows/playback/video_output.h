@@ -117,11 +117,21 @@ class VideoOutput {
 
   void ProcessRender(bool force, double queue_ms, uint64_t requests);
   void UpdatePresentation();
-  void RecoverSoftwareRendering();
+  void RecoverSoftwareRendering(const char* reason = nullptr);
   bool InitializeNativeD3D11();
+  void InitializeD3D11Async();
+  void CloseD3D11Async();
+  bool ReadD3D11Events();
+  bool ArmD3D11Completion();
+  void PollD3D11Frames(bool block = false);
+  void RenderNativeTarget(ID3D11Texture2D* target);
+  void StoreGpuFrame(PlaybackRenderSample* sample);
+  void PublishFrame(PlaybackRenderSample* sample);
 
+  void ObserveCompletedFrame(const PlaybackRenderSample& sample);
   void RecordRender(PlaybackRenderSample& sample, bool success,
-                    const char* error = nullptr);
+                    const char* error = nullptr, bool observe = true);
+  void FallbackD3D11Async(const char* reason);
 
   void RecordSkip(PlaybackRenderSample& sample);
 
@@ -195,6 +205,23 @@ class VideoOutput {
   std::unique_ptr<ANGLESurfaceManager> surface_manager_ = nullptr;
   std::unique_ptr<D3D11SurfaceManager> d3d11_surface_manager_ = nullptr;
   bool native_renderer_identity_published_ = false;
+
+  // Only the render worker owns the observer, queue state, timer and wait.
+  // The wait callback only clears its armed flag and posts a coalesced wake.
+  mpv_handle* d3d11_events_ = nullptr;
+  HANDLE d3d11_completion_timer_ = nullptr;
+  PTP_WAIT d3d11_completion_wait_ = nullptr;
+  std::atomic<bool> d3d11_completion_armed_{false};
+  bool d3d11_async_enabled_ = false;
+  bool d3d11_async_forced_ = false;
+  PlaybackAsyncPublicationPolicy d3d11_async_policy_;
+  uint64_t d3d11_superseded_ = 0;
+  bool d3d11_seeking_ = false;
+  bool d3d11_barrier_ = true;
+  uint64_t d3d11_generation_ = 0;
+
+  uint64_t d3d11_deferred_requests_ = 0;
+  PlaybackRenderClock::time_point d3d11_deferred_since_{};
 
   // S/W rendering.
 

@@ -216,6 +216,13 @@ VideoOutput::~VideoOutput() {
   }
   thread_pool_ref_
       ->Post([this]() {
+        if (d3d11_surface_manager_) {
+          try {
+            d3d11_surface_manager_->DrainDiscarded();
+          } catch (const std::exception& error) {
+            BangumiNativeLog(error.what(), true);
+          }
+        }
         FlushRenderStatistics(PlaybackRenderClock::now());
         if (surface_manager_) {
           try {
@@ -235,6 +242,7 @@ VideoOutput::~VideoOutput() {
           mpv_render_context_free(render_context_);
           render_context_ = nullptr;
         }
+        CloseD3D11Async();
         if (surface_manager_) {
           try {
             surface_manager_->MakeCurrent(false);
@@ -301,6 +309,9 @@ bool VideoOutput::InitializeNativeD3D11() {
           "Native D3D11 producer and Flutter consumer adapters differ.");
     }
     producer_luid_ = producer_desc.AdapterLuid;
+    // Create the independent event client before the advanced render context
+    // exists: no synchronous core calls from an active render worker.
+    InitializeD3D11Async();
     mpv_d3d11_init_params init{d3d11_surface_manager_->device()};
     int advanced_control = 1;
     mpv_render_param params[]{
@@ -335,9 +346,247 @@ bool VideoOutput::InitializeNativeD3D11() {
     mpv_render_context_free(render_context_);
     render_context_ = nullptr;
   }
+  CloseD3D11Async();
   d3d11_surface_manager_.reset();
   BangumiNativeLog("VideoOutput: native D3D11 unavailable; retrying ANGLE");
   return false;
+}
+
+void VideoOutput::InitializeD3D11Async() {
+  if (!d3d11_surface_manager_->SupportsAsync()) return;
+  wchar_t flag[2]{};
+  if (GetEnvironmentVariableW(L"BANGUMI_D3D11_ASYNC", flag, 2) == 1) {
+    if (flag[0] == L'0') return;
+    d3d11_async_forced_ = flag[0] == L'1';
+  }
+  d3d11_completion_timer_ = CreateWaitableTimerExW(
+      nullptr, nullptr, 0x00000002, TIMER_MODIFY_STATE | SYNCHRONIZE);
+  if (d3d11_completion_timer_) {
+    d3d11_completion_wait_ = CreateThreadpoolWait(
+        [](PTP_CALLBACK_INSTANCE, void* context, PTP_WAIT, TP_WAIT_RESULT) {
+          auto* self = static_cast<VideoOutput*>(context);
+          self->d3d11_completion_armed_ = false;
+          // Never touch mpv, textures or the immediate context here.
+          try {
+            self->render_queue_.RequestPoll();
+          } catch (...) {
+          }
+        }, this, nullptr);
+  }
+  if (d3d11_completion_wait_)
+    d3d11_events_ = mpv_create_weak_client(handle_, "bt-d3d11-async");
+  if (!d3d11_events_) {
+    CloseD3D11Async();
+    BangumiNativeLog("VideoOutput: D3D11 asynchronous wake unavailable; using synchronous publication");
+    return;
+  }
+  // This independent client never consumes media_kit's event queue. Keep
+  // only the lifecycle/discontinuity messages needed to protect snapshots.
+  for (int i = MPV_EVENT_NONE + 1; i <= MPV_EVENT_HOOK; ++i) {
+    const bool needed = i == MPV_EVENT_SEEK ||
+                        i == MPV_EVENT_START_FILE ||
+                        i == MPV_EVENT_END_FILE ||
+                        i == MPV_EVENT_PLAYBACK_RESTART ||
+                        i == MPV_EVENT_VIDEO_RECONFIG ||
+                        i == MPV_EVENT_SHUTDOWN ||
+                        i == MPV_EVENT_QUEUE_OVERFLOW;
+    if (!needed) mpv_request_event(d3d11_events_, static_cast<mpv_event_id>(i), 0);
+  }
+  mpv_set_wakeup_callback(
+      d3d11_events_,
+      [](void* context) {
+        try {
+          static_cast<VideoOutput*>(context)->render_queue_.RequestPoll();
+        } catch (...) {
+        }
+      }, this);
+  d3d11_async_enabled_ = true;
+  BangumiNativeLog(d3d11_async_forced_
+      ? "VideoOutput: D3D11 asynchronous publication mode=forced max_in_flight=2"
+      : "VideoOutput: D3D11 asynchronous publication mode=adaptive max_in_flight=2");
+}
+
+void VideoOutput::CloseD3D11Async() {
+  d3d11_async_enabled_ = false;
+  if (d3d11_completion_wait_) {
+    SetThreadpoolWait(d3d11_completion_wait_, nullptr, nullptr);
+    if (d3d11_completion_timer_)
+      CancelWaitableTimer(d3d11_completion_timer_);
+    WaitForThreadpoolWaitCallbacks(d3d11_completion_wait_, TRUE);
+    CloseThreadpoolWait(d3d11_completion_wait_);
+    d3d11_completion_wait_ = nullptr;
+  }
+  d3d11_completion_armed_ = false;
+  if (d3d11_completion_timer_) {
+    CloseHandle(d3d11_completion_timer_);
+    d3d11_completion_timer_ = nullptr;
+  }
+  if (d3d11_events_) {
+    mpv_set_wakeup_callback(d3d11_events_, nullptr, nullptr);
+    mpv_destroy(d3d11_events_);
+    d3d11_events_ = nullptr;
+  }
+  d3d11_deferred_requests_ = 0;
+
+  d3d11_deferred_since_ = {};
+}
+
+bool VideoOutput::ReadD3D11Events() {
+  if (!d3d11_events_) return true;
+  for (;;) {
+    const auto* event = mpv_wait_event(d3d11_events_, 0);
+    if (event->event_id == MPV_EVENT_NONE) return true;
+    bool invalidate = false;
+    switch (event->event_id) {
+      case MPV_EVENT_SEEK:
+      case MPV_EVENT_START_FILE:
+        d3d11_seeking_ = true;
+        invalidate = true;
+        break;
+      case MPV_EVENT_PLAYBACK_RESTART:
+        d3d11_seeking_ = false;
+        invalidate = true;
+        break;
+      case MPV_EVENT_VIDEO_RECONFIG:
+        invalidate = true;
+        break;
+      case MPV_EVENT_END_FILE: {
+        const auto* end = static_cast<mpv_event_end_file*>(event->data);
+        // The final completed frame is still useful at natural EOF.
+        invalidate = !end || end->reason != MPV_END_FILE_REASON_EOF;
+        d3d11_seeking_ = invalidate;
+        break;
+      }
+      case MPV_EVENT_QUEUE_OVERFLOW:
+        invalidate = true;
+        d3d11_async_enabled_ = false;
+        break;
+      case MPV_EVENT_SHUTDOWN:
+        // Weak clients must detach on shutdown; free the render context first.
+        d3d11_surface_manager_->DiscardPending();
+        try {
+          d3d11_surface_manager_->DrainDiscarded();
+        } catch (const std::exception& error) {
+          BangumiNativeLog(error.what(), true);
+        }
+        if (render_context_) {
+          mpv_render_context_set_update_callback(render_context_, nullptr, nullptr);
+          mpv_render_context_free(render_context_);
+          render_context_ = nullptr;
+        }
+        CloseD3D11Async();
+        return false;
+      default:
+        break;
+    }
+    if (invalidate) {
+      ++d3d11_generation_;
+      frame_scheduler_.Invalidate();
+      d3d11_async_policy_.Reset();
+      d3d11_barrier_ = true;
+      d3d11_surface_manager_->DiscardPending();
+    }
+  }
+}
+
+bool VideoOutput::ArmD3D11Completion() {
+  if (!d3d11_completion_wait_ || destroyed_) return false;
+  if (d3d11_completion_armed_.exchange(true)) return true;
+  LARGE_INTEGER due{};
+  due.QuadPart = -20'000;  // Relative 2 ms, high-resolution, one shot.
+  if (!SetWaitableTimer(d3d11_completion_timer_, &due, 0, nullptr, nullptr,
+                       FALSE)) {
+    d3d11_completion_armed_ = false;
+    return false;
+  }
+  SetThreadpoolWait(d3d11_completion_wait_, d3d11_completion_timer_, nullptr);
+  return true;
+}
+
+void VideoOutput::PollD3D11Frames(bool block) {
+  std::optional<D3D11SurfaceManager::Completion> newest;
+  uint64_t newest_generation = d3d11_generation_;
+  const auto publish_latest = [&]() {
+    if (!newest || !ReadD3D11Events() ||
+        newest_generation != d3d11_generation_) {
+      newest.reset();
+      return;
+    }
+    auto& sample = newest->sample;
+    StoreGpuFrame(&sample);
+    PublishFrame(&sample);
+    sample.finished = PlaybackRenderClock::now();
+    sample.elapsed_ms = PlaybackRenderMilliseconds(sample.finished - newest->started);
+    RecordRender(sample, true, nullptr, false);
+    newest.reset();
+  };
+  while (d3d11_surface_manager_->HasPending()) {
+    if (!ReadD3D11Events()) return;
+    if (newest_generation != d3d11_generation_) newest.reset();
+    const auto generation = d3d11_generation_;
+    auto completed = d3d11_surface_manager_->Poll(block);
+    if (!completed) {
+      // If both queries were ready, the loop retires both in FIFO order but
+      // only hands the newest completed frame to Flutter. Never wait just
+      // to supersede a ready frame during normal asynchronous playback.
+      publish_latest();
+      if (!render_context_ || ArmD3D11Completion()) return;
+      BangumiNativeLog("VideoOutput: D3D11 completion wake failed; using synchronous publication", true);
+      d3d11_async_enabled_ = false;
+      d3d11_async_policy_.Reset();
+      block = true;
+      continue;
+    }
+    auto& sample = completed->sample;
+    sample.finished = PlaybackRenderClock::now();
+    sample.elapsed_ms = PlaybackRenderMilliseconds(sample.finished - completed->started);
+    if (!ReadD3D11Events()) return;
+    if (newest_generation != d3d11_generation_) newest.reset();
+    if (completed->error) {
+      try {
+        std::rethrow_exception(completed->error);
+      } catch (const PlaybackGraphicsDeviceLost&) {
+        throw;
+      } catch (const std::exception& error) {
+        RecordRender(sample, false, error.what());
+        throw;
+      } catch (...) {
+        RecordRender(sample, false, "Unknown native render exception");
+        throw std::runtime_error("Unknown native render exception");
+      }
+    }
+    if (completed->published && generation == d3d11_generation_) {
+      ObserveCompletedFrame(sample);
+      if (newest) ++d3d11_superseded_;
+      newest_generation = generation;
+      newest = std::move(completed);
+    }
+  }
+  publish_latest();
+}
+
+void VideoOutput::FallbackD3D11Async(const char* reason) {
+  BangumiNativeLog(reason, true);
+  BangumiNativeLog("VideoOutput: D3D11 async failure; retrying synchronous publication", true);
+  d3d11_async_enabled_ = false;
+  d3d11_async_policy_.Reset();
+  d3d11_barrier_ = true;
+  ++d3d11_generation_;
+  frame_scheduler_.Invalidate();
+  try {
+    // If the device is still usable, retire outstanding work and redraw on
+    // the original synchronous native path. Never reuse an unfinished target.
+    d3d11_surface_manager_->DrainDiscarded();
+  } catch (const PlaybackGraphicsDeviceLost&) {
+    RecoverSoftwareRendering();
+    return;
+  } catch (const std::exception& error) {
+    BangumiNativeLog(error.what(), true);
+    RecoverSoftwareRendering(
+        "VideoOutput: D3D11 work could not retire; recovering software output");
+    return;
+  }
+  if (render_context_) render_queue_.Request(true);
 }
 
 void VideoOutput::NotifyRender() { render_queue_.Request(); }
@@ -388,15 +637,43 @@ void VideoOutput::UpdatePresentation() {
 void VideoOutput::ProcessRender(bool force, double queue_ms,
                                 uint64_t requests) {
   if (destroyed_ || !render_context_) return;
-  UpdatePresentation();
+  if (!d3d11_surface_manager_ && !force && !requests) return;
+  if (!d3d11_surface_manager_) UpdatePresentation();
   const auto started = PlaybackRenderClock::now();
   PlaybackRenderSample sample;
-  sample.sequence = ++render_sequence_;
   sample.size_request = size_request_;
   sample.queue_ms = queue_ms;
   sample.requests = requests;
   sample.force = force;
   try {
+    if (d3d11_surface_manager_) {
+      try {
+        if (!ReadD3D11Events()) return;
+        PollD3D11Frames();
+      } catch (const PlaybackGraphicsDeviceLost&) {
+        throw;
+      } catch (const std::exception& error) {
+        FallbackD3D11Async(error.what());
+        return;
+      }
+      if (!render_context_) return;
+      if (!force && !d3d11_surface_manager_->HasCapacity()) {
+        if (requests && d3d11_deferred_since_ == PlaybackRenderClock::time_point{})
+          d3d11_deferred_since_ = started - std::chrono::duration_cast<
+              PlaybackRenderClock::duration>(std::chrono::duration<double, std::milli>(queue_ms));
+        d3d11_deferred_requests_ += requests;
+        return;  // Do not consume mpv's update while the queue is full.
+      }
+      if (d3d11_deferred_requests_) {
+        sample.requests += std::exchange(d3d11_deferred_requests_, uint64_t{0});
+        sample.queue_ms = (std::max)(sample.queue_ms,
+            PlaybackRenderMilliseconds(started - d3d11_deferred_since_));
+        d3d11_deferred_since_ = {};
+      }
+      if (!force && !sample.requests) return;  // Completion-only wake.
+    }
+    if (d3d11_surface_manager_) UpdatePresentation();
+    sample.sequence = ++render_sequence_;
     {
       ScopedPlaybackTiming timing(&sample, PlaybackRenderStage::retire);
       RetireSampledTextures();
@@ -437,7 +714,60 @@ void VideoOutput::ProcessRender(bool force, double queue_ms,
       PrefetchSnapshot();
       return;
     }
+    constexpr uint64_t untimed = PlaybackFrameInfo::kRedraw |
+                                 PlaybackFrameInfo::kRepeat |
+                                 PlaybackFrameInfo::kBlockVsync;
+    const bool timed_native =
+        d3d11_surface_manager_ && !force && !texture_update_pending_ &&
+        !d3d11_barrier_ && !d3d11_seeking_ &&
+        (next_frame.flags & PlaybackFrameInfo::kPresent) &&
+        !(next_frame.flags & untimed) && next_frame.target_time > 0;
+    const bool asynchronous =
+        timed_native && d3d11_async_enabled_ &&
+        (d3d11_async_forced_ ||
+         d3d11_async_policy_.active(sample.scheduler_generation));
+    if (asynchronous) {
+      try {
+        d3d11_surface_manager_->Submit(
+            [this](ID3D11Texture2D* target) { RenderNativeTarget(target); },
+            sample, started);
+      } catch (const PlaybackGraphicsDeviceLost&) {
+        throw;
+      } catch (const std::exception& error) {
+        sample.finished = PlaybackRenderClock::now();
+        sample.elapsed_ms = PlaybackRenderMilliseconds(sample.finished - started);
+        RecordRender(sample, false, error.what());
+        FallbackD3D11Async(error.what());
+        return;
+      }
+      // First completion check allows driver submission exactly as in the
+      // synchronous path. Unfinished frames are revisited by one-shot wakes.
+      try {
+        PollD3D11Frames();
+      } catch (const PlaybackGraphicsDeviceLost&) {
+        throw;
+      } catch (const std::exception& error) {
+        FallbackD3D11Async(error.what());
+        return;
+      }
+      if (render_context_) PrefetchSnapshot();
+      return;
+    }
+    // Recovery under the same cadence must drain, not discard, the final
+    // asynchronous frame before returning to the synchronous path.
+    if (timed_native && d3d11_surface_manager_->HasPending()) {
+      try {
+        PollD3D11Frames(true);
+      } catch (const PlaybackGraphicsDeviceLost&) {
+        throw;
+      } catch (const std::exception& error) {
+        FallbackD3D11Async(error.what());
+        return;
+      }
+      if (!render_context_) return;
+    }
     if (!Render(&sample)) return;
+    if (d3d11_surface_manager_) d3d11_barrier_ = false;
   } catch (const PlaybackGraphicsDeviceLost& error) {
     sample.device_lost = true;
     sample.finished = PlaybackRenderClock::now();
@@ -449,6 +779,12 @@ void VideoOutput::ProcessRender(bool force, double queue_ms,
     sample.finished = PlaybackRenderClock::now();
     sample.elapsed_ms = PlaybackRenderMilliseconds(sample.finished - started);
     RecordRender(sample, false, error.what());
+    if (d3d11_surface_manager_ && d3d11_surface_manager_->HasPending()) {
+      // A timed-out synchronous barrier cannot safely reuse its target.
+      RecoverSoftwareRendering(
+          "VideoOutput: D3D11 synchronous work could not retire; recovering software output");
+      return;
+    }
     throw;
   } catch (...) {
     sample.finished = PlaybackRenderClock::now();
@@ -470,9 +806,17 @@ bool VideoOutput::SkipLateFrame(PlaybackRenderSample* sample,
   if (frame.target_time > 0 && now > frame.target_time)
     sample->lateness_ms = (now - frame.target_time) / 1'000'000.0;
   const auto info = FrameInfo(frame);
+  const auto old_generation = frame_scheduler_.generation();
   const bool skip_frame = frame_scheduler_.ShouldSkip(
-      info, now, sample->force, texture_update_pending_);
+      info, now, sample->force,
+      texture_update_pending_ || (d3d11_surface_manager_ && d3d11_barrier_));
+  if (d3d11_surface_manager_ && old_generation != frame_scheduler_.generation()) {
+    ++d3d11_generation_;
+    d3d11_async_policy_.Reset();
+    d3d11_surface_manager_->DiscardPending();
+  }
   sample->interval_ns = frame_scheduler_.IntervalFor(info, sample->force);
+  sample->scheduler_generation = frame_scheduler_.generation();
   if (!skip_frame) return false;
 
   // Acknowledge the frame to mpv, allowing its audio clock to advance the VO.
@@ -502,16 +846,17 @@ bool VideoOutput::SkipLateFrame(PlaybackRenderSample* sample,
   return true;
 }
 
-void VideoOutput::RecoverSoftwareRendering() {
+void VideoOutput::RecoverSoftwareRendering(const char* reason) {
   FlushRenderStatistics(PlaybackRenderClock::now());
   // The lost EGL context cannot service update callbacks or be retried. Free
   // the old render context on its worker so the core can make progress again.
-  BangumiNativeLog("VideoOutput: GPU device lost; recovering software output",
-                   true);
+  BangumiNativeLog(reason ? reason :
+      "VideoOutput: GPU device lost; recovering software output", true);
   PublishRenderBackend(handle_, "");
   mpv_render_context_set_update_callback(render_context_, nullptr, nullptr);
   mpv_render_context_free(render_context_);
   render_context_ = nullptr;
+  CloseD3D11Async();
   surface_manager_.reset();
   d3d11_surface_manager_.reset();
   boost_requested_ = boost_applied_ = false;
@@ -621,6 +966,7 @@ void VideoOutput::LogRenderSample(const PlaybackRenderSample& sample,
       static_cast<long long>(sample.height), sample.force ? 1 : 0,
       sample.requests, sample.gpu_polls, sample.queue_ms, sample.elapsed_ms,
       PlaybackRenderMilliseconds(PlaybackRenderClock::now() - sample.finished),
+
       static_cast<long long>(sample.target_time_ns), sample.frame_flags,
       sample.lateness_ms, sample.output_lateness_ms,
       sample.failed_stage ? sample.failed_stage : "none", stages,
@@ -628,18 +974,39 @@ void VideoOutput::LogRenderSample(const PlaybackRenderSample& sample,
   BangumiNativeLog(message, error != nullptr);
 }
 
+void VideoOutput::ObserveCompletedFrame(const PlaybackRenderSample& sample) {
+  if (sample.force) return;
+  const PlaybackFrameInfo info{sample.frame_flags, sample.target_time_ns};
+  if (!d3d11_surface_manager_) {
+    frame_scheduler_.RecordRender(info, sample.elapsed_ms);
+    return;
+  }
+  // Completion may arrive after a later target was already scheduled. Train
+  // from the generation and interval captured at submission, not the latest
+  // target alone. Superseded completed frames are still real GPU work.
+  const bool accepted = frame_scheduler_.RecordCompletedRender(
+      info, sample.elapsed_ms, sample.interval_ns, sample.scheduler_generation);
+  const auto stage = static_cast<size_t>(PlaybackRenderStage::copy_wait);
+  if (sample.target_time_ns > 0 && sample.measured[stage])
+    gpu_scheduling_.ObserveWait(sample.stages[stage]);
+  if (!accepted || !sample.measured[stage] || !d3d11_async_enabled_ ||
+      d3d11_async_forced_) return;
+  const bool before = d3d11_async_policy_.active(sample.scheduler_generation);
+  d3d11_async_policy_.Observe(sample.stages[stage], sample.interval_ns,
+                            sample.scheduler_generation);
+  const bool after = d3d11_async_policy_.active(sample.scheduler_generation);
+  if (before != after)
+    BangumiNativeLog(after
+        ? "VideoOutput: D3D11 adaptive publication=asynchronous"
+        : "VideoOutput: D3D11 adaptive publication=synchronous");
+}
+
 void VideoOutput::RecordRender(PlaybackRenderSample& sample, bool success,
-                               const char* error) {
+                               const char* error, bool observe) {
   sample.texture = texture_id_;
   sample.width = width();
   sample.height = height();
-  if (success && !sample.force) {
-    if (d3d11_surface_manager_ && sample.target_time_ns > 0)
-      gpu_scheduling_.ObserveWait(
-          sample.stages[static_cast<size_t>(PlaybackRenderStage::copy_wait)]);
-    frame_scheduler_.RecordRender(
-        {sample.frame_flags, sample.target_time_ns}, sample.elapsed_ms);
-  }
+  if (success && observe) ObserveCompletedFrame(sample);
   if (success && sample.target_time_ns > 0) {
     const auto now = mpv_get_time_ns(handle_);
     if (now > sample.target_time_ns)
@@ -677,7 +1044,7 @@ void VideoOutput::FlushRenderStatistics(
     *texture_store_->first_import = {};
   }
   if (stats.attempts == 0 && stats.deadline_skips == 0 &&
-      stats.prefetches == 0 && !imports.count())
+      stats.prefetches == 0 && d3d11_superseded_ == 0 && !imports.count())
     return;
   const auto divisor = stats.attempts ? stats.attempts : uint64_t{1};
   char stages[1536]{};
@@ -698,7 +1065,7 @@ void VideoOutput::FlushRenderStatistics(
               "over_20ms=%llu over_33ms=%llu slow_frames=%llu "
               "errors_total=%llu prefetch_count=%llu prefetch_avg_ms=%.2f "
               "prefetch_max_ms=%.2f queue_avg_ms=%.2f queue_max_ms=%.2f "
-              "deadline_skips=%llu deadline_skips_total=%llu "
+              "deadline_skips=%llu deadline_skips_total=%llu async_superseded=%llu "
               "skip_avg_ms=%.2f skip_max_ms=%.2f skip_queue_max_ms=%.2f "
               "skip_lateness_max_ms=%.2f lateness_max_ms=%.2f "
               "output_lateness_max_ms=%.2f "
@@ -717,7 +1084,7 @@ void VideoOutput::FlushRenderStatistics(
                                : 0.0,
               stats.prefetch_max_ms, stats.queue_total_ms / divisor,
               stats.queue_max_ms,
-              stats.deadline_skips, deadline_skips_,
+              stats.deadline_skips, deadline_skips_, d3d11_superseded_,
               stats.deadline_skips
                   ? stats.skip_total_ms / stats.deadline_skips
                   : 0,
@@ -769,6 +1136,45 @@ void VideoOutput::FlushRenderStatistics(
     last_slow_report_ = finished;
   statistics_since_ = finished;
   render_statistics_ = {};
+  d3d11_superseded_ = 0;
+}
+
+void VideoOutput::RenderNativeTarget(ID3D11Texture2D* target) {
+  int block_for_target_time = 0;
+  mpv_d3d11_fbo fbo{target};
+  mpv_render_param params[]{
+      {MPV_RENDER_PARAM_D3D11_FBO, &fbo},
+      {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block_for_target_time},
+      {MPV_RENDER_PARAM_INVALID, nullptr},
+  };
+  if (mpv_render_context_render(render_context_, params) < 0)
+    throw std::runtime_error("Unable to render the native D3D11 frame.");
+}
+
+void VideoOutput::StoreGpuFrame(PlaybackRenderSample* sample) {
+  if (surface_manager_ || d3d11_surface_manager_) {
+    ScopedPlaybackTiming frame_timing(sample, PlaybackRenderStage::frame_store);
+    const auto ready = PlaybackRenderClock::now();
+    auto frame = std::make_shared<PlaybackGpuFrame>();
+    if (frame_timings_) frame->timing.ready = ready;
+    frame->resource = d3d11_surface_manager_
+                          ? d3d11_surface_manager_->texture()
+                          : surface_manager_->texture();
+    auto& descriptor = frame->descriptor;
+    descriptor.struct_size = sizeof(FlutterDesktopGpuSurfaceDescriptor);
+    descriptor.handle = d3d11_surface_manager_
+                            ? d3d11_surface_manager_->handle()
+                            : surface_manager_->handle();
+    descriptor.width = descriptor.visible_width = width();
+    descriptor.height = descriptor.visible_height = height();
+    descriptor.format = kFlutterDesktopPixelFormatBGRA8888;
+    descriptor.release_context = frame->resource.Get();
+    descriptor.release_callback = [](void* context) {
+      static_cast<ID3D11Texture2D*>(context)->Release();
+    };
+    std::lock_guard<std::mutex> lock(texture_store_->mutex);
+    texture_store_->gpu.at(texture_id_)->frame = std::move(frame);
+  }
 }
 
 bool VideoOutput::Render(PlaybackRenderSample* sample) {
@@ -796,41 +1202,9 @@ bool VideoOutput::Render(PlaybackRenderSample* sample) {
   }
   if (d3d11_surface_manager_) {
     d3d11_surface_manager_->Draw(
-        [&](ID3D11Texture2D* target) {
-          mpv_d3d11_fbo fbo{target};
-          mpv_render_param params[]{
-              {MPV_RENDER_PARAM_D3D11_FBO, &fbo},
-              {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block_for_target_time},
-              {MPV_RENDER_PARAM_INVALID, nullptr},
-          };
-          if (mpv_render_context_render(render_context_, params) < 0)
-            throw std::runtime_error("Unable to render the native D3D11 frame.");
-        },
-        sample);
+        [this](ID3D11Texture2D* target) { RenderNativeTarget(target); }, sample);
   }
-  if (surface_manager_ || d3d11_surface_manager_) {
-    ScopedPlaybackTiming frame_timing(sample, PlaybackRenderStage::frame_store);
-    const auto ready = PlaybackRenderClock::now();
-    auto frame = std::make_shared<PlaybackGpuFrame>();
-    if (frame_timings_) frame->timing.ready = ready;
-    frame->resource = d3d11_surface_manager_
-                          ? d3d11_surface_manager_->texture()
-                          : surface_manager_->texture();
-    auto& descriptor = frame->descriptor;
-    descriptor.struct_size = sizeof(FlutterDesktopGpuSurfaceDescriptor);
-    descriptor.handle = d3d11_surface_manager_
-                            ? d3d11_surface_manager_->handle()
-                            : surface_manager_->handle();
-    descriptor.width = descriptor.visible_width = width();
-    descriptor.height = descriptor.visible_height = height();
-    descriptor.format = kFlutterDesktopPixelFormatBGRA8888;
-    descriptor.release_context = frame->resource.Get();
-    descriptor.release_callback = [](void* context) {
-      static_cast<ID3D11Texture2D*>(context)->Release();
-    };
-    std::lock_guard<std::mutex> lock(texture_store_->mutex);
-    texture_store_->gpu.at(texture_id_)->frame = std::move(frame);
-  }
+  if (surface_manager_ || d3d11_surface_manager_) StoreGpuFrame(sample);
   if (pixel_buffer_) {
     int32_t size[]{static_cast<int32_t>(width()),
                    static_cast<int32_t>(height())};
@@ -848,10 +1222,14 @@ bool VideoOutput::Render(PlaybackRenderSample* sample) {
       throw std::runtime_error("Unable to render the software video frame.");
     }
   }
+  PublishFrame(sample);
+  return true;
+}
+
+void VideoOutput::PublishFrame(PlaybackRenderSample* sample) {
   ScopedPlaybackTiming timing(sample, PlaybackRenderStage::publish);
   PublishTexture();
   registrar_->texture_registrar()->MarkTextureFrameAvailable(texture_id_);
-  return true;
 }
 
 void VideoOutput::SetTextureUpdateCallback(
@@ -876,6 +1254,13 @@ void VideoOutput::SetSize(std::optional<int64_t> width,
   thread_pool_ref_->Post([this, width, height, requested]() {
     if (destroyed_) return;
     if (width_ != width || height_ != height) {
+      if (d3d11_surface_manager_) {
+        ++d3d11_generation_;
+        frame_scheduler_.Invalidate();
+        d3d11_async_policy_.Reset();
+        d3d11_barrier_ = true;
+        d3d11_surface_manager_->DiscardPending();
+      }
       char message[512]{};
       _snprintf_s(
           message, sizeof(message), _TRUNCATE,

@@ -5,7 +5,9 @@
 #include <dxgi.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <chrono>
+#include <optional>
 #include <exception>
 #include <string>
 #include <utility>
@@ -32,8 +34,10 @@ class D3D11SurfaceManager {
     Check(context_.As(&multithread_), "D3D11 multithread protection unavailable.");
     multithread_->SetMultithreadProtected(TRUE);
     D3D11_QUERY_DESC query{D3D11_QUERY_EVENT, 0};
-    Check(device_->CreateQuery(&query, &completion_),
+    Check(device_->CreateQuery(&query, &slots_[0].completion),
           "Unable to create the native D3D11 completion query.");
+    if (SUCCEEDED(device_->CreateQuery(&query, &slots_[1].completion)))
+      max_in_flight_ = kMaxInFlight;
     wait_.SetContext(context_.Get());
     Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
     Microsoft::WRL::ComPtr<IDXGIAdapter> actual_adapter;
@@ -79,7 +83,7 @@ class D3D11SurfaceManager {
   void SetSize(int32_t width, int32_t height,
                PlaybackRenderSample* sample = nullptr) {
     if (width == width_ && height == height_) return;
-    WaitForCompletion(sample, PlaybackRenderStage::prior_copy);
+    DrainDiscarded(sample);
     prepared_.Reset();
     prepared_handle_ = nullptr;
     width_ = width;
@@ -88,7 +92,7 @@ class D3D11SurfaceManager {
   }
 
   bool PrepareSnapshot(PlaybackRenderSample* sample = nullptr) {
-    if (prepared_) return false;
+    if (prepared_ || !HasCapacity()) return false;
     D3D11_TEXTURE2D_DESC description{};
     description.Width = static_cast<UINT>(width_);
     description.Height = static_cast<UINT>(height_);
@@ -118,30 +122,116 @@ class D3D11SurfaceManager {
     return true;
   }
 
-  template <class Callback>
-  void Draw(Callback callback, PlaybackRenderSample* sample = nullptr) {
-    WaitForCompletion(sample, PlaybackRenderStage::prior_copy);
-    PrepareSnapshot(sample);
+  static constexpr size_t kMaxInFlight = 2;
+
+  struct Completion {
+    PlaybackRenderSample sample;
+    PlaybackRenderClock::time_point started;
     std::exception_ptr error;
+    bool published = false;
+  };
+
+  bool SupportsAsync() const { return max_in_flight_ == kMaxInFlight; }
+  bool HasCapacity() const { return pending_count_ < max_in_flight_; }
+  bool HasPending() const { return pending_count_ != 0; }
+
+  // The caller retains its frame's accounting in this slot until completion.
+  // Queries and targets are never reused while the GPU owns them.
+  template <class Callback>
+  void Submit(Callback callback, PlaybackRenderSample sample,
+              PlaybackRenderClock::time_point started) {
+    if (!HasCapacity()) throw std::logic_error("Native D3D11 queue is full.");
+    PrepareSnapshot(&sample);
+    auto& slot = slots_[(head_ + pending_count_) % max_in_flight_];
+    slot.sample = sample;
+    slot.started = started;
+    slot.error = nullptr;
+    slot.discard = false;
+    slot.first_poll = true;
     WithContext([&] {
       try {
-        ScopedPlaybackTiming timing(sample, PlaybackRenderStage::mpv_render);
+        ScopedPlaybackTiming timing(&slot.sample, PlaybackRenderStage::mpv_render);
         callback(prepared_.Get());
       } catch (...) {
-        error = std::current_exception();
+        slot.error = std::current_exception();
       }
-      // Even a failed API call may have submitted work. Protect its target
-      // until completion before retry, resize, or releasing the target.
-      ScopedPlaybackTiming timing(sample, PlaybackRenderStage::copy_submit);
-      context_->End(completion_.Get());
-      pending_ = true;
+      // A failed render may still have submitted commands. Retire it normally,
+      // but never expose its texture to Flutter.
+      ScopedPlaybackTiming timing(&slot.sample, PlaybackRenderStage::copy_submit);
+      context_->End(slot.completion.Get());
+      slot.texture = std::move(prepared_);
+      slot.handle = std::exchange(prepared_handle_, nullptr);
+      ++pending_count_;
       wait_.Flush(context_.Get());
     });
-    WaitForCompletion(sample, PlaybackRenderStage::copy_wait);
-    if (error) std::rethrow_exception(error);
-    published_ = std::move(prepared_);
-    handle_ = prepared_handle_;
-    prepared_handle_ = nullptr;
+    slot.submitted_at = PlaybackRenderClock::now();
+
+  }
+
+  // Nonblocking on the render worker unless a caller explicitly drains.
+  // Retire FIFO, never publish a newer snapshot over an unfinished older one.
+  std::optional<Completion> Poll(bool block = false) {
+    if (!HasPending()) return std::nullopt;
+    auto& slot = slots_[head_];
+    for (;;) {
+      ++slot.sample.gpu_polls;
+      const auto result = context_->GetData(
+          slot.completion.Get(), nullptr, 0,
+          slot.first_poll ? 0 : D3D11_ASYNC_GETDATA_DONOTFLUSH);
+      slot.first_poll = false;
+      if (result == S_OK) break;
+      Check(result, "Unable to complete the native D3D11 frame.");
+      Check(device_->GetDeviceRemovedReason(), "Native D3D11 device removed.");
+      if (PlaybackRenderClock::now() - slot.submitted_at >=
+          std::chrono::seconds(1)) {
+        slot.sample.gpu_timeout = true;
+        throw std::runtime_error("Timed out completing the native D3D11 frame.");
+      }
+      if (!block) return std::nullopt;
+      wait_.Wait(2);
+    }
+    const auto now = PlaybackRenderClock::now();
+    const auto index = static_cast<size_t>(PlaybackRenderStage::copy_wait);
+    slot.sample.measured[index] = true;
+    slot.sample.stages[index] = PlaybackRenderMilliseconds(
+        now - slot.submitted_at);
+    const bool publish = !slot.discard && !slot.error;
+    if (publish) {
+      published_ = std::move(slot.texture);
+      handle_ = slot.handle;
+    } else {
+      slot.texture.Reset();
+    }
+    Completion completed{slot.sample, slot.started, slot.error, publish};
+    slot.handle = nullptr;
+    slot.error = nullptr;
+    head_ = (head_ + 1) % max_in_flight_;
+    --pending_count_;
+    return completed;
+  }
+
+  void DiscardPending() {
+    for (size_t i = 0; i < pending_count_; ++i)
+      slots_[(head_ + i) % max_in_flight_].discard = true;
+  }
+
+  void DrainDiscarded(PlaybackRenderSample* sample = nullptr) {
+    if (!HasPending()) return;
+    ScopedPlaybackTiming timing(sample, PlaybackRenderStage::prior_copy);
+    DiscardPending();
+    while (HasPending()) Poll(true);
+  }
+
+  // Keep the proven synchronous path for startup, seek, resize, redraw and
+  // fallback. No deferred result survives a synchronous barrier.
+  template <class Callback>
+  void Draw(Callback callback, PlaybackRenderSample* sample = nullptr) {
+    DrainDiscarded(sample);
+    Submit(callback, sample ? *sample : PlaybackRenderSample{},
+           PlaybackRenderClock::now());
+    auto completed = Poll(true);
+    if (sample) *sample = completed->sample;
+    if (completed->error) std::rethrow_exception(completed->error);
   }
 
  private:
@@ -170,36 +260,17 @@ class D3D11SurfaceManager {
     throw std::runtime_error(message);
   }
 
-  void WaitForCompletion(PlaybackRenderSample* sample,
-                         PlaybackRenderStage stage) {
-    if (!pending_) return;
-    ScopedPlaybackTiming timing(sample, stage);
-    const auto started = PlaybackRenderClock::now();
+  struct Slot {
+    Microsoft::WRL::ComPtr<ID3D11Query> completion;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+    HANDLE handle = nullptr;
+    PlaybackRenderSample sample;
+    PlaybackRenderClock::time_point started{};
+    PlaybackRenderClock::time_point submitted_at{};
+    std::exception_ptr error;
+    bool discard = false;
     bool first_poll = true;
-    for (;;) {
-      if (sample) ++sample->gpu_polls;
-      // The native renderer flushes its draw before our EVENT query. On
-      // RTX 4070, Flush1 followed exclusively by DONOTFLUSH left every query
-      // pending for exactly 256 polls (~600 ms), even for synthetic frames.
-      // Permit submission once on the first check, then avoid repeated flushes.
-      // No outer context lock is held across polling or CPU waits.
-      const auto result = context_->GetData(
-          completion_.Get(), nullptr, 0,
-          first_poll ? 0 : D3D11_ASYNC_GETDATA_DONOTFLUSH);
-      first_poll = false;
-      if (result == S_OK) {
-        pending_ = false;
-        return;
-      }
-      Check(result, "Unable to complete the native D3D11 frame.");
-      Check(device_->GetDeviceRemovedReason(), "Native D3D11 device removed.");
-      if (PlaybackRenderClock::now() - started >= std::chrono::seconds(1)) {
-        if (sample) sample->gpu_timeout = true;
-        throw std::runtime_error("Timed out completing the native D3D11 frame.");
-      }
-      wait_.Wait(2);
-    }
-  }
+  };
 
   int32_t width_;
   int32_t height_;
@@ -207,12 +278,15 @@ class D3D11SurfaceManager {
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
   Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
   Microsoft::WRL::ComPtr<ID3D11Multithread> multithread_;
-  Microsoft::WRL::ComPtr<ID3D11Query> completion_;
+  std::array<Slot, kMaxInFlight> slots_;
+  size_t max_in_flight_ = 1;
+  size_t head_ = 0;
+  size_t pending_count_ = 0;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> prepared_;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> published_;
   HANDLE prepared_handle_ = nullptr;
   HANDLE handle_ = nullptr;
-  bool pending_ = false;
+
   PlaybackGpuCopyWait wait_;
 };
 

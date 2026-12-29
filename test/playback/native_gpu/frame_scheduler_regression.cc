@@ -1,10 +1,13 @@
 #include <cstdint>
+#include <deque>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
 
 #include "frame_scheduler.h"
 #include "playback_presentation.h"
+#include "render_queue.h"
 
 namespace {
 constexpr int64_t k24Fps = 41'708'375;
@@ -215,6 +218,90 @@ void CheckProtectedFramesAndInvalidSamples() {
                                         false, false),
           "A scheduler without a known cadence discarded its first frame");
 }
+void CheckDeferredCompletions() {
+  Playback playback;
+  playback.Warm(k24Fps, 1.5);
+  auto first = Frame(playback.target + k24Fps);
+  auto second = Frame(first.target_time + k24Fps);
+  Require(!playback.scheduler.ShouldSkip(first, first.target_time, false, false),
+          "First deferred frame was skipped");
+  const auto generation = playback.scheduler.generation();
+  const auto interval = playback.scheduler.IntervalFor(first, false);
+  Require(!playback.scheduler.ShouldSkip(second, second.target_time, false, false),
+          "Second deferred frame was skipped");
+  Require(playback.scheduler.RecordCompletedRender(first, 30, interval, generation),
+          "Older in-flight completion was discarded from the estimate");
+  const auto third = Frame(second.target_time + k24Fps);
+  Require(playback.scheduler.ShouldSkip(third, third.target_time + 38'000'000,
+                                        false, false),
+          "Deferred completion did not update the render estimate");
+  const auto faster = Frame(third.target_time + k60Fps);
+  playback.scheduler.ShouldSkip(faster, faster.target_time, false, false);
+  Require(!playback.scheduler.RecordCompletedRender(second, 200, interval, generation),
+          "Stale cadence completion polluted the faster estimate");
+  const auto newer_generation = playback.scheduler.generation();
+  playback.scheduler.Invalidate();
+  Require(!playback.scheduler.RecordCompletedRender(faster, 30, k60Fps,
+                                                     newer_generation),
+          "Seek accepted an old completion");
+}
+
+void CheckAdaptivePublication() {
+  PlaybackAsyncPublicationPolicy policy;
+  const uint64_t generation = 3;
+  for (int i = 0; i < 20; ++i) policy.Observe(2, k24Fps, generation);
+  Require(!policy.active(generation), "Cheap playback entered asynchronous mode");
+  policy.Observe(30, k24Fps, generation);
+  policy.Observe(30, k24Fps, generation);
+  Require(!policy.active(generation), "Transient slow frames enabled async");
+  policy.Observe(2, k24Fps, generation);
+  for (int i = 0; i < 3; ++i) policy.Observe(30, k24Fps, generation);
+  Require(policy.active(generation), "Sustained waits failed to enable async");
+  for (int i = 0; i < 11; ++i) policy.Observe(3, k24Fps, generation);
+  Require(policy.active(generation), "Recovery hysteresis too short");
+  policy.Observe(3, k24Fps, generation);
+  Require(!policy.active(generation), "Stable recovery failed to return to sync");
+  for (int i = 0; i < 3; ++i) policy.Observe(30, k24Fps, generation);
+  Require(!policy.active(generation + 1), "Old mode leaked to a different cadence");
+  policy.Observe(2, k60Fps, generation + 1);
+  Require(!policy.active(generation + 1), "New cadence failed to start sync");
+  policy.Reset();
+  Require(!policy.active(generation), "Seek did not reset the async mode");
+}
+
+void CheckCompletionWakes() {
+  std::deque<std::function<void()>> tasks;
+  uint64_t calls = 0, requests = 0;
+  bool forced = false;
+  PlaybackRenderQueue queue(
+      [&](std::function<void()> task) { tasks.push_back(std::move(task)); },
+      [&](bool force, double, uint64_t count) {
+        ++calls;
+        requests += count;
+        forced = forced || force;
+      });
+  auto run = [&]() {
+    auto task = std::move(tasks.front());
+    tasks.pop_front();
+    task();
+  };
+  queue.RequestPoll();
+  queue.RequestPoll();
+  Require(tasks.size() == 1, "Completion wakes failed to coalesce");
+  run();
+  Require(calls == 1 && requests == 0, "Poll wake inflated real frame count");
+  queue.RequestPoll();
+  queue.Request();
+  queue.Request(true);
+  Require(tasks.size() == 1, "Frame wake raced with poll wake");
+  run();
+  Require(calls == 2 && requests == 2 && forced,
+          "Poll coalescing lost a real or forced request");
+  queue.Close();
+  queue.RequestPoll();
+  queue.Request();
+  Require(tasks.empty(), "Closed render queue accepted a wake");
+}
 }  // namespace
 
 int main() {
@@ -224,6 +311,9 @@ int main() {
     CheckCadenceChanges();
     CheckInactiveGpuScheduling();
     CheckProtectedFramesAndInvalidSamples();
+    CheckDeferredCompletions();
+    CheckAdaptivePublication();
+    CheckCompletionWakes();
     std::cout << "PASS: ordinary playback jitter, render budgets, overload "
                  "progress, cadence changes and protected frames\n";
     return 0;

@@ -57,18 +57,32 @@ class PlaybackFrameScheduler {
     return false;
   }
 
-  // Only completed, timed renders teach the estimate. Skips and redraws must
-  // not make rendering appear cheaper; callers also exclude forced resizes.
+  uint64_t generation() const { return generation_; }
+  void Invalidate() { Reset(); }
+
+  // Only completed, timed renders teach the estimate. The synchronous
+  // caller still requires the latest target; the asynchronous caller retains
+  // the cadence generation and interval recorded at submission.
   void RecordRender(const PlaybackFrameInfo& frame, double elapsed_ms) {
-    if (!IsTimed(frame) || frame.target_time != last_target_ns_ ||
-        frame_interval_ns_ == 0 || !std::isfinite(elapsed_ms) ||
-        elapsed_ms <= 0)
-      return;
+    if (frame.target_time != last_target_ns_) return;
+    RecordCompletedRender(frame, elapsed_ms, frame_interval_ns_, generation_);
+  }
+
+  bool RecordCompletedRender(const PlaybackFrameInfo& frame, double elapsed_ms,
+                             int64_t submitted_interval, uint64_t generation) {
+    if (!IsTimed(frame) || generation != generation_ ||
+        frame.target_time > last_target_ns_ || submitted_interval <= 0 ||
+        frame_interval_ns_ == 0 ||
+        submitted_interval < frame_interval_ns_ - frame_interval_ns_ / 4 ||
+        submitted_interval > frame_interval_ns_ + frame_interval_ns_ / 4 ||
+        !std::isfinite(elapsed_ms) || elapsed_ms <= 0)
+      return false;
     const double elapsed_ns = elapsed_ms >= frame_interval_ns_ / 1'000'000.0
                                   ? static_cast<double>(frame_interval_ns_)
                                   : elapsed_ms * 1'000'000.0;
     render_ns_ = render_ns_ == 0 ? elapsed_ns
                                  : render_ns_ + (elapsed_ns - render_ns_) / 8;
+    return true;
   }
 
  private:
@@ -81,6 +95,7 @@ class PlaybackFrameScheduler {
   }
 
   void Reset() {
+    ++generation_;
     last_target_ns_ = frame_interval_ns_ = 0;
     render_ns_ = 0;
     consecutive_skips_ = 0;
@@ -92,6 +107,7 @@ class PlaybackFrameScheduler {
       // Reject discontinuities and re-learn after pause/seek. Ordinary cadence
       // changes (including playback speed) immediately replace the old budget.
       if (interval < 1'000'000 || interval > 1'000'000'000) {
+        ++generation_;
         frame_interval_ns_ = 0;
         render_ns_ = 0;
         consecutive_skips_ = 0;
@@ -99,6 +115,7 @@ class PlaybackFrameScheduler {
         if (frame_interval_ns_ > 0 &&
             (interval < frame_interval_ns_ - frame_interval_ns_ / 4 ||
              interval > frame_interval_ns_ + frame_interval_ns_ / 4)) {
+          ++generation_;
           render_ns_ = 0;
           consecutive_skips_ = 0;
         }
@@ -115,6 +132,53 @@ class PlaybackFrameScheduler {
   int64_t frame_interval_ns_ = 0;
   double render_ns_ = 0;
   unsigned consecutive_skips_ = 0;
+  uint64_t generation_ = 0;
+};
+
+// Avoid adding a timer wake to the cheap synchronous path. Enter only after
+// sustained waits consume at least half a frame period (and at least 4 ms).
+// Exit after a longer recovery streak; cadence changes start in sync mode.
+class PlaybackAsyncPublicationPolicy {
+ public:
+  bool active(uint64_t generation) const {
+    return active_ && generation == generation_;
+  }
+
+  void Reset() {
+    active_ = false;
+    slow_ = fast_ = 0;
+    generation_ = 0;
+  }
+
+  void Observe(double wait_ms, int64_t interval_ns, uint64_t generation) {
+    if (interval_ns <= 0 || !std::isfinite(wait_ms) || wait_ms < 0) return;
+    if (generation != generation_) {
+      Reset();
+      generation_ = generation;
+    }
+    const double period_ms = interval_ns / 1'000'000.0;
+    const double enter = period_ms / 2 > 4 ? period_ms / 2 : 4;
+    const double exit = period_ms / 4 > 2 ? period_ms / 4 : 2;
+    if (!active_) {
+      slow_ = wait_ms >= enter ? slow_ + 1 : 0;
+      if (slow_ >= 3) {
+        active_ = true;
+        slow_ = fast_ = 0;
+      }
+    } else {
+      fast_ = wait_ms <= exit ? fast_ + 1 : 0;
+      if (fast_ >= 12) {
+        active_ = false;
+        slow_ = fast_ = 0;
+      }
+    }
+  }
+
+ private:
+  uint64_t generation_ = 0;
+  unsigned slow_ = 0;
+  unsigned fast_ = 0;
+  bool active_ = false;
 };
 
 #endif  // BANGUMI_PLAYBACK_FRAME_SCHEDULER_H_

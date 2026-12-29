@@ -20,10 +20,24 @@ class PlaybackRenderQueue {
   void Request(bool force = false) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (closed_) return;
-    if (!requested_) requested_since_ = std::chrono::steady_clock::now();
+    if (!requests_) requested_since_ = std::chrono::steady_clock::now();
     ++requests_;
     requested_ = true;
     force_ = force_ || force;
+    if (!queued_) {
+      queued_ = true;
+      PostNext();
+    }
+  }
+
+  // A completion/event wake is not an mpv frame request. It can share the
+  // same worker and coalesce with real render callbacks without inflating
+  // their count.
+  void RequestPoll() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (closed_) return;
+    if (!requested_) requested_since_ = std::chrono::steady_clock::now();
+    requested_ = true;
     if (!queued_) {
       queued_ = true;
       PostNext();

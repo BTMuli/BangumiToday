@@ -46,8 +46,8 @@ struct Api {
 };
 #undef MPV_API
 
-void CheckGreen(ID3D11Device* device, ID3D11DeviceContext* context,
-                ID3D11Texture2D* texture) {
+uint32_t CheckGreen(ID3D11Device* device, ID3D11DeviceContext* context,
+                    ID3D11Texture2D* texture, bool strict) {
   D3D11_TEXTURE2D_DESC desc{};
   texture->GetDesc(&desc);
   desc.Usage = D3D11_USAGE_STAGING;
@@ -63,12 +63,16 @@ void CheckGreen(ID3D11Device* device, ID3D11DeviceContext* context,
   const uint32_t pixel = row[desc.Width / 2];
   context->Unmap(staging.Get(), 0);
   std::cout << "center BGRA=0x" << std::hex << pixel << std::dec << "\n";
-  Require(((pixel >> 8) & 255) >= 240 && ((pixel >> 16) & 255) <= 10 &&
-              (pixel & 255) <= 10,
+  // Retain the original strict standalone check. The async comparison
+  // verifies parity with the same GPU and pinned synchronous pipeline;
+  // color management can reduce the absolute green channel on some systems.
+  Require(((pixel >> 8) & 255) >= static_cast<uint32_t>(strict ? 240 : 200) &&
+              ((pixel >> 16) & 255) <= 10 && (pixel & 255) <= 10,
           "Synthetic green output was not rendered");
+  return pixel;
 }
 
-void Run(Api& api) {
+uint32_t Run(Api& api, bool asynchronous, bool strict) {
   D3D11SurfaceManager surface(1920, 1080);
   mpv_handle* player = api.mpv_create_ptr();
   Require(player != nullptr, "mpv_create");
@@ -95,10 +99,36 @@ void Run(Api& api) {
                           nullptr};
     api.CheckStatus(api.mpv_command_ptr(player, command));
     int rendered = 0;
+    int submitted = 0;
     int consecutive_slow_waits = 0;
+    auto record = [&](const PlaybackRenderSample& sample) {
+      ++rendered;
+      const auto wait_ms =
+          sample.stages[static_cast<size_t>(PlaybackRenderStage::copy_wait)];
+      std::cout << "frame=" << rendered << " polls=" << sample.gpu_polls
+                << " completion_wait_ms=" << wait_ms << "\n";
+      Require(sample.gpu_polls > 0, "Missing producer completion check");
+      if (rendered > 1) {
+        consecutive_slow_waits =
+            wait_ms > 200 ? consecutive_slow_waits + 1 : 0;
+        Require(consecutive_slow_waits < 3,
+                "Repeated excessive D3D11 completion waits");
+      }
+    };
     const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (std::chrono::steady_clock::now() < end && rendered < 8) {
-      const auto* event = api.mpv_wait_event_ptr(player, 0.01);
+      if (asynchronous) {
+        while (auto completed = surface.Poll()) {
+          if (completed->error) std::rethrow_exception(completed->error);
+          Require(completed->published, "Async frame was not published");
+          Require(completed->sample.sequence ==
+                      static_cast<uint64_t>(rendered + 1),
+                  "Async frame order changed");
+          record(completed->sample);
+        }
+        if (rendered == 8) break;
+      }
+      const auto* event = api.mpv_wait_event_ptr(player, asynchronous ? 0.002 : 0.01);
       if (event->event_id == MPV_EVENT_LOG_MESSAGE) {
         const auto* log = static_cast<const mpv_event_log_message*>(event->data);
         std::cerr << log->prefix << ": " << log->text;
@@ -107,6 +137,7 @@ void Run(Api& api) {
         const auto* end_file = static_cast<const mpv_event_end_file*>(event->data);
         if (end_file->error < 0) api.CheckStatus(end_file->error);
       }
+      if (asynchronous && (!surface.HasCapacity() || submitted == 8)) continue;
       uint64_t updates = 0;
       surface.WithContext([&] {
         updates = api.mpv_render_context_update_ptr(render);
@@ -114,28 +145,20 @@ void Run(Api& api) {
       if (!(updates & MPV_RENDER_UPDATE_FRAME)) continue;
       int block = 0;
       PlaybackRenderSample sample{};
-      surface.Draw([&](ID3D11Texture2D* target) {
+      sample.sequence = static_cast<uint64_t>(++submitted);
+      auto draw = [&](ID3D11Texture2D* target) {
         mpv_d3d11_fbo fbo{target};
         mpv_render_param frame[]{
             {MPV_RENDER_PARAM_D3D11_FBO, &fbo},
             {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block},
             {MPV_RENDER_PARAM_INVALID, nullptr}};
         api.CheckStatus(api.mpv_render_context_render_ptr(render, frame));
-      }, &sample);
-      ++rendered;
-      const auto wait_ms =
-          sample.stages[static_cast<size_t>(PlaybackRenderStage::copy_wait)];
-      std::cout << "frame=" << rendered << " polls=" << sample.gpu_polls
-                << " completion_wait_ms=" << wait_ms << "\n";
-      Require(sample.gpu_polls > 0, "Missing producer completion check");
-      // This opt-in hardware smoke test is not a benchmark. Detect the
-      // repeated ~600 ms query stall, ignoring initial shader warm-up and
-      // isolated scheduling spikes.
-      if (rendered > 1) {
-        consecutive_slow_waits =
-            wait_ms > 200 ? consecutive_slow_waits + 1 : 0;
-        Require(consecutive_slow_waits < 3,
-                "Repeated excessive D3D11 completion waits");
+      };
+      if (asynchronous) {
+        surface.Submit(draw, sample, PlaybackRenderClock::now());
+      } else {
+        surface.Draw(draw, &sample);
+        record(sample);
       }
     }
     Require(rendered == 8, "No synthetic video frames from native mpv");
@@ -156,10 +179,12 @@ void Run(Api& api) {
     ComPtr<ID3D11Texture2D> imported;
     Check(consumer->OpenSharedResource(surface.handle(),
                                       IID_PPV_ARGS(&imported)));
-    CheckGreen(consumer.Get(), consumer_context.Get(), imported.Get());
+    const auto pixel = CheckGreen(consumer.Get(), consumer_context.Get(),
+                                  imported.Get(), strict);
     api.mpv_render_context_free_ptr(render);
     render = nullptr;
     api.mpv_terminate_destroy_ptr(player);
+    return pixel;
   } catch (...) {
     if (render) api.mpv_render_context_free_ptr(render);
     api.mpv_terminate_destroy_ptr(player);
@@ -169,8 +194,8 @@ void Run(Api& api) {
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
-  if (argc != 2) {
-    std::cerr << "Usage: mpv_d3d11_regression <absolute pinned libmpv-2.dll>\n";
+  if (argc != 2 && (argc != 3 || std::wstring(argv[2]) != L"async")) {
+    std::cerr << "Usage: mpv_d3d11_regression <absolute pinned libmpv-2.dll> [async]\n";
     return 2;
   }
   // Search dependencies only beside the chosen DLL and in system directories.
@@ -183,7 +208,13 @@ int wmain(int argc, wchar_t** argv) {
   int result = 0;
   try {
     Api api(module);
-    Run(api);
+    if (argc == 3) {
+      const auto baseline = Run(api, false, false);
+      const auto asynchronous = Run(api, true, false);
+      Require(baseline == asynchronous, "Async output differs from synchronous baseline");
+    } else {
+      Run(api, false, true);
+    }
     std::cout << "Pinned mpv native D3D11 + cross-device import: PASS\n";
   } catch (const std::exception& error) {
     std::cerr << error.what() << "\n";
