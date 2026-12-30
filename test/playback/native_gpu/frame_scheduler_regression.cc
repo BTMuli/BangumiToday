@@ -146,6 +146,48 @@ void CheckCadenceChanges() {
           "Playback did not recalibrate after a backwards clock");
 }
 
+void CheckSelectedCadence() {
+  for (const int divisor : {3, 5}) {
+    PlaybackFrameScheduler scheduler;
+    PlaybackAsyncPublicationPolicy policy;
+    int64_t target = 1'000'000'000;
+    unsigned burst = 0, longest = 0;
+    uint64_t stable = 0;
+    for (int i = 0; i < 80; ++i) {
+      // 24 FPS at 1.5x and 2.5x, retaining original timestamps.
+      const int steps = divisor / 2 + (i % 2);
+      target += k24Fps * 2 * steps / divisor;
+      const auto frame = Frame(target);
+      const bool overloaded = i >= 20;
+      const bool skipped = scheduler.ShouldSkip(
+          frame, target + (overloaded ? 100'000'000 : 0), false, false);
+      const auto generation = scheduler.generation();
+      const auto interval = scheduler.IntervalFor(frame, false);
+      if (i == 4) stable = generation;
+      if (i > 4) {
+        Require(generation == stable && interval >= k24Fps - 1 &&
+                    interval <= k24Fps + 1,
+                "Alternating PTS repeatedly invalidated the cadence");
+      }
+      if (skipped) {
+        if (++burst > longest) longest = burst;
+      } else {
+        burst = 0;
+        if (scheduler.RecordCompletedRender(frame, 30, interval, generation))
+          policy.Observe(30, interval, generation);
+      }
+      if (i == 19)
+        Require(policy.active(generation), "Selected cadence blocked async");
+    }
+    Require(longest == 8, "Selected cadence lost overload progress");
+  }
+  Playback changing;
+  changing.Warm(k30Fps, 3);
+  for (int i = 0; i < 9; ++i)
+    Require(changing.Next(i % 3 == 0 ? k60Fps : k24Fps, 100'000'000, 3) ==
+                (i < 8), "Cadence changes reset the skip limit");
+}
+
 void CheckInactiveGpuScheduling() {
   using State = PlaybackPresentation;
   PlaybackGpuScheduling policy;
@@ -309,6 +351,7 @@ int main() {
     CheckOrdinaryPlayback();
     CheckRenderCostAndOverload();
     CheckCadenceChanges();
+    CheckSelectedCadence();
     CheckInactiveGpuScheduling();
     CheckProtectedFramesAndInvalidSamples();
     CheckDeferredCompletions();

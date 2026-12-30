@@ -97,27 +97,35 @@ class PlaybackFrameScheduler {
   void Reset() {
     ++generation_;
     last_target_ns_ = frame_interval_ns_ = 0;
+    previous_delta_ns_ = last_delta_ns_ = 0;
     render_ns_ = 0;
     consecutive_skips_ = 0;
   }
 
+  static bool Similar(int64_t delta, int64_t reference) {
+    return delta >= reference - reference / 4 &&
+           delta <= reference + reference / 4;
+  }
+
   void ObserveTarget(int64_t target_ns) {
     if (last_target_ns_ > 0 && target_ns > last_target_ns_) {
-      const auto interval = target_ns - last_target_ns_;
+      const auto delta = target_ns - last_target_ns_;
       // Reject discontinuities and re-learn after pause/seek. Ordinary cadence
       // changes (including playback speed) immediately replace the old budget.
-      if (interval < 1'000'000 || interval > 1'000'000'000) {
-        ++generation_;
-        frame_interval_ns_ = 0;
-        render_ns_ = 0;
-        consecutive_skips_ = 0;
+      if (delta < 1'000'000 || delta > 1'000'000'000) {
+        Reset();
       } else {
-        if (frame_interval_ns_ > 0 &&
-            (interval < frame_interval_ns_ - frame_interval_ns_ / 4 ||
-             interval > frame_interval_ns_ + frame_interval_ns_ / 4)) {
+        // At 1.5x/2.5x the selector retains alternating N and N+1 source
+        // intervals. Once A,B,A is visible, budget the pair at its mean.
+        const bool alternating = Similar(delta, previous_delta_ns_) &&
+                                 !Similar(delta, last_delta_ns_);
+        const auto interval = alternating ? (delta + last_delta_ns_) / 2 : delta;
+        previous_delta_ns_ = last_delta_ns_;
+        last_delta_ns_ = delta;
+        if (frame_interval_ns_ > 0 && !Similar(interval, frame_interval_ns_)) {
           ++generation_;
           render_ns_ = 0;
-          consecutive_skips_ = 0;
+          // A new cost estimate does not mean a picture was displayed.
         }
         frame_interval_ns_ = interval;
       }
@@ -130,6 +138,8 @@ class PlaybackFrameScheduler {
   static constexpr unsigned kMaxConsecutiveSkips = 8;
   int64_t last_target_ns_ = 0;
   int64_t frame_interval_ns_ = 0;
+  int64_t previous_delta_ns_ = 0;
+  int64_t last_delta_ns_ = 0;
   double render_ns_ = 0;
   unsigned consecutive_skips_ = 0;
   uint64_t generation_ = 0;
