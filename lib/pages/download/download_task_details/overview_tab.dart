@@ -210,7 +210,7 @@ class _DetailRow extends StatelessWidget {
             child: Text(label, style: BTTypography.caption(context)),
           ),
           Expanded(
-            child: SelectableText(
+            child: BTSelectableText(
               value,
               style: BTTypography.body(context).copyWith(fontSize: 13),
             ),

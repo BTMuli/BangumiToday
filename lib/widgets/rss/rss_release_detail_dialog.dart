@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 
 // Project imports:
 import '../../core/theme/bt_theme.dart';
+import '../common/bt_selectable_text.dart';
 import 'anibt_tag_chip.dart';
 import 'rss_release_data.dart';
 import 'rss_release_description.dart';
@@ -54,7 +55,7 @@ class RssReleaseDetailDialog extends StatelessWidget {
         maxWidth: 860,
         maxHeight: MediaQuery.sizeOf(context).height * 0.85,
       ),
-      title: SelectionArea(
+      title: BTSelectionArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -79,7 +80,7 @@ class RssReleaseDetailDialog extends StatelessWidget {
           ],
         ),
       ),
-      content: SelectionArea(
+      content: BTSelectionArea(
         child: Container(
           width: double.infinity,
           decoration: BoxDecoration(

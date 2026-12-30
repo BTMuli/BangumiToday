@@ -20,6 +20,7 @@ import '../../core/utils/playback_paths.dart';
 import '../../store/bt_download_store.dart';
 import '../../store/nav_store.dart';
 import '../../ui/bt_infobar.dart';
+import '../../widgets/common/bt_selectable_text.dart';
 import '../playback/playback_actions.dart';
 import 'download_file_pager.dart';
 import 'download_file_rates.dart';

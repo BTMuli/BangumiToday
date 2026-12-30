@@ -7,6 +7,7 @@ import '../../core/utils/tool_func.dart';
 import '../../models/bangumi/bangumi_enum.dart';
 import '../../models/bangumi/bangumi_model.dart';
 import '../../widgets/bangumi/bt_bangumi_cover.dart';
+import '../../widgets/common/bt_selectable_text.dart';
 import 'episode_detail_page.dart';
 import 'subject_detail_colors.dart';
 
@@ -146,7 +147,7 @@ class EpisodeDetailOverview extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
-              child: SelectableText(
+              child: BTSelectableText(
                 'ep.${EpisodeDetailPage.formatSort(data.sort)} '
                 '${_name.isEmpty ? '章节 ${data.id}' : _name}',
                 style: BTTypography.title(context),
@@ -170,7 +171,7 @@ class EpisodeDetailOverview extends StatelessWidget {
         ),
         if (_nameCn.isNotEmpty) ...[
           const SizedBox(height: 4),
-          SelectableText(
+          BTSelectableText(
             _nameCn,
             style: BTTypography.body(
               context,
@@ -293,7 +294,7 @@ class EpisodeDetailOverview extends StatelessWidget {
         borderRadius: BTRadius.smallBR,
         border: Border.all(color: BTColors.divider(context)),
       ),
-      child: SelectableText(
+      child: BTSelectableText(
         replaceEscape(desc),
         style: BTTypography.body(context).copyWith(height: 1.6),
       ),

@@ -125,7 +125,7 @@ class _RecoveryDialogState extends ConsumerState<_RecoveryDialog> {
                   Flexible(
                     child: SingleChildScrollView(
                       primary: false,
-                      child: SelectableText(
+                      child: BTSelectableText(
                         const JsonEncoder.withIndent(
                           '  ',
                         ).convert(jsonDecode(record.payload)),

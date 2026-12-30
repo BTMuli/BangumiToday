@@ -142,7 +142,7 @@ class _TrackerEndpoint extends StatelessWidget {
           runSpacing: 4,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            SelectableText(
+            BTSelectableText(
               tracker.endpoint.isEmpty
                   ? '等待本地接口'
                   : '本地接口：${tracker.endpoint} · '
@@ -160,7 +160,7 @@ class _TrackerEndpoint extends StatelessWidget {
         ),
         if (tracker.lastError.isNotEmpty) ...[
           const SizedBox(height: 4),
-          SelectableText(
+          BTSelectableText(
             '错误：${tracker.lastError}',
             style: BTTypography.caption(
               context,
@@ -169,7 +169,7 @@ class _TrackerEndpoint extends StatelessWidget {
         ],
         if (tracker.message.isNotEmpty) ...[
           const SizedBox(height: 4),
-          SelectableText(
+          BTSelectableText(
             '消息：${tracker.message}',
             style: BTTypography.caption(context),
           ),

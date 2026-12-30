@@ -582,7 +582,7 @@ class _TrackerGraphDetails extends StatelessWidget {
         Row(
           children: [
             Expanded(
-              child: SelectableText(
+              child: BTSelectableText(
                 title,
                 style: BTTypography.body(context).copyWith(fontSize: 12),
                 maxLines: 2,
@@ -609,7 +609,7 @@ class _TrackerGraphDetails extends StatelessWidget {
                     children: [
                       Expanded(
                         child: groups.length > 1
-                            ? SelectableText(
+                            ? BTSelectableText(
                                 groups[index].url,
                                 style: BTTypography.caption(context),
                               )

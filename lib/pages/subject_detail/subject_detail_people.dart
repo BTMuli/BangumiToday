@@ -13,6 +13,7 @@ import '../../models/bangumi/bangumi_model.dart';
 import '../../providers/app_providers.dart';
 import '../../request/bangumi/bangumi_api.dart';
 import '../../widgets/bangumi/bt_bangumi_cover.dart';
+import '../../widgets/common/bt_selectable_text.dart';
 import 'subject_detail_colors.dart';
 import 'subject_detail_module_status.dart';
 import 'subject_detail_refreshable.dart';
@@ -386,7 +387,7 @@ class _SubjectDetailPeopleState extends ConsumerState<SubjectDetailPeople>
                 ],
                 for (var detail in participation) ...[
                   const SizedBox(height: 6),
-                  SelectableText(detail),
+                  BTSelectableText(detail),
                 ],
                 if (actors.isNotEmpty) ...[
                   const SizedBox(height: 6),

@@ -61,7 +61,7 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SelectableText(directory, style: BTTypography.caption(context)),
+              BTSelectableText(directory, style: BTTypography.caption(context)),
               const SizedBox(height: 8),
               Wrap(
                 spacing: 6,

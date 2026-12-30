@@ -37,6 +37,7 @@ import '../../ui/bt_infobar.dart';
 import '../../widgets/bmf/bmf_resource_item.dart';
 import '../../widgets/bmf/bmf_rss_data.dart';
 import '../../widgets/bmf/local_file_filter_toggle.dart';
+import '../../widgets/common/bt_selectable_text.dart';
 import '../../widgets/rss/rss_group_header.dart';
 import '../../widgets/rss/rss_refresh_status.dart';
 import '../../widgets/rss/rss_release_data.dart';

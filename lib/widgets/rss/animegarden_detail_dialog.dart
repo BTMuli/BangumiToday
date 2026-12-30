@@ -14,6 +14,7 @@ import '../../models/rss/animegarden_detail.dart';
 import '../../models/rss/animegarden_resource.dart';
 import '../../request/rss/animegarden_api.dart';
 import '../../ui/bt_infobar.dart';
+import '../common/bt_selectable_text.dart';
 import 'rss_release_data.dart';
 import 'rss_release_detail_dialog.dart';
 
@@ -174,7 +175,7 @@ class _AnimeGardenDetailDialogState extends State<AnimeGardenDetailDialog> {
                                 Expanded(
                                   child: Tooltip(
                                     message: file.name,
-                                    child: SelectionArea(
+                                    child: BTSelectionArea(
                                       child: Text(
                                         file.name,
                                         maxLines: 1,
@@ -248,7 +249,7 @@ class _AnimeGardenDetailDialogState extends State<AnimeGardenDetailDialog> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
-                          SelectableText(magnet.url, maxLines: 2),
+                          BTSelectableText(magnet.url, maxLines: 2),
                         ],
                       ),
                     ),

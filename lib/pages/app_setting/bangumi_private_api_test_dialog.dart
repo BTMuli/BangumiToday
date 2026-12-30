@@ -6,6 +6,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 
 // Project imports:
 import '../../request/bangumi/bangumi_private_api_probe.dart';
+import '../../widgets/common/bt_selectable_text.dart';
 
 Future<bool> showBangumiPrivateApiTestDialog(
   BuildContext context, {
@@ -119,7 +120,7 @@ class _BangumiPrivateApiTestDialogState
         children: [
           const Text('检测当前镜像的公开 P1 接口，全部通过后可启用新版接口。'),
           const SizedBox(height: 8),
-          SelectableText('测试地址：${_probe!.baseUrl}'),
+          BTSelectableText('测试地址：${_probe!.baseUrl}'),
           const SizedBox(height: 16),
           ProgressBar(
             value: _progress.completed / _progress.results.length * 100,

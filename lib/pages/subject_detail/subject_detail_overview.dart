@@ -17,6 +17,7 @@ import '../../ui/bt_dialog.dart';
 import '../../ui/bt_infobar.dart';
 import '../../widgets/bangumi/bt_bangumi_cover.dart';
 import '../../widgets/common/bt_card.dart';
+import '../../widgets/common/bt_selectable_text.dart';
 import '../../widgets/playback/subject_continue_playback_button.dart';
 import 'subject_detail_rate_chart.dart';
 import 'subject_detail_view_data.dart';
@@ -136,12 +137,11 @@ class SubjectDetailOverview extends StatelessWidget {
       children: [
         Text(metadata.join(' · '), style: BTTypography.caption(context)),
         const SizedBox(height: 8),
-        SelectableText(
+        BTSelectableText(
           title,
           style: BTTypography.subtitle(
             context,
           ).copyWith(fontSize: 22, fontWeight: FontWeight.w600),
-          contextMenuBuilder: view.contextMenuBuilder,
         ),
         if (subject.nameCn.isNotEmpty && subject.name != subject.nameCn) ...[
           const SizedBox(height: 6),

@@ -4,6 +4,9 @@ import 'package:flutter/foundation.dart';
 // Package imports:
 import 'package:fluent_ui/fluent_ui.dart';
 
+// Project imports:
+import '../common/bt_selectable_text.dart';
+
 /// A selectable Fluent log with independent horizontal and vertical scrolling.
 class PlaybackBuildLog extends StatefulWidget {
   const PlaybackBuildLog({
@@ -82,7 +85,7 @@ class _PlaybackBuildLogState extends State<PlaybackBuildLog> {
               scrollDirection: Axis.horizontal,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(10, 8, 20, 18),
-                child: SelectionArea(
+                child: BTSelectionArea(
                   child: Text(
                     widget.lines.isEmpty
                         ? widget.emptyText

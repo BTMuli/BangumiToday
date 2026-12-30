@@ -9,7 +9,6 @@ extension _SubjectDetailContent on _SubjectDetailPageState {
       onTagTap: searchByTag,
       onOpenEpisode: openEpisode,
       onOpenReview: openReview,
-      contextMenuBuilder: buildContextMenu,
       collectionKey: _collectionKey,
       episodesKey: _episodesKey,
       relationsKey: _relationsKey,

@@ -36,6 +36,7 @@ import '../../widgets/bmf/bmf_auto_update_button.dart';
 import '../../widgets/bmf/bmf_card.dart';
 import '../../widgets/bmf/bmf_expander.dart';
 import '../../widgets/bmf/bmf_playback_progress.dart';
+import '../../widgets/common/bt_selectable_text.dart';
 import '../../widgets/subject_detail/subject_rss_search_dialog.dart';
 import '../subject_search/subject_search_page.dart';
 import 'bmf_episode_schedule_loader.dart';

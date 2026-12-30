@@ -12,9 +12,6 @@ import 'subject_stat_providers.dart';
 import 'subject_user_collection.dart';
 import 'subject_user_episodes.dart';
 
-typedef SubjectDetailContextMenuBuilder =
-    Widget Function(BuildContext context, EditableTextState state);
-
 /// 详情页的数据和子模块入口。
 class SubjectDetailViewData {
   const SubjectDetailViewData({
@@ -24,7 +21,6 @@ class SubjectDetailViewData {
     required this.onTagTap,
     required this.onOpenEpisode,
     required this.onOpenReview,
-    required this.contextMenuBuilder,
     this.collectionKey,
     this.episodesKey,
     this.relationsKey,
@@ -43,7 +39,6 @@ class SubjectDetailViewData {
   /// 打开章节详情下一级页面
   final ValueChanged<int> onOpenEpisode;
   final ValueChanged<int> onOpenReview;
-  final SubjectDetailContextMenuBuilder contextMenuBuilder;
   final Key? collectionKey;
   final Key? episodesKey;
   final Key? relationsKey;

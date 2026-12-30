@@ -20,6 +20,7 @@ import '../../ui/bt_dialog.dart';
 import '../../ui/bt_infobar.dart';
 import '../../widgets/common/bt_animations.dart';
 import '../../widgets/common/bt_icon_toggle_group.dart';
+import '../../widgets/common/bt_selectable_text.dart';
 import '../../widgets/common/bt_setting_section.dart';
 
 class AppConfigLanWidget extends StatefulWidget {
@@ -484,7 +485,7 @@ class _AppConfigLanWidgetState extends State<AppConfigLanWidget> {
                                 Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    SelectableText(
+                                    BTSelectableText(
                                       '账户 ${_service.publisherAccount}',
                                     ),
                                     _action(
@@ -791,7 +792,7 @@ class _PublisherAddressesState extends State<_PublisherAddresses> {
               children: [
                 Tooltip(
                   message: address.value,
-                  child: SelectableText(address.key),
+                  child: BTSelectableText(address.key),
                 ),
                 Tooltip(
                   message:

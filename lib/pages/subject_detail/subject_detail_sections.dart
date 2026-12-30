@@ -5,6 +5,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import '../../core/theme/bt_theme.dart';
 import '../../core/utils/tool_func.dart';
 import '../../models/bangumi/bangumi_model.dart';
+import '../../widgets/common/bt_selectable_text.dart';
 import 'subject_detail_view_data.dart';
 
 class SubjectDetailSummaryBody extends StatelessWidget {
@@ -33,11 +34,7 @@ class SubjectDetailSummaryBody extends StatelessWidget {
     }
     return Padding(
       padding: EdgeInsets.symmetric(vertical: 4),
-      child: SelectableText(
-        summary,
-        style: BTTypography.body(context),
-        contextMenuBuilder: view.contextMenuBuilder,
-      ),
+      child: BTSelectableText(summary, style: BTTypography.body(context)),
     );
   }
 }
@@ -92,11 +89,7 @@ class SubjectDetailInfoboxBody extends StatelessWidget {
           children: [
             Text(item.key, style: BTTypography.bodyStrong(context)),
             SizedBox(height: 2),
-            SelectableText(
-              value,
-              style: BTTypography.body(context),
-              contextMenuBuilder: view.contextMenuBuilder,
-            ),
+            BTSelectableText(value, style: BTTypography.body(context)),
           ],
         ),
       );
@@ -113,11 +106,7 @@ class SubjectDetailInfoboxBody extends StatelessWidget {
           ),
           SizedBox(width: 8),
           Expanded(
-            child: SelectableText(
-              value,
-              style: BTTypography.body(context),
-              contextMenuBuilder: view.contextMenuBuilder,
-            ),
+            child: BTSelectableText(value, style: BTTypography.body(context)),
           ),
         ],
       ),

@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 import '../../core/theme/bt_theme.dart';
 import '../../core/utils/bangumi_comment_parser.dart';
 import '../../core/utils/tool_func.dart';
+import '../common/bt_selectable_text.dart';
 import 'bt_comment_image.dart';
 import 'comment_image_viewer.dart';
 
@@ -95,8 +96,8 @@ class _BtCommentContentState extends State<BtCommentContent> {
       children: _buildBlocks(context, _blocks, style),
     );
     if (!widget.selectable) return content;
-    // 只保留拖拽选中，右键不弹选择菜单
-    return SelectionArea(
+    // 保留文本选中与复制，右键不额外弹选择菜单
+    return BTSelectionArea(
       contextMenuBuilder: (_, _) => const SizedBox.shrink(),
       child: content,
     );

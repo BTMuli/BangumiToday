@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 // Project imports:
 import '../../core/services/bt_engine_client.dart';
 import '../../store/bt_download_store.dart';
+import '../common/bt_selectable_text.dart';
 
 class EngineNetworkDiagnostics extends StatelessWidget {
   const EngineNetworkDiagnostics({super.key});
@@ -152,7 +153,7 @@ class _EngineNetworkDiagnosticsDialogState
             if (ready && network != null) ...[
               const Text('以下为查询时的状态；监听成功不代表已从公网验证入站连通。'),
               const SizedBox(height: 12),
-              SelectableText(
+              BTSelectableText(
                 '监听：$listening\n'
                 'DHT：${network.dhtEnabled ? '启用' : '关闭'} / '
                 '${network.dhtRunning ? '运行中' : '未运行'} / 节点 $dhtNodes\n'
@@ -162,7 +163,7 @@ class _EngineNetworkDiagnosticsDialogState
               ),
               const SizedBox(height: 12),
               for (var listener in network.listeners)
-                SelectableText(
+                BTSelectableText(
                   '最近监听结果：${listener.socketType} · '
                   '${_listenerAddress(listener.address)}'
                   ':${listener.port} · '
@@ -172,7 +173,7 @@ class _EngineNetworkDiagnosticsDialogState
               if (network.portMappings.isEmpty)
                 const Text('端口映射：尚无结果（关闭时不会发起映射）'),
               for (var mapping in network.portMappings)
-                SelectableText(
+                BTSelectableText(
                   '${mapping.transport == 'upnp' ? 'UPnP' : 'NAT-PMP'} · '
                   '${mapping.address}：'
                   '${mapping.state == 'mapped' ? '已映射' : mapping.error}'

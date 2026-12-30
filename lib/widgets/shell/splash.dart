@@ -1,6 +1,9 @@
 // Package imports:
 import 'package:fluent_ui/fluent_ui.dart';
 
+// Project imports:
+import '../common/bt_selectable_text.dart';
+
 class BTSplashScreen extends StatelessWidget {
   final String? errorMessage;
 
@@ -86,7 +89,7 @@ class BTSplashScreen extends StatelessWidget {
                   const SizedBox(height: 12),
                   ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 640),
-                    child: SelectableText(
+                    child: BTSelectableText(
                       errorMessage!,
                       textAlign: TextAlign.center,
                       style: TextStyle(

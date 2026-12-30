@@ -15,6 +15,7 @@ import '../../providers/app_providers.dart';
 import '../../request/bangumi/bangumi_api.dart';
 import '../../widgets/bangumi/bt_comment_content.dart';
 import '../../widgets/bangumi/comment_image_viewer.dart';
+import '../../widgets/common/bt_selectable_text.dart';
 import 'detail_comment_author.dart';
 import 'detail_discussion_comment.dart';
 import 'subject_detail_colors.dart';
@@ -309,7 +310,7 @@ class _SubjectReviewDetailPageState
             ),
           ),
           const SizedBox(height: 8),
-          SelectableText(
+          BTSelectableText(
             replaceEscape(detail.title),
             style: FluentTheme.of(context).typography.subtitle,
           ),
