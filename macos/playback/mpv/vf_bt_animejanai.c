@@ -5,7 +5,7 @@
  *
  * The filter borrows VideoToolbox frames, never downloads their pixels, and
  * hands retained IOSurface outputs back to the existing VideoToolbox GL mapper.
- * The synchronous shim completes its Metal work before publishing an output.
+ * The two-slot shim signals completion without calling pin APIs on workers.
  * Core ML can copy tensors internally; this is not an end-to-end zero-copy API.
  */
 #include <CoreVideo/CoreVideo.h>
@@ -44,6 +44,13 @@ struct opts {
 struct shim_api {
     int (*create_prepared)(const bt_aji_macos_config *, uint64_t,
                            bt_aji_macos_context **);
+    int (*pipeline_create)(const bt_aji_macos_config *, uint64_t, void (*)(void *),
+                           void *, bt_aji_macos_pipeline **);
+    int (*pipeline_submit)(bt_aji_macos_pipeline *, CVPixelBufferRef);
+    int (*pipeline_receive)(bt_aji_macos_pipeline *, CVPixelBufferRef *,
+                            bt_aji_macos_status *, double *);
+    void (*pipeline_reset)(bt_aji_macos_pipeline *);
+    void (*pipeline_close)(bt_aji_macos_pipeline *);
     int (*process)(bt_aji_macos_context *, CVPixelBufferRef, CVPixelBufferRef *);
     int (*reset)(bt_aji_macos_context *);
     int (*get_status)(bt_aji_macos_context *, bt_aji_macos_status *);
@@ -58,6 +65,9 @@ struct priv {
     void *library;
     struct shim_api api;
     bt_aji_macos_context *context;
+    bt_aji_macos_pipeline *pipeline;
+    struct mp_frame pending[2];
+    int count;
     AVBufferRef *output_hwctx;
     void *source_device;
     int width, height, output_swfmt;
@@ -243,6 +253,11 @@ static bool load_shim(struct mp_filter *f)
     if (!p->api.member) return false; \
 } while (0)
     RESOLVE(create_prepared);
+    RESOLVE(pipeline_create);
+    RESOLVE(pipeline_submit);
+    RESOLVE(pipeline_receive);
+    RESOLVE(pipeline_reset);
+    RESOLVE(pipeline_close);
     RESOLVE(process);
     RESOLVE(reset);
     RESOLVE(get_status);
@@ -355,15 +370,36 @@ static bool admit_frame(struct mp_image *image)
     return valid;
 }
 
-static bool configure_context(struct mp_filter *f, struct mp_image *image)
+static void wakeup_filter(void *opaque)
 {
-    struct priv *p = f->priv;
-    if (p->context && p->width == image->w && p->height == image->h)
-        return true;
+    mp_filter_wakeup(opaque);
+}
+
+static void clear_pending(struct priv *p)
+{
+    while (p->count)
+        mp_frame_unref(&p->pending[--p->count]);
+}
+
+static void close_context(struct priv *p)
+{
+    if (p->pipeline) {
+        p->api.pipeline_close(p->pipeline);
+        p->pipeline = NULL;
+        clear_pending(p);
+    }
     if (p->context) {
         p->api.close(p->context);
         p->context = NULL;
     }
+}
+
+static bool configure_context(struct mp_filter *f, struct mp_image *image)
+{
+    struct priv *p = f->priv;
+    if ((p->pipeline || p->context) && p->width == image->w && p->height == image->h)
+        return true;
+    close_context(p);
     av_buffer_unref(&p->output_hwctx);
     p->source_device = NULL;
     p->width = image->w;
@@ -383,8 +419,13 @@ static bool configure_context(struct mp_filter *f, struct mp_image *image)
     // Preparation and prediction warmup have already completed on Dart's
     // background worker. This only allocates the per-filter frame resources;
     // it never compiles, loads or specializes a model on the playback thread.
-    int result = p->api.create_prepared(&config, p->prepared_model, &p->context);
-    if (result != BT_AJI_MACOS_OK || !p->context) {
+    int result = p->api.pipeline_create(&config, p->prepared_model, wakeup_filter,
+                                        f, &p->pipeline);
+    if (result == BT_AJI_MACOS_RESOURCE_LIMIT) {
+        MP_VERBOSE(f, "Using a single Core ML slot within the Metal budget\n");
+        result = p->api.create_prepared(&config, p->prepared_model, &p->context);
+    }
+    if (result != BT_AJI_MACOS_OK || (!p->context && !p->pipeline)) {
         p->api.last_error(p->error, sizeof(p->error));
         // last_error is external data; fail() normalizes it before publishing.
         char detail[sizeof(p->error)];
@@ -470,18 +511,67 @@ fail:
     return NULL;
 }
 
+static void publish(struct mp_filter *f, struct mp_frame frame,
+                    CVPixelBufferRef pixel, int result)
+{
+    struct priv *p = f->priv;
+    struct mp_image *input = frame.data;
+    p->source_fps = finite_nonnegative(input->nominal_fps);
+    p->status.error[sizeof(p->status.error) - 1] = 0;
+    p->status.gpu_name[sizeof(p->status.gpu_name) - 1] = 0;
+    if (result != BT_AJI_MACOS_OK || !pixel) {
+        if (pixel)
+            CVPixelBufferRelease(pixel);
+        mp_frame_unref(&frame);
+        fail(f, p->status.error[0]
+             ? p->status.error : "Core ML inference failed");
+        return;
+    }
+    struct mp_image *output = wrap_output(p, input, pixel);
+    mp_frame_unref(&frame);
+    if (!output) {
+        fail(f, "Cannot wrap Core ML output as a VideoToolbox frame");
+        return;
+    }
+    p->inferred++;
+    write_status(f, "active", p->inferred == 1);
+    mp_pin_in_write(f->ppins[1], MAKE_FRAME(MP_FRAME_VIDEO, output));
+}
+
 static void process(struct mp_filter *f)
 {
     struct priv *p = f->priv;
-    if (p->failed || !mp_pin_can_transfer_data(f->ppins[1], f->ppins[0]))
+    if (p->failed || !mp_pin_in_needs_data(f->ppins[1]))
+        return;
+
+    CVPixelBufferRef pixel = NULL;
+    if (p->count) {
+        int result = p->api.pipeline_receive(p->pipeline, &pixel, &p->status,
+                                             &p->processing_ms);
+        if (result != BT_AJI_MACOS_PENDING) {
+            struct mp_frame oldest = p->pending[0];
+            if (--p->count)
+                p->pending[0] = p->pending[1];
+            p->pending[p->count] = (struct mp_frame){0};
+            publish(f, oldest, pixel, result);
+            return;
+        }
+        if (p->count == 2)
+            return;
+    }
+    if (!mp_pin_out_request_data(f->ppins[0]))
         return;
     struct mp_frame frame = mp_pin_out_read(f->ppins[0]);
-    if (frame.type != MP_FRAME_VIDEO) {
+    struct mp_image *input = frame.type == MP_FRAME_VIDEO ? frame.data : NULL;
+    // Drain all earlier PTS before forwarding EOF or switching dimensions.
+    if (p->count && (!input || input->w != p->width || input->h != p->height)) {
+        mp_pin_out_unread(f->ppins[0], frame);
+        return;
+    }
+    if (!input) {
         mp_pin_in_write(f->ppins[1], frame);
         return;
     }
-    struct mp_image *input = frame.data;
-    p->source_fps = finite_nonnegative(input->nominal_fps);
     if (!admit_frame(input)) {
         mp_frame_unref(&frame);
         fail(f, "Requires progressive square-pixel BT.709 limited SDR VT frames at 1280x720 or 1920x1080");
@@ -497,38 +587,38 @@ static void process(struct mp_filter *f)
         mp_frame_unref(&frame);
         return;
     }
-    CVPixelBufferRef pixel = NULL;
+    if (p->pipeline) {
+        int result = p->api.pipeline_submit(p->pipeline, (CVPixelBufferRef)input->planes[3]);
+        if (result != BT_AJI_MACOS_OK) {
+            mp_frame_unref(&frame);
+            fail(f, "Cannot queue Core ML input");
+            return;
+        }
+        p->pending[p->count++] = frame;
+        if (p->count < 2)
+            mp_filter_internal_mark_progress(f);
+        return;
+    }
+
     int64_t before = mp_time_us();
     int result = p->api.process(p->context,
                                (CVPixelBufferRef)input->planes[3], &pixel);
     p->processing_ms = (mp_time_us() - before) / 1000.0;
     p->status.struct_size = sizeof(p->status);
     int status_result = p->api.get_status(p->context, &p->status);
-    p->status.error[sizeof(p->status.error) - 1] = 0;
-    p->status.gpu_name[sizeof(p->status.gpu_name) - 1] = 0;
-    if (result != BT_AJI_MACOS_OK || !pixel) {
-        if (pixel)
-            CVPixelBufferRelease(pixel);
-        mp_frame_unref(&frame);
-        fail(f, status_result == BT_AJI_MACOS_OK && p->status.error[0]
-             ? p->status.error : "Core ML inference failed");
-        return;
-    }
-    struct mp_image *output = wrap_output(p, input, pixel);
-    mp_frame_unref(&frame);
-    if (!output) {
-        fail(f, "Cannot wrap Core ML output as a VideoToolbox frame");
-        return;
-    }
-    p->inferred++;
-    write_status(f, "active", p->inferred == 1);
-    mp_pin_in_write(f->ppins[1], MAKE_FRAME(MP_FRAME_VIDEO, output));
+    if (status_result != BT_AJI_MACOS_OK)
+        p->status.error[0] = 0;
+    publish(f, frame, pixel, result);
 }
 
 static void reset(struct mp_filter *f)
 {
     struct priv *p = f->priv;
     reset_selection(p);
+    if (p->pipeline) {
+        p->api.pipeline_reset(p->pipeline);
+        clear_pending(p);
+    }
     if (p->context)
         p->api.reset(p->context);
 }
@@ -554,8 +644,7 @@ static bool command(struct mp_filter *f, struct mp_filter_command *cmd)
 static void destroy(struct mp_filter *f)
 {
     struct priv *p = f->priv;
-    if (p->context)
-        p->api.close(p->context);
+    close_context(p);
     av_buffer_unref(&p->output_hwctx);
     if (p->library)
         dlclose(p->library);

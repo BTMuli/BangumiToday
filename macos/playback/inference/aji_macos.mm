@@ -9,6 +9,7 @@
 #import <IOSurface/IOSurface.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -241,7 +242,12 @@ struct bt_aji_macos_context {
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t pool_limit = 6;
-  OSType pool_format = 0;
+  uint64_t slot_bytes = 0;
+  struct OutputPool {
+    OSType format = 0;
+    CFHandle<CVPixelBufferPoolRef> pixel_buffers;
+  };
+  std::shared_ptr<OutputPool> pool;
   id<MTLDevice> device;
   id<MTLCommandQueue> queue;
   id<MTLComputePipelineState> input_pipeline;
@@ -269,7 +275,7 @@ struct bt_aji_macos_context {
   NSString* input_name;
   NSString* output_name;
   CFHandle<CVMetalTextureCacheRef> texture_cache;
-  CFHandle<CVPixelBufferPoolRef> output_pool;
+
 
   int Fail(int result, NSString* message) {
     status.last_result = result;
@@ -280,7 +286,8 @@ struct bt_aji_macos_context {
 
   int Initialize(const bt_aji_macos_config& config,
                  std::shared_ptr<PreparedModel> reuse = nullptr,
-                 bool fast_prediction = false) {
+                 bool fast_prediction = false,
+                 const bt_aji_macos_context* sibling = nullptr) {
     status.struct_size = sizeof(status);
     width = config.input_width;
     height = config.input_height;
@@ -293,13 +300,12 @@ struct bt_aji_macos_context {
     output_name = [NSString stringWithUTF8String:config.output_name ?: "output"];
     if (!input_name.length || !output_name.length)
       return Fail(BT_AJI_MACOS_INVALID_ARGUMENT, @"Invalid model feature names");
-    device = MTLCreateSystemDefaultDevice();
+    pool = sibling ? sibling->pool : std::make_shared<OutputPool>();
+    device = sibling ? sibling->device : MTLCreateSystemDefaultDevice();
     if (!device || !device.hasUnifiedMemory)
       return Fail(BT_AJI_MACOS_UNSUPPORTED,
                   @"An Apple Silicon unified-memory Metal device is required");
     CopyText(status.gpu_name, sizeof(status.gpu_name), device.name.UTF8String);
-    queue = [device newCommandQueue];
-    if (!queue) return Fail(BT_AJI_MACOS_GPU_ERROR, @"Cannot create Metal queue");
     NSError* error = nil;
     prepared = std::move(reuse);
     if (!prepared) {
@@ -355,24 +361,33 @@ struct bt_aji_macos_context {
         !ShapeMatches(output.multiArrayConstraint.shape, output_shape))
       return Fail(BT_AJI_MACOS_MODEL_ERROR,
                   @"Model must have exact FP16 NCHW input and fixed 2x output");
-    MTLCompileOptions* options = [MTLCompileOptions new];
-    options.languageVersion = MTLLanguageVersion2_4;
-    id<MTLLibrary> library = [device newLibraryWithSource:
-        [NSString stringWithUTF8String:kBtAjiFrameShaders]
-                                                options:options error:&error];
-    if (!library)
-      return Fail(BT_AJI_MACOS_GPU_ERROR,
-                  ErrorText(error, @"Cannot compile Metal frame converters"));
-    input_pipeline = [device newComputePipelineStateWithFunction:
-        [library newFunctionWithName:@"bt_yuv_to_rgb"] error:&error];
-    NSString* kernel = crd4 ? @"bt_crd4_to_yuv" : @"bt_rgb_to_yuv";
-    output_pipeline = [device newComputePipelineStateWithFunction:
-        [library newFunctionWithName:kernel] error:&error];
-    staging_output_pipeline = [device newComputePipelineStateWithFunction:
-        [library newFunctionWithName:@"bt_rgb_to_yuv_staging"] error:&error];
-    if (!input_pipeline || !output_pipeline || !staging_output_pipeline)
-      return Fail(BT_AJI_MACOS_GPU_ERROR,
-                  ErrorText(error, @"Cannot create Metal conversion pipelines"));
+    if (sibling) {
+      queue = sibling->queue;
+      input_pipeline = sibling->input_pipeline;
+      output_pipeline = sibling->output_pipeline;
+      staging_output_pipeline = sibling->staging_output_pipeline;
+    } else {
+      queue = [device newCommandQueue];
+      if (!queue) return Fail(BT_AJI_MACOS_GPU_ERROR, @"Cannot create Metal queue");
+      MTLCompileOptions* options = [MTLCompileOptions new];
+      options.languageVersion = MTLLanguageVersion2_4;
+      id<MTLLibrary> library = [device newLibraryWithSource:
+          [NSString stringWithUTF8String:kBtAjiFrameShaders]
+                                                  options:options error:&error];
+      if (!library)
+        return Fail(BT_AJI_MACOS_GPU_ERROR,
+                    ErrorText(error, @"Cannot compile Metal frame converters"));
+      input_pipeline = [device newComputePipelineStateWithFunction:
+          [library newFunctionWithName:@"bt_yuv_to_rgb"] error:&error];
+      NSString* kernel = crd4 ? @"bt_crd4_to_yuv" : @"bt_rgb_to_yuv";
+      output_pipeline = [device newComputePipelineStateWithFunction:
+          [library newFunctionWithName:kernel] error:&error];
+      staging_output_pipeline = [device newComputePipelineStateWithFunction:
+          [library newFunctionWithName:@"bt_rgb_to_yuv_staging"] error:&error];
+      if (!input_pipeline || !output_pipeline || !staging_output_pipeline)
+        return Fail(BT_AJI_MACOS_GPU_ERROR,
+                    ErrorText(error, @"Cannot create Metal conversion pipelines"));
+    }
     if (CVMetalTextureCacheCreate(kCFAllocatorDefault, nullptr, device, nullptr,
                                  texture_cache.put()) != kCVReturnSuccess)
       return Fail(BT_AJI_MACOS_GPU_ERROR, @"Cannot create Core Video Metal cache");
@@ -383,7 +398,7 @@ struct bt_aji_macos_context {
     const uint64_t pool_bytes =
         static_cast<uint64_t>(width) * height * 4 * 3 * pool_limit;
     const uint64_t budget = input_bytes + output_bytes * 2 + pool_bytes;
-    if (budget > device.recommendedMaxWorkingSetSize / 2)
+    if (budget + (sibling ? sibling->slot_bytes : 0) > device.recommendedMaxWorkingSetSize / 2)
       return Fail(BT_AJI_MACOS_RESOURCE_LIMIT, @"Frame buffers exceed Metal budget");
     int tensor_result = MakeTensor(width, height, true, &input_tensor,
                                    &input_tensor_texture);
@@ -391,9 +406,10 @@ struct bt_aji_macos_context {
     tensor_result = MakeTensor(output_cols, output_rows, false, &output_tensor,
                                crd4 ? nullptr : &output_tensor_texture);
     if (tensor_result != BT_AJI_MACOS_OK) return tensor_result;
-    const uint64_t actual_budget =
+    slot_bytes =
         static_cast<uint64_t>(CVPixelBufferGetDataSize(input_tensor.get())) +
-        CVPixelBufferGetDataSize(output_tensor.get()) + output_bytes + pool_bytes;
+        CVPixelBufferGetDataSize(output_tensor.get()) + output_bytes;
+    const uint64_t actual_budget = slot_bytes + pool_bytes + (sibling ? sibling->slot_bytes : 0);
     if (actual_budget > device.recommendedMaxWorkingSetSize / 2)
       return Fail(BT_AJI_MACOS_RESOURCE_LIMIT, @"Padded tensor storage exceeds Metal budget");
     if (crd4) {
@@ -586,7 +602,9 @@ struct bt_aji_macos_context {
   }
 
   int MakeOutput(OSType format, CFHandle<CVPixelBufferRef>* frame) {
-    if (!output_pool.get() || pool_format != format) {
+    // Both slots use this pool only on the serial Metal queue.
+    auto& output_pool = pool->pixel_buffers;
+    if (!output_pool.get() || pool->format != format) {
       output_pool.reset();
       CVMetalTextureCacheFlush(texture_cache.get(), 0);
       NSDictionary* attributes = @{
@@ -600,7 +618,7 @@ struct bt_aji_macos_context {
           (__bridge CFDictionaryRef)attributes, output_pool.put());
       if (result != kCVReturnSuccess)
         return Fail(BT_AJI_MACOS_RESOURCE_LIMIT, @"Cannot create IOSurface output pool");
-      pool_format = format;
+      pool->format = format;
     }
     NSDictionary* limits = @{(__bridge NSString*)kCVPixelBufferPoolAllocationThresholdKey:
         @(pool_limit)};
@@ -742,6 +760,75 @@ int GuardModelOperation(Operation operation) {
 
 }  // namespace
 
+// The owner alone changes the ring indices. Workers hand off each slot in
+// order, including errors, so the wakeup never has to carry frame metadata.
+struct bt_aji_macos_pipeline {
+  using Clock = std::chrono::steady_clock;
+  struct Slot {
+    std::unique_ptr<bt_aji_macos_context> context;
+    CFHandle<CVPixelBufferRef> input, output;
+    FrameParams params = {};
+    Clock::time_point submitted, predicted;
+    double processing_ms = 0;
+    int result = BT_AJI_MACOS_OK;
+    std::atomic<bool> ready{false};
+
+    template <typename Operation>
+    void Run(Operation operation) {
+      if (result != BT_AJI_MACOS_OK) return;
+      result = GuardModelOperation(operation);
+      if (result != BT_AJI_MACOS_OK) {
+        context->status.last_result = result;
+        CopyText(context->status.error, sizeof(context->status.error), g_error);
+      }
+    }
+  } slots[2];
+
+  dispatch_queue_t metal = dispatch_queue_create("bt.aji.metal", DISPATCH_QUEUE_SERIAL);
+  dispatch_queue_t prediction = dispatch_queue_create("bt.aji.predict", DISPATCH_QUEUE_SERIAL);
+  dispatch_group_t work = dispatch_group_create();
+  void (*wakeup)(void*) = nullptr;
+  void* opaque = nullptr;
+  int head = 0, count = 0;
+  uint64_t delivered = 0, copied = 0;
+  Clock::time_point last_prediction{}, last_output{};
+
+  void Enqueue(Slot* slot) {
+    auto* c = slot->context.get();
+    dispatch_group_async(work, metal, ^{
+      slot->Run([&]() -> int {
+        auto input = slot->input.get();
+        int code = c->Validate(input, &slot->params);
+        if (code != BT_AJI_MACOS_OK) return code;
+        code = c->MakeOutput(CVPixelBufferGetPixelFormatType(input), &slot->output);
+        if (code != BT_AJI_MACOS_OK) return code;
+        return c->RunConversion(input, slot->params, true);
+      });
+      slot->input.reset();
+      dispatch_group_async(work, prediction, ^{
+        slot->Run([&] { return c->Predict(); });
+        slot->predicted = Clock::now();
+        dispatch_group_async(work, metal, ^{
+          slot->Run([&] {
+            return c->RunConversion(slot->output.get(), slot->params, false);
+          });
+          auto now = Clock::now();
+          // A second frame queued before the previous prediction finished
+          // samples pipeline throughput. Sparse inputs have no such interval.
+          slot->processing_ms = slot->submitted <= last_prediction
+              ? std::chrono::duration<double, std::milli>(now - last_output).count()
+              : std::max(c->status.last_prediction_ms,
+                         c->status.last_input_gpu_ms + c->status.last_output_gpu_ms);
+          last_prediction = slot->predicted;
+          last_output = now;
+          slot->ready.store(true, std::memory_order_release);
+          wakeup(opaque);
+        });
+      });
+    });
+  }
+};
+
 extern "C" {
 
 int bt_aji_macos_create(const bt_aji_macos_config* config,
@@ -864,6 +951,86 @@ int bt_aji_macos_create_prepared(const bt_aji_macos_config* config,
   });
 }
 
+int bt_aji_macos_pipeline_create(const bt_aji_macos_config* config,
+                                 uint64_t prepared_model, void (*wakeup)(void*),
+                                 void* opaque, bt_aji_macos_pipeline** pipeline) {
+  if (!pipeline || !wakeup) return BT_AJI_MACOS_INVALID_ARGUMENT;
+  *pipeline = nullptr;
+  return GuardModelOperation([&]() -> int {
+    auto p = std::make_unique<bt_aji_macos_pipeline>();
+    bt_aji_macos_context* first = nullptr;
+    int code = bt_aji_macos_create_prepared(config, prepared_model, &first);
+    if (code != BT_AJI_MACOS_OK) return code;
+    p->slots[0].context.reset(first);
+    auto second = std::make_unique<bt_aji_macos_context>();
+    code = second->Initialize(*config, first->prepared, false, first);
+    if (code != BT_AJI_MACOS_OK) return code;
+    p->slots[1].context = std::move(second);
+    p->wakeup = wakeup;
+    p->opaque = opaque;
+    *pipeline = p.release();
+    return BT_AJI_MACOS_OK;
+  });
+}
+
+int bt_aji_macos_pipeline_submit(bt_aji_macos_pipeline* p, CVPixelBufferRef input) {
+  if (!p || !input) return BT_AJI_MACOS_INVALID_ARGUMENT;
+  if (p->count == 2) return BT_AJI_MACOS_PENDING;
+  auto& slot = p->slots[(p->head + p->count) % 2];
+  slot.input.reset(CVPixelBufferRetain(input));
+  slot.submitted = bt_aji_macos_pipeline::Clock::now();
+  slot.result = BT_AJI_MACOS_OK;
+  slot.context->status.output_copy_bytes = 0;
+  slot.context->status.error[0] = 0;
+  slot.context->status.last_result = BT_AJI_MACOS_OK;
+  ++p->count;
+  p->Enqueue(&slot);
+  return BT_AJI_MACOS_OK;
+}
+
+int bt_aji_macos_pipeline_receive(bt_aji_macos_pipeline* p, CVPixelBufferRef* output,
+                                  bt_aji_macos_status* status, double* processing_ms) {
+  if (output) *output = nullptr;
+  if (!p || !output || !status || status->struct_size != sizeof(*status) || !processing_ms)
+    return BT_AJI_MACOS_INVALID_ARGUMENT;
+  auto& slot = p->slots[p->head];
+  if (!p->count || !slot.ready.load(std::memory_order_acquire))
+    return BT_AJI_MACOS_PENDING;
+  *status = slot.context->status;
+  *processing_ms = slot.processing_ms;
+  if (slot.result == BT_AJI_MACOS_OK) {
+    *output = slot.output.release();
+    ++p->delivered;
+  } else {
+    slot.output.reset();
+  }
+  p->copied += status->output_copy_bytes;
+  status->output_copy_bytes = p->copied;
+  status->processed_frames = p->delivered;
+  slot.ready.store(false, std::memory_order_relaxed);
+  --p->count;
+  p->head ^= 1;
+  return slot.result;
+}
+
+void bt_aji_macos_pipeline_reset(bt_aji_macos_pipeline* p) {
+  if (!p) return;
+  dispatch_group_wait(p->work, DISPATCH_TIME_FOREVER);
+  for (auto& slot : p->slots) {
+    slot.output.reset();
+    slot.ready.store(false, std::memory_order_relaxed);
+    bt_aji_macos_reset(slot.context.get());
+  }
+  p->head = p->count = 0;
+  p->last_prediction = p->last_output = {};
+}
+
+void bt_aji_macos_pipeline_close(bt_aji_macos_pipeline* p) {
+  if (!p) return;
+  dispatch_group_wait(p->work, DISPATCH_TIME_FOREVER);
+  GuardModelOperation([&] { delete p; return BT_AJI_MACOS_OK; });
+}
+
 void bt_aji_macos_release_prepared(uint64_t prepared_model) {
   GuardModelOperation([&]() -> int {
     std::shared_ptr<PreparationSlot> released;
@@ -908,8 +1075,8 @@ int bt_aji_macos_reset(bt_aji_macos_context* context) {
   @autoreleasepool {
     @try {
       CVMetalTextureCacheFlush(context->texture_cache.get(), 0);
-      if (context->output_pool.get())
-        CVPixelBufferPoolFlush(context->output_pool.get(), kCVPixelBufferPoolFlushExcessBuffers);
+      if (context->pool->pixel_buffers.get())
+        CVPixelBufferPoolFlush(context->pool->pixel_buffers.get(), kCVPixelBufferPoolFlushExcessBuffers);
       context->status.last_result = BT_AJI_MACOS_OK;
       context->status.error[0] = 0;
       return BT_AJI_MACOS_OK;

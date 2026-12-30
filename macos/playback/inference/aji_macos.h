@@ -18,9 +18,11 @@ extern "C" {
 #endif
 
 typedef struct bt_aji_macos_context bt_aji_macos_context;
+typedef struct bt_aji_macos_pipeline bt_aji_macos_pipeline;
 
 enum bt_aji_macos_result {
   BT_AJI_MACOS_OK = 0,
+  BT_AJI_MACOS_PENDING = 1,
   BT_AJI_MACOS_INVALID_ARGUMENT = -1,
   BT_AJI_MACOS_UNSUPPORTED = -2,
   BT_AJI_MACOS_MODEL_ERROR = -3,
@@ -92,6 +94,23 @@ BT_AJI_MACOS_API int bt_aji_macos_create_prepared(
     const bt_aji_macos_config* config, uint64_t prepared_model,
     bt_aji_macos_context** context);
 BT_AJI_MACOS_API void bt_aji_macos_release_prepared(uint64_t prepared_model);
+
+// Single owner thread. The callback can run on a worker before submit returns.
+// It may only signal the owner and must remain valid through pipeline_close.
+BT_AJI_MACOS_API int bt_aji_macos_pipeline_create(
+    const bt_aji_macos_config* config, uint64_t prepared_model,
+    void (*wakeup)(void*), void* opaque, bt_aji_macos_pipeline** pipeline);
+// Retains input on success. PENDING means both slots are occupied.
+BT_AJI_MACOS_API int bt_aji_macos_pipeline_submit(
+    bt_aji_macos_pipeline* pipeline, CVPixelBufferRef input);
+// Take the oldest completion (+1 output) or return PENDING without consuming.
+// processing_ms estimates the service interval, excluding idle time.
+BT_AJI_MACOS_API int bt_aji_macos_pipeline_receive(
+    bt_aji_macos_pipeline* pipeline, CVPixelBufferRef* output,
+    bt_aji_macos_status* status, double* processing_ms);
+// Both calls wait for outstanding work and callbacks and discard old frames.
+BT_AJI_MACOS_API void bt_aji_macos_pipeline_reset(bt_aji_macos_pipeline* pipeline);
+BT_AJI_MACOS_API void bt_aji_macos_pipeline_close(bt_aji_macos_pipeline* pipeline);
 
 // Input is borrowed. Success returns a +1 retained IOSurface CVPixelBuffer;
 // caller releases it using CVPixelBufferRelease. Output is NULL on failure.

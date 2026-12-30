@@ -15,7 +15,7 @@ CVPixelBuffer YUV → Metal BT.709 转换 → IOSurface FP16 NCHW
   → Metal BT.709 转换 → IOSurface NV12 / P010 输出池
 ```
 
-两次 Metal 提交与 Core ML 预测均同步等待完成。输入 pixel buffer 和 plane
+同步接口逐步等待两次 Metal 提交与 Core ML 预测完成。输入 pixel buffer 和 plane
 纹理引用保留到提交完成后，`process` 成功返回 +1 引用的输出 buffer，由调用方
 `CVPixelBufferRelease`。输出使用 2×2 box chroma，标记为 center；滤镜的
 `AVFrame` 元数据也应标记 center。没有帧时序修改，flush 由 `reset` 清理缓存。
@@ -45,7 +45,8 @@ Core ML 可以忽略 `outputBackings`；此时按返回张量的实际 strides �
 `bt_aji_macos_prepare` 则提供同步预留并准备的组合入口。
 
 滤镜配置的必需字段 `prepared_model` 是上述 token 的无符号十进制表示，不能跨进程
-复用。生产滤镜只调用 `bt_aji_macos_create_prepared`，检查模型路径、清单摘要、
+复用。生产滤镜通过 `bt_aji_macos_pipeline_create` 建立双槽，内部使用
+`bt_aji_macos_create_prepared` 检查模型路径、清单摘要、
 特征名称及尺寸与 token 一致，分配独立帧资源，但不重新加载或特化模型；缺失、
 已释放或不匹配的 token 明确失败。尚在准备的 slot 使用 `try_lock` 检查并立即失败，
 不阻塞播放线程等待后台模型。`bt_aji_macos_create` 保留默认优化策略，供独立
@@ -53,7 +54,14 @@ Core ML 可以忽略 `outputBackings`；此时按返回张量的实际 strides �
 
 注册表和活动 context 各自保留共享模型的引用。`bt_aji_macos_release_prepared`
 移除注册表引用后，已有 context 仍可继续预测；最后一个引用释放后才销毁模型。
-使用同一模型的 context 串行调用模型，输出 backing、张量和输出池各自独立。
+同一流水线的两个槽独立持有张量与输出 backing，共用模型、Metal 队列和输出池。
+两条串行队列允许相邻帧的颜色转换与预测重叠。两槽与备用缓冲的实际总预算
+加输出池超过设备建议工作集的一半时，滤镜退回单槽同步处理。
+
+`pipeline_submit` 保留输入引用。`pipeline_receive` 按提交顺序取出完成的输出。
+两槽占满或队首尚未完成时相应接口返回 `BT_AJI_MACOS_PENDING`。工作线程只发送
+唤醒通知，mpv 线程负责帧元数据和 pin 操作。上游 EOF 和尺寸切换等待先前结果排空。
+重置和关闭等待已提交的工作及回调退出，释放旧帧。
 每个播放器保留一个已准备模型，关闭 AI 后再次开启可复用；替换模型或关闭播放器时
 释放其 token。取消后台准备或关闭播放器时，立即调用
 `bt_aji_macos_release_prepared` 移除预留 slot，无需等待 Core ML 完成或 worker
@@ -64,7 +72,9 @@ Core ML 可以忽略 `outputBackings`；此时按返回张量的实际 strides �
 调用方检查所有返回值，任何模型、GPU、色彩或预算错误都应保留普通播放。
 同一 context 的操作内部串行化；`close` 必须由调用方安排在所有操作结束之后。
 不允许把输入的 HDR、非方形像素、旋转或隔行元数据伪标为 BT.709 SDR。
-播放器按完整 `processingMs` 自动调整推理前的选帧：两个新样本连续超预算时，
+同步路径的 `processingMs` 是完整调用耗时。双槽连续供帧时使用相邻输出完成间隔，
+输入晚于上次预测完成时取预测耗时与两次 Metal 执行总耗时的较大值，排除断供等待。
+播放器按 `processingMs` 自动调整推理前的选帧。两个新样本连续超预算时，
 以 15% 余量估算能力，并按源帧率及播放速度的整数分频降低保留帧率；
 24 FPS、50 / 90 ms 的例子分别降为 12 / 8 FPS。正常 1× 同样适用，
 通过原生 `frame-rate` 命令原位调整，保留输入 PTS，不重载模型或改变音频速度。

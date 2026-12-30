@@ -113,7 +113,7 @@ defined zero input, then fills that reserved slot. Current playback continues
 during this work; the first preparation can take tens of seconds. The filter
 is installed only after preparation completes. The required
 `prepared_model` token refers to that live model in the same process and cannot
-be reused by another process. The filter calls only `bt_aji_macos_create_prepared`,
+be reused by another process. The filter creates a two-slot pipeline using `bt_aji_macos_create_prepared`,
 which validates the model path, manifest, feature names and dimensions, then
 allocates per-filter frame resources without reloading or specializing the
 model. Missing, released or mismatched tokens fail explicitly. A pending slot
@@ -126,7 +126,12 @@ standalone probes; the production filter does not fall back to it.
 The native registry and active contexts retain the shared model independently.
 Releasing its token removes the registry reference without invalidating an
 existing context. Contexts sharing a model serialize model calls, while keeping
-their tensors, output backings and output pools separate. Each Player retains
+their tensors and output backings separate. The two slots share one output
+pool and one serial Metal queue. A separate serial queue handles prediction.
+The completion callback wakes mpv. Only the filter thread consumes pins and
+wraps completed frames in submission order. EOF drains outstanding frames.
+Reset and close wait for both slots before releasing input metadata. A resource
+limit during pipeline creation selects the synchronous prepared context. Each Player retains
 one prepared model across AI off/on toggles; replacing the model or closing the
 Player releases its token. Cancelling pending preparation or closing the Player
 immediately calls `bt_aji_macos_release_prepared` to remove its reserved slot,
@@ -149,11 +154,12 @@ selector is installed, avoiding an implicit VideoToolbox hardware download.
 Status snapshots use bounded, atomically replaced `key=value` text, at most once
 per second except initial/failure transitions. `lastGpuMs` contains the measured
 Metal conversion stages only. `predictionMs` is Core ML prediction wall time;
-`processingMs` is the complete synchronous shim call. They must not be labelled
-as GPU inference time. Core ML can copy tensors internally; the bridge never
+`processingMs` measures the output completion interval for overlapping inputs.
+For sparse input it uses the slower of prediction and combined Metal execution,
+excluding starvation. Single-slot fallback measures the full synchronous call. Core ML can copy tensors internally; the bridge never
 claims end-to-end zero-copy.
 
-The Core ML coordinator first adapts pre-inference sampling to complete
+The Core ML coordinator first adapts pre-inference sampling to
 `processingMs`. Two fresh over-budget samples lower the retained wall cadence
 with 15% headroom, selecting an integer divisor of source FPS times playback
 speed. For example, 24-FPS input with 50 / 90-ms processing selects 12 / 8 FPS
