@@ -266,8 +266,8 @@ class BangumiCalendarEnricher {
 
   /// 把 bgm 条目详情转成日历补全结果，保留成人向标记。
   ///
-  /// 标题、放送星期、放送时刻都由 bangumi-data 决定，这里只提供它没有的
-  /// 展示字段；`airWeekday` 因此留空由日历组装覆盖。
+  /// 标题、放送星期、放送时刻以 bangumi-data 为主；首播日期也用于核对
+  /// 明确的年份笔误。`airWeekday` 留空由日历组装覆盖。
   BangumiCalendarSubject toCalendarSubject(BangumiSubject subject) {
     var images = subject.images;
     return (

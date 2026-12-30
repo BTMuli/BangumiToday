@@ -40,8 +40,8 @@ class BangumiCalendarItem {
 
 /// 首页日历数据组装
 ///
-/// 以本地 bangumi-data 为主：条目集合、星期归属与放送时刻全部由它决定；
-/// bgm 按 subject id 补全展示字段与成人向标记，成人向条目不在首页显示。
+/// 以本地 bangumi-data 为主：条目集合、星期归属与放送时刻由它决定；
+/// bgm 按 subject id 补全展示字段与成人向标记，并核对明确的首播年份笔误。
 class BangumiCalendarData {
   BangumiCalendarData._();
 
@@ -72,32 +72,28 @@ class BangumiCalendarData {
       if (id == null || finishedIds.contains(id)) continue;
       var detail = enrich[id];
       if (detail?.nsfw ?? false) continue;
-      var anchor =
-          parseBangumiBroadcastStart(item.broadcast) ??
-          DateTime.tryParse(item.begin);
-      if (anchor == null) continue;
+      var bgm = detail?.subject;
+      var schedule = _resolveSchedule(item, bgm);
+      if (schedule == null) continue;
+      var (firstAir: firstAir, anchor: anchor, lastAir: lastAir) = schedule;
       var weekday = bangumiCalendarDate(
         at: anchor,
         nightMode: nightMode,
       ).weekday;
       var day = dayStarts[weekday]!;
-      var firstAir = DateTime.tryParse(item.begin) ?? anchor;
-      var bgm = detail?.subject;
       var period =
           parseBangumiBroadcastPeriod(item.broadcast) ??
           const Duration(days: 7);
       var total = _totalEpisodes(bgm);
       // bangumi-data 的 end 常滞后；有总话数时按当季排期推末播，避免已完结
       // 仍按空 end 每周回流。长期番用 broadcast 锚点，不会被 begin 误伤。
-      var lastAir =
-          DateTime.tryParse(item.end) ??
-          _projectedLastAir(
-            firstAir: firstAir,
-            anchor: anchor,
-            period: period,
-            total: total,
-            nightMode: nightMode,
-          );
+      lastAir ??= _projectedLastAir(
+        firstAir: firstAir,
+        anchor: anchor,
+        period: period,
+        total: total,
+        nightMode: nightMode,
+      );
       if (!bangumiAirsOnDay(
             firstAir: firstAir,
             scheduleStart: anchor,
@@ -116,6 +112,9 @@ class BangumiCalendarData {
             weekday: weekday,
             siteMeta: siteMeta,
             bgm: bgm,
+            airDate: DateTime.tryParse(item.begin) == null
+                ? ''
+                : formatBangumiAirDate(firstAir.toIso8601String()),
           ),
           airClock: formatBangumiAirClock(anchor, nightMode: nightMode),
           episode: bangumiEpisodeOnAir(
@@ -149,6 +148,53 @@ class BangumiCalendarData {
           nightMode: nightMode,
         ),
     };
+  }
+
+  /// 只修正能够由同一条目首播日期证实的一年笔误。日本首播日按 JST
+  /// 对照，避免 UTC 跨日误判；begin 与 broadcast 必须是同一首播时刻，
+  /// 因而不会改动多年后重播、长期番的当前季度锚点或正常跨年排期。
+  static ({DateTime firstAir, DateTime anchor, DateTime? lastAir})?
+  _resolveSchedule(BangumiDataItem item, BangumiLegacySubjectSmall? bgm) {
+    var begin = DateTime.tryParse(item.begin);
+    var anchor = parseBangumiBroadcastStart(item.broadcast) ?? begin;
+    if (anchor == null) return null;
+    var firstAir = begin ?? anchor;
+    var lastAir = DateTime.tryParse(item.end);
+    var date = bgm?.airDate ?? '';
+    if (item.lang != 'ja' ||
+        begin == null ||
+        !firstAir.isAtSameMomentAs(anchor) ||
+        !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(date)) {
+      return (firstAir: firstAir, anchor: anchor, lastAir: lastAir);
+    }
+    var official = DateTime.tryParse('${date}T00:00:00Z');
+    var japan = firstAir.toUtc().add(const Duration(hours: 9));
+    if (official == null ||
+        official.toIso8601String().substring(0, 10) != date ||
+        official.year != japan.year + 1 ||
+        official.month != japan.month ||
+        official.day != japan.day) {
+      return (firstAir: firstAir, anchor: anchor, lastAir: lastAir);
+    }
+    // 保留排期的日本时分秒而不是将首播时刻改成零点。修正后的星期与
+    // 本地放送日、末播推算、话数必须从同一个校正后的时间轴派生。
+    var corrected = DateTime.utc(
+      official.year,
+      official.month,
+      official.day,
+      japan.hour,
+      japan.minute,
+      japan.second,
+      japan.millisecond,
+      japan.microsecond,
+    ).subtract(const Duration(hours: 9));
+    var shift = corrected.difference(firstAir);
+    if (lastAir != null &&
+        !lastAir.isBefore(firstAir) &&
+        lastAir.isBefore(corrected)) {
+      lastAir = lastAir.add(shift);
+    }
+    return (firstAir: corrected, anchor: corrected, lastAir: lastAir);
   }
 
   /// 该档期已知总话数，缺失或为 0 时返回 null。
@@ -206,9 +252,11 @@ class BangumiCalendarData {
       if (detail?.nsfw ?? false) continue;
       var total = _totalEpisodes(detail?.subject);
       if (total == null) continue;
-      var firstAir = DateTime.tryParse(item.begin);
-      if (firstAir == null) continue;
-      var anchor = parseBangumiBroadcastStart(item.broadcast) ?? firstAir;
+      if (DateTime.tryParse(item.begin) == null) continue;
+      var schedule = _resolveSchedule(item, detail?.subject);
+      if (schedule == null) continue;
+      var firstAir = schedule.firstAir;
+      var anchor = schedule.anchor;
       if (weekday != null) {
         if (bangumiCalendarDate(at: anchor, nightMode: nightMode).weekday !=
             weekday) {
@@ -312,13 +360,14 @@ class BangumiCalendarData {
 
   /// 把 bangumi-data 条目转成卡片所需的 bgm 条目结构。
   ///
-  /// 标题、放送日等以 bangumi-data 为准，只有它没有的展示字段才取 bgm。
+  /// 使用同一校正后的首播日期，避免卡片日期与话数不一致。
   static BangumiLegacySubjectSmall _buildSubject({
     required BangumiDataItem item,
     required int id,
     required int weekday,
     required Map<String, BangumiDataSite> siteMeta,
     required BangumiLegacySubjectSmall? bgm,
+    required String airDate,
   }) {
     var nameCn = _titleTranslate(item.titleTranslate);
     if (nameCn.isEmpty) nameCn = bgm?.nameCn ?? '';
@@ -329,7 +378,7 @@ class BangumiCalendarData {
       name: item.title,
       nameCn: nameCn,
       summary: bgm?.summary ?? '',
-      airDate: formatBangumiAirDate(item.begin),
+      airDate: airDate,
       airWeekday: weekday,
       images: bgm?.images,
       eps: bgm?.eps,

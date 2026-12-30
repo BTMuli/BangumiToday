@@ -250,8 +250,8 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
 
   /// 获取数据
   ///
-  /// 条目集合、星期归属、放送时刻与话数都来自本地 bangumi-data；bgm 只按
-  /// subject id 补封面、评分、收藏数与成人向标记。
+  /// 以本地 bangumi-data 组装排期与话数；bgm 按 subject id 补展示字段、
+  /// 成人向标记，并核对明确的首播年份笔误。
   ///
   /// 分组是「先置空再填充」的：换数据时所有分组先清空显示加载态，等某个分组
   /// 补齐详情、确认完结状态后再整组填充。这样不会先把候选条目画出来，又因为
