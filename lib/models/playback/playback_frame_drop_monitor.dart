@@ -1,3 +1,26 @@
+/// Cumulative counts from one Windows video output, sampled together.
+class PlaybackRenderDrops {
+  const PlaybackRenderDrops(this.skipped, this.superseded);
+
+  final int skipped;
+  final int superseded;
+
+  static PlaybackRenderDrops? parse(Object? value) {
+    if (value is! String) return null;
+    var parts = value.split(',');
+    if (parts.length != 2) return null;
+    var skipped = int.tryParse(parts.first);
+    var superseded = int.tryParse(parts.last);
+    if (skipped == null ||
+        superseded == null ||
+        skipped < 0 ||
+        superseded < 0) {
+      return null;
+    }
+    return PlaybackRenderDrops(skipped, superseded);
+  }
+}
+
 /// Evaluates sustained rendering drops using monotonic, speed-aware windows.
 class PlaybackFrameDropMonitor {
   static const _recoveryGrace = Duration(seconds: 4);
@@ -5,7 +28,14 @@ class PlaybackFrameDropMonitor {
   double _rate = 1;
   double get rate => _rate;
   Duration _eligibleAt = Duration.zero;
-  ({num dropped, num frame, num position, Duration elapsed})? _baseline;
+  ({
+    num dropped,
+    num frame,
+    num position,
+    Duration elapsed,
+    PlaybackRenderDrops? render,
+  })?
+  _baseline;
   int _windows = 0;
   Map<String, Object?>? lastWindow;
 
@@ -34,6 +64,7 @@ class PlaybackFrameDropMonitor {
     required num frame,
     required num position,
     required Duration elapsed,
+    PlaybackRenderDrops? render,
     double? expectedFramesPerSecond,
     double? processingMilliseconds,
   }) {
@@ -52,6 +83,7 @@ class PlaybackFrameDropMonitor {
       frame: frame,
       position: position,
       elapsed: elapsed,
+      render: render,
     );
     if (previous == null) {
       _baseline = current;
@@ -75,6 +107,7 @@ class PlaybackFrameDropMonitor {
         dropped < previous.dropped) {
       _baseline = current;
       _windows = 0;
+      lastWindow = null;
       return false;
     }
     // Accumulate a real time window, including intervals with zero successful
@@ -83,7 +116,21 @@ class PlaybackFrameDropMonitor {
     _baseline = current;
     var frames = frame - previous.frame;
     var drops = dropped - previous.dropped;
-    var fraction = frames > 0 ? drops / frames : (drops > 0 ? 1.0 : 0.0);
+    var previousRender = previous.render;
+    var comparable =
+        render != null &&
+        previousRender != null &&
+        render.skipped >= previousRender.skipped &&
+        render.superseded >= previousRender.superseded;
+    var skipped = comparable ? render.skipped - previousRender.skipped : 0;
+    var superseded = comparable
+        ? render.superseded - previousRender.superseded
+        : 0;
+    // A skipped frame was never submitted and cannot also be superseded.
+    // mpv may count the same loss, so never add VO and producer totals.
+    var nativeDrops = skipped + superseded;
+    var losses = drops > nativeDrops ? drops : nativeDrops;
+    var fraction = frames > 0 ? losses / frames : (losses > 0 ? 1.0 : 0.0);
     var expected = expectedFramesPerSecond ?? 0;
     var minimum = expected * 0.25;
     if (minimum > 5) minimum = 5;
@@ -105,6 +152,8 @@ class PlaybackFrameDropMonitor {
       'wall_seconds': wallSeconds,
       'inferred_frames': frames,
       'vo_drops': drops,
+      if (comparable) 'deadline_skips': skipped,
+      if (comparable) 'async_superseded': superseded,
       'inferred_fps': frames / wallSeconds,
       'expected_fps': expected,
       'drop_fraction': fraction,

@@ -557,7 +557,10 @@ void VideoOutput::PollD3D11Frames(bool block) {
     }
     if (completed->published && generation == d3d11_generation_) {
       ObserveCompletedFrame(sample);
-      if (newest) ++d3d11_superseded_;
+      if (newest) {
+        ++d3d11_superseded_;
+        ++superseded_total_;
+      }
       newest_generation = generation;
       newest = std::move(completed);
     }
@@ -904,11 +907,28 @@ void VideoOutput::RecoverSoftwareRendering(const char* reason) {
   render_queue_.Request(true);
 }
 
+void VideoOutput::PublishRenderDrops(PlaybackRenderClock::time_point now) {
+  // Publish both lifetime counters together. A statistics flush, resize or
+  // mode switch must not look like a counter reset to the Dart monitor.
+  const auto total = deadline_skips_ + superseded_total_;
+  if (total == reported_drops_ || now < next_drop_report_) return;
+  next_drop_report_ = now + std::chrono::milliseconds(250);
+  char counts[48]{};
+  _snprintf_s(counts, sizeof(counts), _TRUNCATE, "%llu,%llu",
+              deadline_skips_, superseded_total_);
+  const char* value = counts;
+  constexpr uint64_t reply = (uint64_t{1} << 62) + 4;
+  if (mpv_set_property_async(handle_, reply, "user-data/bangumi/render-drops",
+                             MPV_FORMAT_STRING, &value) >= 0)
+    reported_drops_ = total;
+}
+
 void VideoOutput::RecordSkip(PlaybackRenderSample& sample) {
   sample.texture = texture_id_;
   sample.width = width();
   sample.height = height();
   ++deadline_skips_;
+  PublishRenderDrops(sample.finished);
   render_statistics_.RecordSkip(sample);
   // Skipping still calls the renderer and can block. Record the complete
   // attempt after its scoped stage timing ends, including skip-only intervals.
@@ -1004,6 +1024,7 @@ void VideoOutput::ObserveCompletedFrame(const PlaybackRenderSample& sample) {
 
 void VideoOutput::RecordRender(PlaybackRenderSample& sample, bool success,
                                const char* error, bool observe) {
+  PublishRenderDrops(sample.finished);
   sample.texture = texture_id_;
   sample.width = width();
   sample.height = height();

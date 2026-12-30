@@ -1253,6 +1253,11 @@ class PlaybackUpscaler {
         backend.read('pause'),
         backend.read('seeking'),
         backend.read('paused-for-cache'),
+        if (backend.janaiBackend == PlaybackJanaiBackend.tensorrt)
+          backend
+              .read('user-data/bangumi/render-drops')
+              .timeout(const Duration(seconds: 1))
+              .catchError((Object _) => null),
       ]).timeout(const Duration(seconds: 2));
       if (_closed || epoch != _dropEpoch || _failed) return;
       var dropped = values[0];
@@ -1268,6 +1273,7 @@ class PlaybackUpscaler {
       }
       var fallback = _dropMonitor.observe(
         dropped: dropped,
+        render: PlaybackRenderDrops.parse(values.elementAtOrNull(5)),
         // Planned pre-inference selection is separate from actual VO drops.
         frame: status.frames,
         position: position,

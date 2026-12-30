@@ -5,6 +5,47 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:bangumi_today/models/playback/playback_frame_drop_monitor.dart';
 
 void main() {
+  test('原生跳帧与异步替换独立累计，持续三窗触发降级', () {
+    var monitor = PlaybackFrameDropMonitor();
+    for (var i = 0; i <= 3; ++i) {
+      expect(
+        monitor.observe(
+          dropped: 0,
+          frame: i * 120,
+          position: i * 2,
+          elapsed: Duration(seconds: 2 * i),
+          render: PlaybackRenderDrops.parse('${10 + i},${20 + i}'),
+        ),
+        i == 3,
+      );
+    }
+    expect(monitor.lastWindow!['deadline_skips'], 1);
+    expect(monitor.lastWindow!['async_superseded'], 1);
+    expect(monitor.lastWindow!['drop_fraction'], 2 / 120);
+  });
+
+  test('VO 与原生计数不叠加，缺失或重置后重新建立原生基线', () {
+    var monitor = PlaybackFrameDropMonitor();
+    var samples = ['1,4', '2,4', '2,5', '3,5', '-1,6', '50,60', '0,0'];
+    for (var i = 0; i < samples.length; ++i) {
+      expect(
+        monitor.observe(
+          dropped: i,
+          frame: i * 100,
+          position: i * 2,
+          elapsed: Duration(seconds: 2 * i),
+          render: PlaybackRenderDrops.parse(samples[i]),
+        ),
+        isFalse,
+      );
+      if (i > 0) expect(monitor.lastWindow!['drop_fraction'], 0.01);
+    }
+    expect(monitor.lastWindow!.containsKey('deadline_skips'), isFalse);
+    expect(PlaybackRenderDrops.parse('1'), isNull);
+    expect(PlaybackRenderDrops.parse('1,2,3'), isNull);
+    expect(PlaybackRenderDrops.parse(null), isNull);
+  });
+
   test('正常推理抽帧不触发降级，连续掉帧保留判定窗口', () {
     var monitor = PlaybackFrameDropMonitor();
     for (var i = 0; i <= 5; i++) {

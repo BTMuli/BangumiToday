@@ -134,6 +134,7 @@ class VideoOutput {
   void FallbackD3D11Async(const char* reason);
 
   void RecordSkip(PlaybackRenderSample& sample);
+  void PublishRenderDrops(PlaybackRenderClock::time_point now);
 
   void FlushRenderStatistics(PlaybackRenderClock::time_point finished);
 
@@ -191,6 +192,9 @@ class VideoOutput {
   uint64_t size_request_ = 0;
   uint64_t render_errors_ = 0;
   uint64_t deadline_skips_ = 0;
+  uint64_t superseded_total_ = 0;
+  uint64_t reported_drops_ = UINT64_MAX;
+  PlaybackRenderClock::time_point next_drop_report_{};
   PlaybackRenderStatistics render_statistics_;
   std::unique_ptr<PlaybackFrameTimings> frame_timings_;
   LUID producer_luid_{};
