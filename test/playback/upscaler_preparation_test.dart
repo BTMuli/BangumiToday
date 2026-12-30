@@ -144,6 +144,21 @@ void main() {
     expect(backend.commands.where((args) => args.contains('poll')), isEmpty);
   });
 
+  test('TensorRT 慢放独立更新预算，倍速按抽帧后的目标计算', () async {
+    var backend = _Backend();
+    var upscaler = _createUpscaler(backend);
+    upscaler.playbackRate(0.5);
+    await _enableQuality(upscaler, backend);
+    expect(backend.budget, (0.5, 12.0));
+    upscaler.playbackRate(1);
+    expect(backend.budget, (1.0, 24.0));
+    expect(backend.frameRateUpdates, 0);
+    upscaler.playbackRate(1.5);
+    await _until(() => backend._frameRate?.playbackRate == 1.5);
+    expect(backend.budget, (1.5, 24.0));
+    expect(backend.installs, [2]);
+  });
+
   test('Core ML 在原生滤镜内更新倍速选帧，不插入 lavfi', () async {
     var backend = _Backend()..coreMl = true;
     var upscaler = _createUpscaler(backend);
@@ -482,6 +497,13 @@ class _Backend extends PlaybackUpscaleBackend {
   int _frames = 0;
   double _position = 0;
   int frameRateUpdates = 0;
+  (double, double)? budget;
+
+  @override
+  void janaiBudget(double speed, double targetFps) {
+    budget = (speed, targetFps);
+  }
+
   final diagnostics = <String>[];
   final commands = <List<String>>[];
   late final PlaybackUpscaler upscaler;

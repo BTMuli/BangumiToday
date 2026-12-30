@@ -74,6 +74,16 @@ void CheckBudget() {
   Require(budget.snapshot().over_budget &&
               budget.snapshot().fallback_recommended,
           "Sampling hid sustained slow inference");
+  budget.Configure(12);
+  for (int sample = 0; sample < 78; ++sample)
+    budget.AddFrame(50, 1000.0 / 12);
+  Require(!budget.snapshot().over_budget &&
+              budget.snapshot().consecutive_over_budget_windows == 0,
+          "Half speed inherited the full-rate GPU budget");
+  budget.Configure(24);
+  for (int sample = 0; sample < 120; ++sample) budget.AddFrame(50, 50);
+  Require(budget.snapshot().fallback_recommended,
+          "Returning to full speed did not restore the GPU budget");
   budget.AddFrame(5, 2500, 1);
   Require(!budget.snapshot().fallback_recommended,
           "Idle time did not reset the budget");

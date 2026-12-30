@@ -118,7 +118,7 @@ class FramePipeline final {
   Timing last_timing() const;
   uint64_t submitted_frames() const;
 
-  // Runtime performance protection. `frames_per_second` comes from the media;
+  // Runtime performance protection uses the retained wall-clock cadence;
   // without it the budget gate stays disabled and only statistics are kept.
   void ConfigureFrameRate(double frames_per_second);
   // Optional renderer feedback for the drop-rate half of the gate.

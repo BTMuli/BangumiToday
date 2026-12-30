@@ -44,6 +44,10 @@ abstract class PlaybackUpscaleBackend {
   /// Adds a timestamp selector before the existing inference filter, or clears
   /// only that selector. Calls share the coordinator's serialized apply queue.
   Future<void> janaiFrameRate(PlaybackJanaiFrameRate? value);
+
+  /// Speed changes below 1x affect the budget even without a selector.
+  void janaiBudget(double speed, double targetFps) {}
+
   Future<PlaybackJanaiStatus?> janaiStatus();
 
   /// Interrupts compilation immediately, independently of pending mpv calls.
@@ -790,6 +794,7 @@ class PlaybackUpscaler {
             }
             if (!_current(generation)) continue;
             var initialFrameRate = _desiredFrameRate = _janaiFrameRate();
+            _updateJanaiBudget(initialFrameRate);
             _trace(
               'initial_sampling rate=${_dropMonitor.rate} '
               'source_fps=$_sourceFramesPerSecond '
@@ -830,6 +835,7 @@ class PlaybackUpscaler {
           }
           // Speed may have changed while the initial installation awaited mpv.
           var frameRate = _desiredFrameRate = _janaiFrameRate();
+          _updateJanaiBudget(frameRate);
           if (_appliedFrameRate != frameRate) {
             var target = frameRate == null
                 ? 'full'
@@ -1127,10 +1133,20 @@ class PlaybackUpscaler {
         : null,
   );
 
+  double _targetFps(PlaybackJanaiFrameRate? selection) =>
+      selection?.framesPerSecond ?? _sourceFramesPerSecond * _dropMonitor.rate;
+
+  void _updateJanaiBudget(PlaybackJanaiFrameRate? selection) {
+    if (backend.janaiBackend == PlaybackJanaiBackend.tensorrt) {
+      backend.janaiBudget(_dropMonitor.rate, _targetFps(selection));
+    }
+  }
+
   bool _refreshJanaiFrameRate() {
     if (_failed || !(_loadedMode?.isJanai ?? false)) return false;
     var status = janaiStatus;
     var next = _janaiFrameRate();
+    _updateJanaiBudget(next);
     if (next == _desiredFrameRate) return false;
     var target = next?.framesPerSecond ?? (next == null ? 'full' : 'unknown');
     _trace(
@@ -1256,9 +1272,7 @@ class PlaybackUpscaler {
         frame: status.frames,
         position: position,
         elapsed: _dropClock.elapsed,
-        expectedFramesPerSecond:
-            _desiredFrameRate?.framesPerSecond ??
-            _sourceFramesPerSecond * _dropMonitor.rate,
+        expectedFramesPerSecond: _targetFps(_desiredFrameRate),
         processingMilliseconds: status.backend == 'coreml'
             ? status.processingMilliseconds
             : null,

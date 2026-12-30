@@ -29,7 +29,7 @@ class FrameBudgetMonitor final {
     bool fallback_recommended = false;
   };
 
-  // frames_per_second comes from the media's frame rate. Zero disables gating
+  // frames_per_second is the target inference rate. Zero disables gating
   // (a window can then never be over budget).
   void Configure(double frames_per_second);
   // A completed GPU sample and wall time since the previous sample. When GPU

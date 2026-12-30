@@ -325,6 +325,10 @@ uint64_t FramePipeline::submitted_frames() const { return state_->frames; }
 
 void FramePipeline::ConfigureFrameRate(double frames_per_second) {
   state_->budget.Configure(frames_per_second);
+  // Retire an outstanding old GPU measurement normally, but never charge it
+  // or the time across a speed change to the new window.
+  state_->measured_at = {};
+  state_->measured_frame = state_->frames;
 }
 
 void FramePipeline::ReportDropRate(double percent) {
@@ -381,6 +385,7 @@ void FramePipeline::CollectTiming() {
       state.timing.gpu_frame = state.measurement.frame;
       state.timing.gpu_measured = state.timing.gpu_total_ms > 0.0;
       const Clock::time_point now = Clock::now();
+      if (state.measurement.frame <= state.measured_frame) return;
       if (state.measured_at != Clock::time_point{}) {
         const double wall_ms = Milliseconds(state.measured_at, now);
         if (wall_ms > 0.0)

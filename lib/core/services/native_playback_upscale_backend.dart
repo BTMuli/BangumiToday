@@ -1,8 +1,10 @@
 // Dart imports:
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 
 // Package imports:
+import 'package:ffi/ffi.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path/path.dart' as path;
@@ -57,6 +59,33 @@ class NativePlaybackUpscaleBackend extends PlaybackUpscaleBackend {
   bool _cancelBuildRequested = false;
   final _precompiler = PlaybackTensorRtPrecompile();
   bool _preparing = false;
+  (double, double)? _budget;
+
+  static final _setBudget =
+      DynamicLibrary.open(
+        path.join(path.dirname(Platform.resolvedExecutable), 'aji.dll'),
+      ).lookupFunction<
+        Int32 Function(Pointer<Utf8>, Double, Double),
+        int Function(Pointer<Utf8>, double, double)
+      >('bt_aji_playback_budget');
+
+  @override
+  void janaiBudget(double speed, double targetFps) {
+    if (_budget == (speed, targetFps)) return;
+    var result = using(
+      (arena) => _setBudget(
+        _identity.toNativeUtf8(allocator: arena),
+        speed,
+        targetFps,
+      ),
+    );
+    if (result != 0) throw StateError('无法更新 AI 超分帧预算');
+    _budget = speed == 0 ? null : (speed, targetFps);
+  }
+
+  void _releaseBudget() {
+    if (_budget != null) janaiBudget(0, 0);
+  }
 
   @override
   int get engineCacheEpoch => tensorRtResources.engineEpoch;
@@ -144,7 +173,8 @@ class NativePlaybackUpscaleBackend extends PlaybackUpscaleBackend {
         })
         .where(
           (line) => !RegExp(
-            r'^\s*(backend|trt_dir|engine_cache|build_cancel_event)\s*=',
+            r'^\s*(backend|trt_dir|engine_cache|build_cancel_event|'
+            r'playback_budget)\s*=',
           ).hasMatch(line),
         )
         .join('\n');
@@ -166,6 +196,7 @@ class NativePlaybackUpscaleBackend extends PlaybackUpscaleBackend {
       'trt_dir=${tensorRtResources.runtimeDirectory}\n'
       'engine_cache=${tensorRtResources.engineDirectory}\n'
       'build_cancel_event=${cancellation.name}\n'
+      'playback_budget=$_identity\n'
       'stats=${status.path}\n',
     );
     // mpv's fixed-length quoting protects Windows colons, commas, spaces and
@@ -221,6 +252,7 @@ class NativePlaybackUpscaleBackend extends PlaybackUpscaleBackend {
     );
     _janaiFilter = filter;
     _frameRate = filter == null ? null : frameRate;
+    if (filter == null) _releaseBudget();
     // mpv has released the previous configuration. Native workers also own
     // their event handles, so closing ours cannot invalidate their handles.
     var keep = slot == null ? null : _buildCancellations.lastOrNull;
@@ -359,6 +391,7 @@ class NativePlaybackUpscaleBackend extends PlaybackUpscaleBackend {
         cancellation.dispose();
       }
       _buildCancellations.clear();
+      _releaseBudget();
     }
   }
 }

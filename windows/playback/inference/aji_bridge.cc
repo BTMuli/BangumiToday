@@ -24,6 +24,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -58,6 +59,17 @@ namespace {
 constexpr int kLogError = 1;
 constexpr int kLogWarning = 2;
 constexpr int kLogInfo = 3;
+
+// The filter can outlive the Dart adapter or be recreated by mpv. Share only
+// its budget, never a pointer to a filter or a lock held during inference.
+struct PlaybackBudget {
+  std::mutex mutex;
+  double speed = 1;
+  double target = 0;
+  std::atomic<uint64_t> revision{0};
+};
+std::mutex budgets_mutex;
+std::map<std::string, std::shared_ptr<PlaybackBudget>> budgets;
 
 std::string Trim(std::string value) {
   const auto not_space = [](unsigned char character) {
@@ -159,6 +171,8 @@ struct aji_ctx {
   int height = 0;
   double fps = 0;
   bool offline = false;
+  std::shared_ptr<PlaybackBudget> playback_budget;
+  uint64_t budget_revision = 0;
 
   std::unique_ptr<FramePipeline> pipeline;
   PixelFormat pipeline_format = PixelFormat::kNone;
@@ -231,6 +245,9 @@ bool ParseConfig(aji_ctx& state, const std::filesystem::path& path) {
       state.model_dir = resolve(value);
     } else if (key == "stats") {
       state.stats_path = resolve(value);
+    } else if (key == "playback_budget") {
+      std::lock_guard<std::mutex> lock(budgets_mutex);
+      state.playback_budget = budgets.at(value);
     } else if (key == "backend") {
       if (value != "directml" && value != "tensorrt")
         throw std::invalid_argument("Unknown AnimeJaNai backend");
@@ -421,6 +438,7 @@ void PublishStats(aji_ctx& state, const char* phase, bool force) noexcept try {
     const auto budget = state.pipeline ? state.pipeline->performance()
                                       : FrameBudgetMonitor::Snapshot{};
     stream << "budgetWindowFrames=" << budget.window_frames << "\n";
+    stream << "budgetMs=" << budget.budget_ms << "\n";
     stream << "budgetWindowMs=" << budget.window_elapsed_ms << "\n";
     stream << "budgetWindowValid=" << budget.window_valid << "\n";
     stream << "budgetLowThroughput=" << budget.low_throughput << "\n";
@@ -509,6 +527,28 @@ int Fail(aji_ctx* state, const char* reason,
 }  // namespace
 
 extern "C" {
+
+// Application export, independent of the pinned mpv filter ABI. Speed zero
+// releases the registry entry. Existing contexts keep their own reference.
+AJI_EXPORT int bt_aji_playback_budget(const char* id, double speed,
+                                      double target) try {
+  if (!id || !*id || !std::isfinite(speed) || speed < 0 ||
+      !std::isfinite(target) || target < 0) return AJI_ERR;
+  std::lock_guard<std::mutex> registry_lock(budgets_mutex);
+  if (speed == 0) {
+    budgets.erase(id);
+    return AJI_OK;
+  }
+  auto& budget = budgets[id];
+  if (!budget) budget = std::make_shared<PlaybackBudget>();
+  std::lock_guard<std::mutex> lock(budget->mutex);
+  budget->speed = speed;
+  budget->target = target;
+  ++budget->revision;
+  return AJI_OK;
+} catch (...) {
+  return AJI_ERR;
+}
 
 AJI_EXPORT aji_ctx* aji_create(const aji_create_params* params) try {
   if (!params || params->api_version != AJI_API_VERSION) return nullptr;
@@ -881,11 +921,21 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
     c->pipeline_format = format;
     c->pipeline_matrix = matrix;
     c->pipeline_siting = in->siting;
-    c->pipeline->ConfigureFrameRate(c->offline ? 0 : c->fps);
+    c->budget_revision = 0;
+    if (c->offline || !c->playback_budget)
+      c->pipeline->ConfigureFrameRate(c->offline ? 0 : c->fps);
     c->plan = c->pipeline->plan();
     DescribePlan(*c);
   }
   try {
+    const auto& budget = c->playback_budget;
+    if (!c->offline && budget && c->budget_revision != budget->revision) {
+      std::lock_guard<std::mutex> budget_lock(budget->mutex);
+      c->pipeline->ConfigureFrameRate(
+          budget->target > 0 ? budget->target
+                             : c->fps * (std::min)(budget->speed, 1.0));
+      c->budget_revision = budget->revision;
+    }
     c->last_ticket = c->pipeline->Submit(c->context.Get(), c->luma_view.Get(),
                                          c->chroma_view.Get(), output_texture);
   } catch (const std::exception& error) {
@@ -901,7 +951,10 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
   const FramePipeline::Timing timing = c->pipeline->last_timing();
   if (auto* timings = c->diagnostics.timings()) timings->Record(timing);
   if (timing.gpu_measured) c->last_gpu_ms = timing.gpu_total_ms;
-  if (c->pipeline->fallback_recommended()) {
+  // A rate change can arrive while Submit retires an old GPU sample.
+  if (c->pipeline->fallback_recommended() &&
+      (!c->playback_budget ||
+       c->budget_revision == c->playback_budget->revision)) {
     c->status_reason = "AnimeJaNai exceeded the frame budget for three windows";
     c->Log(kLogError, c->status_reason);
     PublishStats(*c, "inference_failed", true);
