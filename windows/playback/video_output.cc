@@ -955,7 +955,7 @@ void VideoOutput::LogRenderSample(const PlaybackRenderSample& sample,
       "VideoOutput %s handle=%p backend=%s sequence=%llu size_request=%llu "
       "texture=%lld size=%lldx%lld force=%d requests=%llu gpu_polls=%llu "
       "queue_ms=%.2f render_ms=%.2f age_ms=%.2f "
-      "target_time_ns=%lld frame_flags=%llu "
+      "gpu_wait_start_steady_us=%lld target_time_ns=%lld frame_flags=%llu "
       "lateness_ms=%.2f output_lateness_ms=%.2f "
       "failed_stage=%s stages_ms={%s} error=%s",
       kind, handle_,
@@ -966,7 +966,8 @@ void VideoOutput::LogRenderSample(const PlaybackRenderSample& sample,
       static_cast<long long>(sample.height), sample.force ? 1 : 0,
       sample.requests, sample.gpu_polls, sample.queue_ms, sample.elapsed_ms,
       PlaybackRenderMilliseconds(PlaybackRenderClock::now() - sample.finished),
-
+      static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+          sample.gpu_wait_started.time_since_epoch()).count()),
       static_cast<long long>(sample.target_time_ns), sample.frame_flags,
       sample.lateness_ms, sample.output_lateness_ms,
       sample.failed_stage ? sample.failed_stage : "none", stages,

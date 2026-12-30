@@ -165,7 +165,7 @@ class D3D11SurfaceManager {
       wait_.Flush(context_.Get());
     });
     slot.submitted_at = PlaybackRenderClock::now();
-
+    slot.sample.gpu_wait_started = slot.submitted_at;
   }
 
   // Nonblocking on the render worker unless a caller explicitly drains.
