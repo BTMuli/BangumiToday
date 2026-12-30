@@ -15,6 +15,7 @@ struct InferenceTimings {
   uint64_t last_gpu_frame = 0;
 
   uint64_t generation = 0;
+  uint64_t graph_frames = 0, enqueue_frames = 0, pending_skips = 0;
 
   // A playback snapshot describes one pipeline. Exports accumulate across
   // reconfiguration; GPU frame numbers restart for both.
@@ -31,6 +32,10 @@ struct InferenceTimings {
     map.Add(timing.cuda_map_ms);
     unmap.Add(timing.cuda_unmap_ms);
     submit.Add(timing.to_frame_ms);
+    using Execution = FramePipeline::Timing::Execution;
+    if (timing.execution == Execution::kCudaGraph) ++graph_frames;
+    if (timing.execution == Execution::kEnqueue) ++enqueue_frames;
+    if (timing.skipped_pending_measurement) ++pending_skips;
     RecordGpu(timing);
   }
 
@@ -45,6 +50,9 @@ struct InferenceTimings {
 
   void WriteTimings(std::ostream& out) const {
     out << " pipelineGeneration=" << generation;
+    out << " gpuPendingSkips=" << pending_skips
+        << " trtGraphFrames=" << graph_frames
+        << " trtEnqueueFrames=" << enqueue_frames;
     if (submit.count())
       out << " gpuCoveragePct=" << 100.0 * static_cast<double>(total.count()) /
                                        static_cast<double>(submit.count());

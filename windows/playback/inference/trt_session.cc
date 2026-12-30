@@ -10,17 +10,93 @@
 #include <cstring>
 #include <fstream>
 #include <mutex>
+#include <new>
 #include <stdexcept>
 #include <thread>
 #include <vector>
 
 #include "cuda_api.h"
+#include "inference_trace.h"
 #include "trt_engine_cache.h"
 
 namespace bangumi::inference {
 namespace {
 using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
+
+// Opt-in only. Independent events also cover submissions skipped by the
+// single outstanding budget measurement. Never feed these into that gate.
+struct CudaTrace {
+  struct Slot {
+    CUevent begin = nullptr, end = nullptr;
+    InferenceTrace::Sample sample{};
+  };
+  std::array<Slot, 12> slots{};
+  CUevent reference = nullptr;
+  uint64_t submitted = 0;
+  size_t head = 0, pending = 0;
+  bool failed = false;
+  InferenceTrace history;
+
+  void Initialize(CudaApi& cuda) {
+    failed = true;
+    if (cuda.cuEventCreate(&reference, CU_EVENT_DEFAULT) != CUDA_SUCCESS) return;
+    for (auto& s : slots) {
+      if (cuda.cuEventCreate(&s.begin, CU_EVENT_DEFAULT) != CUDA_SUCCESS ||
+          cuda.cuEventCreate(&s.end, CU_EVENT_DEFAULT) != CUDA_SUCCESS) return;
+    }
+    failed = false;
+  }
+
+  void Release(CudaApi& cuda) {
+    for (auto& s : slots) {
+      if (s.begin) cuda.cuEventDestroy(s.begin);
+      if (s.end) cuda.cuEventDestroy(s.end);
+    }
+    if (reference) cuda.cuEventDestroy(reference);
+  }
+
+  void Poll(CudaApi& cuda) {
+    while (!failed && pending) {
+      auto& s = slots[head];
+      const auto status = cuda.cuEventQuery(s.end);
+      if (status == CUDA_ERROR_NOT_READY) return;
+      s.sample.observed_us = TraceTimeUs();
+      if (status != CUDA_SUCCESS ||
+          cuda.cuEventElapsedTime(&s.sample.offset_ms, reference, s.begin) !=
+              CUDA_SUCCESS ||
+          cuda.cuEventElapsedTime(&s.sample.duration_ms, s.begin, s.end) !=
+              CUDA_SUCCESS) {
+        failed = true;
+        return;
+      }
+      history.Add(s.sample);
+      head = (head + 1) % slots.size();
+      --pending;
+    }
+  }
+
+  Slot* Begin(CudaApi& cuda, CUstream stream, bool measured) {
+    ++submitted;
+    if (failed || pending == slots.size()) return nullptr;
+    auto& s = slots[(head + pending) % slots.size()];
+    s.sample = {submitted, TraceTimeUs(), 0, 0, 0, measured};
+    if ((submitted == 1 && cuda.cuEventRecord(reference, stream) != CUDA_SUCCESS) ||
+        cuda.cuEventRecord(s.begin, stream) != CUDA_SUCCESS) {
+      failed = true;
+      return nullptr;
+    }
+    return &s;
+  }
+
+  void End(CudaApi& cuda, CUstream stream, Slot* slot) {
+    if (cuda.cuEventRecord(slot->end, stream) == CUDA_SUCCESS) {
+      ++pending;
+    } else {
+      failed = true;
+    }
+  }
+};
 
 struct Logger final : nvinfer1::ILogger {
   std::string error;
@@ -118,6 +194,7 @@ struct TrtSession::State {
   int device = -1;
   CUstream stream = nullptr;
   std::array<CUevent, 4> events{};
+  std::unique_ptr<CudaTrace> trace;
   CUevent completion = nullptr;
   CUgraphExec graph = nullptr;
   CUdeviceptr input = 0;
@@ -167,8 +244,8 @@ struct TrtSession::State {
 
   void CaptureGraph() {
     // Shape updates were flushed by warmup. Only capture inference: graphics
-    // map/unmap happen per frame, while the input tensor address and the mapped
-    // output buffer address stay fixed for the session's entire lifetime.
+    // map/unmap happen per frame. Run invalidates the graph on a different
+    // output mapping, and Detach retires it before returning to the cache.
     if (cuda.cuStreamBeginCapture(stream, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL) !=
         CUDA_SUCCESS)
       return;
@@ -216,6 +293,7 @@ struct TrtSession::State {
     try {
       CudaScope scope(cuda, context);
       Wait();
+      if (trace) trace->Release(cuda);
       if (mapped) cuda.cuGraphicsUnmapResources(2, graphics.data(), stream);
       for (auto resource : graphics)
         if (resource) cuda.cuGraphicsUnregisterResource(resource);
@@ -380,7 +458,8 @@ TrtSession::~TrtSession() {
   }
 }
 
-void TrtSession::Attach(ID3D11Texture2D* input, ID3D11Buffer* output) try {
+void TrtSession::Attach(ID3D11Texture2D* input, ID3D11Buffer* output,
+                        bool trace) try {
   auto& state = *state_;
   Check(input && output && !state.source, "Invalid TensorRT frame attachment");
   ValidateCudaTexture(input, state.width, state.height * 3);
@@ -392,6 +471,10 @@ void TrtSession::Attach(ID3D11Texture2D* input, ID3D11Buffer* output) try {
   Check(input_device.Get() == output_device.Get(),
         "TensorRT resources must use the same playback device");
   CudaScope scope(state.cuda, state.context);
+  if (trace) {
+    state.trace.reset(new (std::nothrow) CudaTrace());
+    if (state.trace) state.trace->Initialize(state.cuda);
+  }
   state.source = input;
   state.destination = output;
   // The converter owns a private input texture and an output buffer on this
@@ -406,9 +489,7 @@ void TrtSession::Attach(ID3D11Texture2D* input, ID3D11Buffer* output) try {
                        CU_GRAPHICS_REGISTER_FLAGS_NONE),
                    "Register CUDA D3D11 frame resource");
   }
-  // Bind the model output while the buffer is mapped. A registered resource's
-  // mapping is stable; Run still verifies it and drops the captured graph if a
-  // driver ever returns a different pointer.
+  // Bind the output while mapped. Run checks the address on every remap.
   CudaApi::Check(
       state.cuda.cuGraphicsMapResources(2, state.graphics.data(), state.stream),
       "Map TensorRT frame resources");
@@ -434,7 +515,7 @@ void TrtSession::Attach(ID3D11Texture2D* input, ID3D11Buffer* output) try {
                    "Warmup completion");
     state.Wait();
     state.CaptureGraph();
-    // Warm the captured launch too, outside the graphics-context lock.
+    // The caller holds the shared graphics-context lock throughout Attach.
     if (state.graph) {
       state.pending = true;
       state.Enqueue();
@@ -476,6 +557,10 @@ bool TrtSession::Detach() noexcept {
     state.Wait();
     Check(!state.mapped && !state.completion_failed,
           "Cannot retain a faulted TensorRT attachment");
+    if (state.trace) {
+      state.trace->Release(state.cuda);
+      state.trace.reset();
+    }
     if (state.graph) {
       CudaApi::Check(state.cuda.cuGraphExecDestroy(state.graph),
                      "Retire the TensorRT graph");
@@ -512,6 +597,7 @@ void TrtSession::Run(ID3D11DeviceContext* context, bool measure) try {
   Check(!state.completion_failed, "CUDA completion event could not be recorded");
   Check(!measure || !state.timing_pending,
         "The previous CUDA measurement has not been consumed");
+  if (state.trace) state.trace->Poll(state.cuda);
   // The CUDA stream orders tensor reuse; graphics map/unmap orders the D3D11
   // conversion shaders. No CPU wait is needed before submitting another frame.
   context->Flush();
@@ -557,6 +643,9 @@ void TrtSession::Run(ID3D11DeviceContext* context, bool measure) try {
     copy.Height = size_t{state.height} * 3;
     CudaApi::Check(state.cuda.cuMemcpy2DAsync(&copy, state.stream),
                    "Pack FP16 NCHW");
+    auto* trace_slot = state.trace
+                           ? state.trace->Begin(state.cuda, state.stream, measure)
+                           : nullptr;
     if (measure)
       CudaApi::Check(state.cuda.cuEventRecord(state.events[1], state.stream),
                      "CUDA input ready");
@@ -570,6 +659,7 @@ void TrtSession::Run(ID3D11DeviceContext* context, bool measure) try {
                      "CUDA end");
       state.timing_pending = true;
     }
+    if (trace_slot) state.trace->End(state.cuda, state.stream, trace_slot);
     const auto unmap_started = Clock::now();
     CudaApi::Check(state.cuda.cuGraphicsUnmapResources(2, state.graphics.data(),
                                                        state.stream),
@@ -605,4 +695,23 @@ TrtSession::SubmissionTiming TrtSession::last_submission_timing() const {
   return state_->submission_timing;
 }
 bool TrtSession::uses_cuda_graph() const { return state_->graph != nullptr; }
+
+void TrtSession::WriteTrace(std::ostream& out) const {
+  auto& state = *state_;
+  if (!state.trace) {
+    out << "traceFailed=1\n";
+    return;
+  }
+  auto& trace = *state.trace;
+  try {
+    CudaScope scope(state.cuda, state.context);
+    trace.Poll(state.cuda);
+  } catch (...) {
+    trace.failed = true;
+  }
+  // Run marks an interrupted submission non-reusable. Earlier event pairs
+  // can still retire unless tracing itself failed and Poll has stopped.
+  out << "traceFailed=" << (trace.failed || !state.reusable) << '\n';
+  trace.history.Write(out, trace.submitted, trace.failed ? 0 : trace.pending);
+}
 }  // namespace bangumi::inference

@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <ostream>
 #include <string>
 
 #include "frame_budget.h"
@@ -40,6 +41,7 @@ class FramePipeline final {
     std::shared_ptr<TrtPreparedEngine> trt_prepared;
     // Production AI must never silently select the diagnostic DirectML route.
     bool require_tensorrt = false;
+    bool trace_inference = false;
     FrameDescription frame;
     // Diagnostics only: enables ONNX Runtime placement profiling (see
     // DmlSession::Options). Off by default.
@@ -87,6 +89,10 @@ class FramePipeline final {
 
   // Wall-clock timing of the last submitted frame, for diagnostics only.
   struct Timing {
+    // These describe this submission, not the older resolved GPU sample.
+    enum class Execution { kDirectML, kCudaGraph, kEnqueue };
+    Execution execution = Execution::kDirectML;
+    bool skipped_pending_measurement = false;
     // Host-side contention on the context shared with decoding and ANGLE.
     double context_wait_ms = 0;
     double context_hold_ms = 0;
@@ -121,6 +127,7 @@ class FramePipeline final {
   bool fallback_recommended() const;
   bool uses_tensorrt() const;
   bool uses_cuda_graph() const;
+  void WriteInferenceTrace(std::ostream& out) const;
   // Stops placement profiling and returns the file holding it; empty when the
   // pipeline was created without a placement profile path.
   std::filesystem::path EndPlacementProfiling();

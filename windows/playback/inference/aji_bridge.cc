@@ -33,6 +33,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -44,6 +45,7 @@
 #include "frame_contract.h"
 #include "frame_pipeline.h"
 #include "gpu_capabilities.h"
+#include "inference_trace.h"
 #include "trt_assets_data.h"
 #include "trt_engine_cache.h"
 
@@ -142,6 +144,8 @@ struct aji_ctx {
   std::filesystem::path stats_path;
   InferenceDiagnostics diagnostics;
   bool active_snapshot = false;
+  // Installed once before publishing the context. Access calls under mutex.
+  std::unique_ptr<FilterTrace> filter_trace;
   uint64_t frames_inferred = 0;
   uint64_t frames_failed = 0;
   double last_gpu_ms = 0;
@@ -341,6 +345,21 @@ void DescribePlan(aji_ctx& state) {
   state.log_text = text;
 }
 
+// Keep the optional timeline out of the player's 16 KiB status file.
+std::string TraceSnapshot(aji_ctx& state, const char* phase) noexcept try {
+  if (!state.filter_trace || !state.pipeline) return {};
+  std::ostringstream trace;
+  trace << "phase=" << (phase ? phase : "unknown") << '\n'
+        << "pipelineGeneration=" << state.diagnostics.realtime->generation << '\n'
+        << "framesInferred=" << state.frames_inferred << '\n';
+  state.filter_trace->Write(trace);
+  state.pipeline->WriteInferenceTrace(trace);
+  return trace ? trace.str() : std::string{};
+} catch (...) {
+  // A diagnostic failure must not suppress the playback status.
+  return {};
+}
+
 // Writes the fixed-schema status snapshot the coordinator and the info panel
 // read. Snapshot serialization is throttled to once per second; ordinary file
 // writes run off the playback thread and replace the file atomically.
@@ -370,6 +389,7 @@ void PublishStats(aji_ctx& state, const char* phase, bool force) noexcept try {
                                   : TrtEngineBuild::Result{};
     stream << "buildLog=" << FromWide(build.log.wstring()) << "\n";
     stream << "buildRequired=" << build.build_required << "\n";
+    stream << "trtReusedSession=" << build.reused_session << "\n";
     stream << "engine=" << FromWide(state.trt_engine.filename().wstring()) << "\n";
     stream << "slot=" << state.slot << "\n";
     stream << "model="
@@ -433,7 +453,8 @@ void PublishStats(aji_ctx& state, const char* phase, bool force) noexcept try {
     stream << "ticket=" << state.last_ticket << "\n";
     stream << "reason=" << state.status_reason << "\n";
   }
-  state.diagnostics.writer->Publish(state.stats_path, stream.str(), force);
+  state.diagnostics.writer->Publish(state.stats_path, stream.str(), force,
+                                    TraceSnapshot(state, phase));
 } catch (...) {
   // Diagnostics must never make an inference call cross the C ABI with an
   // exception, including when the user's writable directory is unavailable.
@@ -560,10 +581,13 @@ AJI_EXPORT aji_ctx* aji_create(const aji_create_params* params) try {
                            : state->config_path.parent_path() / L"models";
   }
   if (state->runtime_dir.empty()) state->runtime_dir = module;
-  wchar_t flag[2]{};
-  const bool measure = GetEnvironmentVariableW(
-      L"BANGUMI_PLAYBACK_DIAGNOSTICS", flag, 2) != 1 || flag[0] != L'0';
+  wchar_t flag[6]{};
+  const auto length = GetEnvironmentVariableW(
+      L"BANGUMI_PLAYBACK_DIAGNOSTICS", flag, 6);
+  const bool measure = length != 1 || flag[0] != L'0';
   state->diagnostics = InferenceDiagnostics::Create(state->offline, measure);
+  if (state->diagnostics.realtime && length == 5 && wcscmp(flag, L"trace") == 0)
+    state->filter_trace.reset(new (std::nothrow) FilterTrace);
   if (state->diagnostics.writer && state->stats_path.empty())
     state->stats_path = DefaultStatsPath();
   // Optional components and engines live in writable per-user data, never in
@@ -771,7 +795,10 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
                          void* cu_stream) try {
   (void)cu_stream;
   if (!c) return AJI_ERR;
+  auto* trace = c->filter_trace.get();
+  const auto entered = trace ? TraceTimeUs() : 0;
   std::lock_guard<std::mutex> lock(c->mutex);
+  const auto locked = trace ? TraceTimeUs() : 0;
   ExportStats::Attempt attempt(c->diagnostics.summary.get(),
                                ExportStats::Call::kInfer);
   if (!in || !out || !in->plane[0] || !out->plane[0]) return AJI_ERR;
@@ -820,6 +847,7 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
     config.trt_resources = c->trt_resources;
     config.trt_prepared = c->trt_prepared;
     config.require_tensorrt = c->trt_enabled;
+    config.trace_inference = trace != nullptr;
     if (config.model.is_relative())
       config.model = c->model_dir / config.model.filename();
     config.frame.format = format;
@@ -849,6 +877,7 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
     }
     if (auto* timings = c->diagnostics.timings())
       timings->BeginPipeline(c->offline);
+    if (trace) trace->Reset();
     c->pipeline_format = format;
     c->pipeline_matrix = matrix;
     c->pipeline_siting = in->siting;
@@ -881,6 +910,10 @@ AJI_EXPORT int aji_infer(aji_ctx* c, const aji_frame* in, const aji_frame* out,
   c->status_reason.clear();
   PublishStats(*c, "active", false);
   attempt.Success();
+  // Include snapshot preparation in this call. The next snapshot (or the
+  // final flush) will carry this record.
+  if (trace) trace->Add({'I', entered, locked, TraceTimeUs(),
+                         c->pipeline->submitted_frames(), c->last_ticket});
   return AJI_OK;
 } catch (const std::exception& error) {
   return Fail(c, error.what());
@@ -910,9 +943,14 @@ AJI_EXPORT int aji_done(aji_ctx* c, uint64_t ticket) try {
 
 AJI_EXPORT int aji_wait(aji_ctx* c, uint64_t ticket) try {
   if (!c || !ticket) return AJI_OK;
+  auto* trace = c->filter_trace.get();
+  const auto entered = trace ? TraceTimeUs() : 0;
   std::lock_guard<std::mutex> lock(c->mutex);
   if (!c->pipeline) return AJI_OK;
+  const auto locked = trace ? TraceTimeUs() : 0;
   c->pipeline->Wait(ticket, 30000);
+  if (trace) trace->Add({'W', entered, locked, TraceTimeUs(),
+                         c->pipeline->submitted_frames(), ticket});
   return AJI_OK;
 } catch (const std::exception& error) {
   return Fail(c, error.what());
@@ -966,7 +1004,14 @@ AJI_EXPORT int aji_resize(aji_ctx* c, const aji_frame* in, const aji_frame* out,
 
 AJI_EXPORT int aji_poll(aji_ctx* c) try {
   if (!c) return 0;
+  auto* trace = c->filter_trace.get();
+  const auto entered = trace ? TraceTimeUs() : 0;
   std::lock_guard<std::mutex> lock(c->mutex);
+  if (trace && c->pipeline) {
+    // A poll marks entry before mp_refqueue_can_output, not frame delivery.
+    const auto locked = TraceTimeUs();
+    trace->Add({'P', entered, locked, locked, c->pipeline->submitted_frames(), 0});
+  }
   if (!c->build || c->build_notified) return 0;
   const auto progress = c->build->snapshot();
   if (progress.phase == TrtEngineBuild::Phase::kPreparing) {

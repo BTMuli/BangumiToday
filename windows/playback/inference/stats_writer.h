@@ -40,10 +40,12 @@ class PlaybackStatsWriter {
   PlaybackStatsWriter(const PlaybackStatsWriter&) = delete;
   PlaybackStatsWriter& operator=(const PlaybackStatsWriter&) = delete;
 
-  void Publish(std::filesystem::path path, std::string text, bool wait) {
+  void Publish(std::filesystem::path path, std::string text, bool wait,
+               std::string trace = {}) {
     std::unique_lock<std::mutex> lock(mutex_);
     const auto sequence = ++sequence_;
-    pending_ = Snapshot{std::move(path), std::move(text), sequence};
+    pending_ = Snapshot{std::move(path), std::move(text), std::move(trace),
+                        sequence};
     ready_.notify_one();
     if (wait) drained_.wait(lock, [&] { return completed_ >= sequence; });
   }
@@ -52,6 +54,7 @@ class PlaybackStatsWriter {
   struct Snapshot {
     std::filesystem::path path;
     std::string text;
+    std::string trace;
     uint64_t sequence;
   };
 
@@ -86,6 +89,12 @@ class PlaybackStatsWriter {
       lock.unlock();
       try {
         write_(snapshot.path, snapshot.text);
+        // Coalesce both files together. A large or unwritable trace must
+        // never replace the bounded status consumed by the drop monitor.
+        if (!snapshot.trace.empty()) {
+          snapshot.path += L".trace";
+          write_(snapshot.path, snapshot.trace);
+        }
       } catch (...) {
         // Diagnostics must never terminate playback, including on I/O errors.
       }

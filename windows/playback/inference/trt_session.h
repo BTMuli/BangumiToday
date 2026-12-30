@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <ostream>
 #include <string>
 
 #include "gpu_capabilities.h"
@@ -28,7 +29,8 @@ class TrtSession final {
   // the same playback device. TensorRT writes the model output directly into
   // the CUDA-mapped buffer; the converter reads it without an unpack copy.
   // The converter's graphics accesses are ordered by CUDA map/unmap in Run.
-  void Attach(ID3D11Texture2D* input, ID3D11Buffer* output);
+  void Attach(ID3D11Texture2D* input, ID3D11Buffer* output, bool trace);
+  void WriteTrace(std::ostream& out) const;
   // Retire this attachment while keeping the validated engine, execution
   // context and input allocation. A faulted session is never returned to cache.
   bool Detach() noexcept;

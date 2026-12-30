@@ -258,7 +258,8 @@ std::unique_ptr<FramePipeline> FramePipeline::Create(
       ScopedContextLock context_lock(multithread.Get());
       immediate->Flush();
       state.trt_session->Attach(state.converter->planar_rgb(),
-                                 state.converter->model_output_buffer());
+                                 state.converter->model_output_buffer(),
+                                 config.trace_inference);
     } else {
       DmlSession::Options session_options;
       session_options.placement_profile = config.placement_profile;
@@ -342,6 +343,10 @@ bool FramePipeline::uses_cuda_graph() const {
   return state_->trt_session && state_->trt_session->uses_cuda_graph();
 }
 
+void FramePipeline::WriteInferenceTrace(std::ostream& out) const {
+  if (state_->trt_session) state_->trt_session->WriteTrace(out);
+}
+
 std::filesystem::path FramePipeline::EndPlacementProfiling() {
   return state_->session ? state_->session->EndPlacementProfiling()
                           : std::filesystem::path();
@@ -416,6 +421,7 @@ uint64_t FramePipeline::Submit(ID3D11DeviceContext* context,
   // are consumed. Skipping measurements under load never stalls rendering.
   const bool measuring =
       state.interop->timestamps_supported() && !state.measurement.pending;
+  const bool skipped_pending = state.measurement.pending;
   const uint32_t measurement_buffer =
       static_cast<uint32_t>(state.frames % InteropContext::kTimestampBuffers);
   const uint32_t measurement_base = measuring ? measurement_buffer * 4 : 0;
@@ -573,6 +579,7 @@ uint64_t FramePipeline::Submit(ID3D11DeviceContext* context,
 
   state.previous_ticket = ticket;
   ++state.frames;
+  state.timing.skipped_pending_measurement = skipped_pending;
   if (measuring) {
     state.measurement.buffer = measurement_buffer;
     state.measurement.ticket = ticket;
@@ -587,6 +594,8 @@ uint64_t FramePipeline::Submit(ID3D11DeviceContext* context,
   state.timing.context_hold_ms = Milliseconds(lock_acquired, lock_released);
   state.timing.interop_submit_ms = Milliseconds(after_planes, end);
   if (state.trt_session) {
+    state.timing.execution = uses_cuda_graph() ? Timing::Execution::kCudaGraph
+                                              : Timing::Execution::kEnqueue;
     const auto cuda_timing = state.trt_session->last_submission_timing();
     state.timing.cuda_map_ms = cuda_timing.map_ms;
     state.timing.cuda_unmap_ms = cuda_timing.unmap_ms;

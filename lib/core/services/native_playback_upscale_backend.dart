@@ -235,6 +235,15 @@ class NativePlaybackUpscaleBackend extends PlaybackUpscaleBackend {
     for (var file in _files.toList()) {
       if (slot != null && (file == _config || file == _status)) continue;
       if (await file.exists()) await file.delete();
+      if (file.path.endsWith('.stats')) {
+        // The optional trace belongs to the same released filter revision.
+        try {
+          var trace = File('${file.path}.trace');
+          if (await trace.exists()) await trace.delete();
+        } on FileSystemException {
+          // A diagnostic reader may still have the trace open.
+        }
+      }
       _files.remove(file);
     }
     if (slot == null) _config = _status = null;
