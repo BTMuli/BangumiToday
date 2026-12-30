@@ -39,6 +39,7 @@ class _PlaybackVideoControls extends ConsumerStatefulWidget {
 class _PlaybackVideoControlsState
     extends ConsumerState<_PlaybackVideoControls> {
   final _contextMenu = FlyoutController();
+  final _subtitleSelectionKey = GlobalKey<_PlaybackPausedSubtitleState>();
 
   /// Shared width policy for playback menus. Wide enough that short menus look
   /// deliberate rather than cramped, narrow enough that no menu is padded out
@@ -59,6 +60,13 @@ class _PlaybackVideoControlsState
   bool _barHovered = false;
   bool _seeking = false;
   bool _takingScreenshot = false;
+  bool _pointerOverVideo = false;
+  bool _subtitleHovered = false;
+
+  void _subtitleHoverChanged(bool value) {
+    if (!mounted || _subtitleHovered == value) return;
+    setState(() => _subtitleHovered = value);
+  }
 
   bool get _usesNativeFullscreen =>
       Platform.isMacOS && widget.windowMode != null;
@@ -237,8 +245,12 @@ class _PlaybackVideoControlsState
                   child: FlyoutTarget(
                     controller: _contextMenu,
                     child: Listener(
-                      onPointerDown: (_) {
-                        _focusVideo();
+                      onPointerDown: (event) {
+                        if (!(_subtitleSelectionKey.currentState
+                                ?.containsGlobal(event.position) ??
+                            false)) {
+                          _focusVideo();
+                        }
                       },
                       onPointerSignal: (event) {
                         if (event is PointerScrollEvent &&
@@ -261,16 +273,38 @@ class _PlaybackVideoControlsState
                             ? SystemMouseCursors.basic
                             : SystemMouseCursors.none,
                         onHover: (_) => _showChrome(),
-                        onEnter: (_) => _showChrome(),
+                        onEnter: (_) {
+                          _pointerOverVideo = true;
+                          _subtitleSelectionKey.currentState?.setPointerInside(
+                            true,
+                          );
+                          _showChrome();
+                        },
                         onExit: (_) {
+                          _pointerOverVideo = false;
+                          _subtitleSelectionKey.currentState?.setPointerInside(
+                            false,
+                          );
                           _barHovered = false;
                           _scheduleHide();
                         },
                         child: GestureDetector(
                           behavior: HitTestBehavior.translucent,
-                          onSecondaryTapUp: _showContextMenu,
-                          onDoubleTap: () =>
-                              _execute(_PlaybackCommand.fullscreen),
+                          onSecondaryTapUp: (details) {
+                            if (!(_subtitleSelectionKey.currentState
+                                    ?.containsGlobal(details.globalPosition) ??
+                                false)) {
+                              _showContextMenu(details);
+                            }
+                          },
+                          onDoubleTap: () {
+                            if (!(_subtitleSelectionKey
+                                    .currentState
+                                    ?.hovering ??
+                                false)) {
+                              _execute(_PlaybackCommand.fullscreen);
+                            }
+                          },
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
@@ -295,16 +329,40 @@ class _PlaybackVideoControlsState
                                 store: widget.store,
                                 overlay: widget.overlay,
                               ),
-                              MaterialDesktopVideoControlsTheme(
-                                normal: theme,
-                                fullscreen: theme,
-                                // The fullscreen route supplies Flutter's
-                                // legacy Material, not material_ui's surface.
-                                child: material.Material(
-                                  type: material.MaterialType.transparency,
-                                  child: _buildChrome(theme),
+                              if (!_subtitleHovered ||
+                                  widget.player.state.playing)
+                                MaterialDesktopVideoControlsTheme(
+                                  normal: theme,
+                                  fullscreen: theme,
+                                  // The fullscreen route supplies Flutter's
+                                  // legacy Material, not material_ui's surface.
+                                  child: material.Material(
+                                    type: material.MaterialType.transparency,
+                                    child: _buildChrome(theme),
+                                  ),
                                 ),
-                              ),
+                              // Above the chrome: hovering an actual subtitle
+                              // hides bars that might cross the text.
+                              if (!widget.store.loading &&
+                                  !widget.store.isOpening &&
+                                  !widget.overlay.showHelp &&
+                                  !widget.overlay.showInfo)
+                                StreamBuilder<bool>(
+                                  stream: widget.player.stream.playing,
+                                  initialData: widget.player.state.playing,
+                                  builder: (context, playing) =>
+                                      (playing.data ?? true)
+                                      ? const SizedBox.shrink()
+                                      : _PlaybackPausedSubtitle(
+                                          key: _subtitleSelectionKey,
+                                          player: widget.player,
+                                          store: widget.store,
+                                          sessionId: widget.store.sessionId,
+                                          aspectRatio: widget.store.aspectRatio,
+                                          pointerInside: _pointerOverVideo,
+                                          onHoverChanged: _subtitleHoverChanged,
+                                        ),
+                                ),
                               if (Platform.isWindows &&
                                   widget.store.tensorRtResources.visible &&
                                   !widget.overlay.showHelp &&
