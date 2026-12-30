@@ -1,6 +1,9 @@
 // Dart imports:
 import 'dart:async';
 
+// Flutter imports:
+import 'package:flutter/rendering.dart';
+
 // Package imports:
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -86,6 +89,8 @@ class _SubjectEpisodeFilesDialogState
   final _automaticFiles = <String>{};
   final _listScrollController = ScrollController();
   (String?, int, int, double, double, double)? _revealSignature;
+  (int?, int, double, double, TextScaler)? _episodeRevealSignature;
+  GlobalKey? _selectedEpisodeTileKey;
   static const _fileRowExtent = 64.0;
   String? _directory;
   String? _selectedFile;
@@ -142,6 +147,53 @@ class _SubjectEpisodeFilesDialogState
         offset.clamp(position.minScrollExtent, position.maxScrollExtent),
       );
     });
+  }
+
+  GlobalKey? _revealEpisodeTile(
+    int? selected,
+    int count,
+    BoxConstraints constraints,
+    TextScaler textScaler,
+  ) {
+    if (_episodeRevealSignature?.$1 != selected) {
+      _selectedEpisodeTileKey = selected == null ? null : GlobalKey();
+    }
+    var key = _selectedEpisodeTileKey;
+    var signature = (
+      selected,
+      count,
+      constraints.maxWidth,
+      constraints.maxHeight,
+      textScaler,
+    );
+    if (_episodeRevealSignature == signature) return key;
+    _episodeRevealSignature = signature;
+    if (key == null) return null;
+    // Wrap determines rows from actual button widths, so reveal the selected
+    // render box rather than estimating its row from a fixed column count.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _episodeRevealSignature != signature ||
+          !_listScrollController.hasClients) {
+        return;
+      }
+      var target = key.currentContext?.findRenderObject();
+      if (target is! RenderBox || !target.attached || !target.hasSize) return;
+      var viewport = RenderAbstractViewport.maybeOf(target);
+      if (viewport == null) return;
+      var position = _listScrollController.position;
+      if (!position.hasContentDimensions) return;
+      var top = viewport.getOffsetToReveal(target, 0).offset;
+      var bottom = viewport.getOffsetToReveal(target, 1).offset;
+      if (top >= position.pixels && bottom <= position.pixels) return;
+      position.jumpTo(
+        ((top + bottom) / 2).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        ),
+      );
+    });
+    return key;
   }
 
   void _selectEpisode(int? episode) {

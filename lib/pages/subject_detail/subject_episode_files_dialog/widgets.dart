@@ -412,141 +412,85 @@ extension _EpisodeFilesLayout on _SubjectEpisodeFilesDialogState {
             : episode.sort.toString(),
     };
     var textScaler = MediaQuery.textScalerOf(context);
-    // Measure with the same inherited font used by the episode buttons.
-    var numberStyle = DefaultTextStyle.of(context).style
-        .merge(FluentTheme.of(context).typography.body)
-        .merge(BTTypography.body(context))
-        .copyWith(fontSize: 16, inherit: false);
-    var horizontalPadding =
-        (8 + FluentTheme.of(context).visualDensity.horizontal).clamp(
-          0.0,
-          double.infinity,
-        );
-    var tileWidth = textScaler.scale(40);
-    var painter = TextPainter(
-      textDirection: Directionality.of(context),
-      textScaler: textScaler,
-      locale: Localizations.maybeLocaleOf(context),
-    );
-    for (var number in numbers.values) {
-      painter.text = TextSpan(text: number, style: numberStyle);
-      painter.layout();
-      // ShapeDecoration also reserves one logical pixel per border side.
-      var width = (painter.width + horizontalPadding * 2 + 2).ceilToDouble();
-      if (width > tileWidth) tileWidth = width;
-    }
-    painter.dispose();
-    return LayoutBuilder(
-      builder: (_, constraints) {
-        const gap = 8.0;
-        const groupGap = 16.0;
-        var availableWidth = (constraints.maxWidth - gap * 2).clamp(
-          0.0,
-          double.infinity,
-        );
-        var width = tileWidth.clamp(0.0, availableWidth);
-        var columns = ((availableWidth + gap) / (width + gap)).floor().clamp(
-          1,
-          episodes.length,
-        );
-        var tileExtent = textScaler.scale(24) + 12;
-        var headerExtent = textScaler.scale(24);
-        var top = gap;
-        var selectedRow = -1;
-        var selectedTop = gap;
-        for (var (index, (_, group)) in groups.indexed) {
-          if (index > 0) top += groupGap;
-          if (showGroups) top += headerExtent + gap;
-          var selectedIndex = group.indexWhere((e) => e.id == selected);
-          if (selectedIndex >= 0) {
-            selectedRow = selectedIndex ~/ columns;
-            selectedTop = top;
-          }
-          var rows = (group.length + columns - 1) ~/ columns;
-          top += rows * tileExtent + (rows - 1) * gap;
-        }
-        var height = top + gap;
-        return SizedBox(
-          height: height.clamp(tileExtent + gap * 2, tileExtent * 6 + gap * 7),
-          child: Container(
-            decoration: _filePanelDecoration(),
-            clipBehavior: Clip.antiAlias,
-            child: LayoutBuilder(
-              builder: (_, viewport) {
-                _revealSelectedRow(
-                  selected == null ? null : 'episode-$selected',
-                  selectedRow,
-                  episodes.length,
-                  tileExtent + gap,
-                  viewport.maxHeight,
-                  topPadding: selectedTop,
-                );
-                return CustomScrollView(
-                  controller: _listScrollController,
-                  primary: false,
-                  slivers: [
-                    SliverPadding(
-                      padding: const EdgeInsets.all(gap),
-                      sliver: SliverToBoxAdapter(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
+    var numberStyle = BTTypography.body(context).copyWith(fontSize: 16);
+    const gap = 8.0;
+    const groupGap = 16.0;
+    var minWidth = textScaler.scale(40);
+    var tileExtent = textScaler.scale(24) + 12;
+    var headerExtent = textScaler.scale(24);
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: tileExtent * 6 + gap * 7),
+      child: Container(
+        decoration: _filePanelDecoration(),
+        clipBehavior: Clip.antiAlias,
+        child: LayoutBuilder(
+          builder: (_, constraints) {
+            var selectedKey = _revealEpisodeTile(
+              selected,
+              episodes.length,
+              constraints,
+              textScaler,
+            );
+            return SingleChildScrollView(
+              controller: _listScrollController,
+              primary: false,
+              padding: const EdgeInsets.all(gap),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var (index, (type, group)) in groups.indexed)
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (index > 0) const SizedBox(height: groupGap),
+                        if (showGroups) ...[
+                          SizedBox(
+                            height: headerExtent,
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                '${type.label} · ${group.length} 集',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: BTTypography.bodyStrong(context),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: gap),
+                        ],
+                        Wrap(
+                          spacing: gap,
+                          runSpacing: gap,
                           children: [
-                            for (var (index, (type, group)) in groups.indexed)
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  if (index > 0)
-                                    const SizedBox(height: groupGap),
-                                  if (showGroups) ...[
-                                    SizedBox(
-                                      height: headerExtent,
-                                      child: Align(
-                                        alignment: Alignment.centerLeft,
-                                        child: Text(
-                                          '${type.label} · ${group.length} 集',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: BTTypography.bodyStrong(
-                                            context,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(height: gap),
-                                  ],
-                                  Wrap(
-                                    spacing: gap,
-                                    runSpacing: gap,
-                                    children: [
-                                      for (var episode in group)
-                                        SizedBox(
-                                          width: width,
-                                          height: tileExtent,
-                                          child: _buildEpisodeChoice(
-                                            episode,
-                                            numbers[episode.id]!,
-                                            selected,
-                                            currentEpisode,
-                                            linked,
-                                            numberStyle,
-                                            enabled: enabled,
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ],
+                            for (var episode in group)
+                              ConstrainedBox(
+                                key: episode.id == selected
+                                    ? selectedKey
+                                    : null,
+                                constraints: BoxConstraints(
+                                  minWidth: minWidth,
+                                  minHeight: tileExtent,
+                                ),
+                                child: _buildEpisodeChoice(
+                                  episode,
+                                  numbers[episode.id]!,
+                                  selected,
+                                  currentEpisode,
+                                  linked,
+                                  numberStyle,
+                                  enabled: enabled,
+                                ),
                               ),
                           ],
                         ),
-                      ),
+                      ],
                     ),
-                  ],
-                );
-              },
-            ),
-          ),
-        );
-      },
+                ],
+              ),
+            );
+          },
+        ),
+      ),
     );
   }
 
@@ -580,7 +524,7 @@ extension _EpisodeFilesLayout on _SubjectEpisodeFilesDialogState {
           child: Text(
             number,
             maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            softWrap: false,
             textAlign: TextAlign.center,
             style: numberStyle.copyWith(
               color: enabled
