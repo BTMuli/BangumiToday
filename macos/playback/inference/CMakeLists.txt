@@ -29,3 +29,11 @@ set_target_properties(bt_animejanai PROPERTIES
 
 install(TARGETS bt_animejanai LIBRARY DESTINATION lib)
 install(FILES aji_macos.h DESTINATION include)
+
+# Developer-only paced input driver. Never build or install it with the app.
+add_executable(bt_aji_paced EXCLUDE_FROM_ALL paced.mm)
+target_compile_features(bt_aji_paced PRIVATE cxx_std_17)
+target_compile_options(bt_aji_paced PRIVATE -fobjc-arc -Wall -Wextra -Werror)
+target_link_libraries(bt_aji_paced PRIVATE bt_animejanai
+  "-framework Foundation" "-framework CoreVideo")
+set_target_properties(bt_aji_paced PROPERTIES OSX_ARCHITECTURES arm64)

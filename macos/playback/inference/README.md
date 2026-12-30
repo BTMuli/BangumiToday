@@ -87,6 +87,27 @@ Core ML 可以忽略 `outputBackings`；此时按返回张量的实际 strides �
 暂停、缓冲、准备期、跳转与长采样间隔不积累旧证据；模型及媒体替换清空已测能力，
 未知源帧率时不推断采样频率。Windows 保持原有倍速抽帧策略。
 
+## 严格定时供帧工具
+
+`bt_aji_paced` 只在显式指定目标时构建。它使用正式双槽接口，轮换高频、
+灰阶渐变和固定种子噪声三种 1080p NV12 输入。先预热 5 帧，再按 24 FPS
+绝对时间供帧。严格定时器合并多个到期事件时仍保留每帧的计划时间。
+工具不修改播放器供帧、选帧或 PTS。使用已校验的模型目录以及独立缓存目录。
+
+```sh
+work="$PWD/temp/macos-paced"
+models="$PWD/.dart_tool/macos_animejanai/models"
+python3 scripts/prepare_macos_animejanai.py --verify-only --output-directory "$models" &&
+cmake -S macos/playback/inference -B "$work/build" -DCMAKE_BUILD_TYPE=Release &&
+cmake --build "$work/build" --target bt_aji_paced &&
+"$work/build/bt_aji_paced" "$models" "$work/cache" 2880 > "$work/frames.csv"
+```
+
+CSV 中唤醒、提交和输出完成时间都相对于各帧的计划供帧时刻，单位为 ms。
+提交时间包含双槽背压。完成时刻由工作线程记录，排空后统一写出。
+标准错误输出中的 `late` 统计交付超过两个帧周期的数量，不能代表实际播放掉帧。
+`peak_debt_ms` 为任一连续区间内预测累计耗时减去对应帧时间预算的最大正差值。
+
 ## 无界面测量（2026-12-10）
 
 Apple M2 上使用同一合成高频 NV12 帧，原策略与后台预热 FastPrediction
