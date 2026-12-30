@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "dart": {
+      "type": "stdio",
+      "command": "D:\\Environment\\flutter\\bin\\dart.bat",
+      "args": [
+        "mcp-server",
+        "--force-roots-fallback",
+        "--enable",
+        "cli",
+        "--enable",
+        "flutter_app_lifecycle"
+      ]
+    }
+  }
+}
