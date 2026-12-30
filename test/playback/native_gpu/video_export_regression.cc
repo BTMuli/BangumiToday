@@ -6,6 +6,7 @@
 #include <thread>
 
 #include "inference/export_stats.h"
+#include "inference/inference_trace.h"
 #include "render_diagnostics.h"
 #include "video_export_cleanup.h"
 #include "video_export_stream.h"
@@ -414,7 +415,13 @@ void CheckSharedTimingDistributions() {
   auto timings = std::make_unique<PlaybackFrameTimings>();
   PlaybackRenderSample frame{};
   const auto wait = static_cast<size_t>(PlaybackRenderStage::copy_wait);
-  frame.measured[wait] = true;
+  const auto before = PlaybackRenderClock::now();
+  { ScopedPlaybackTiming timer(&frame, PlaybackRenderStage::copy_wait); }
+  const auto after = PlaybackRenderClock::now();
+  { ScopedPlaybackTiming timer(&frame, PlaybackRenderStage::prior_copy); }
+  Require(frame.measured[wait] && frame.gpu_wait_started >= before &&
+              frame.gpu_wait_started <= after,
+          "GPU wait start does not identify the completion query");
   frame.stages[wait] = 7;
   frame.gpu_polls = 3;
   frame.interval_ns = 41'666'667;
@@ -457,17 +464,78 @@ void CheckInferenceGenerations() {
   for (bool is_offline : {false, true}) {
     auto* times = is_offline ? offline.timings() : playback.timings();
     times->BeginPipeline(is_offline);
+    sample.execution = FramePipeline::Timing::Execution::kCudaGraph;
+    sample.skipped_pending_measurement = false;
     times->Record(sample);
+    sample.execution = FramePipeline::Timing::Execution::kEnqueue;
+    sample.skipped_pending_measurement = true;
     times->Record(sample);
-    Require(times->submit.count() == 2 && times->inference.count() == 1,
+    Require(times->submit.count() == 2 && times->inference.count() == 1 &&
+                times->graph_frames == 1 && times->enqueue_frames == 1 &&
+                times->pending_skips == 1,
             "Repeated GPU timing counted as another measured frame");
     times->BeginPipeline(is_offline);
+    sample.execution = FramePipeline::Timing::Execution::kDirectML;
+    sample.skipped_pending_measurement = false;
     times->Record(sample);
     Require(times->generation == 2 &&
+                times->graph_frames == (is_offline ? 1u : 0u) &&
+                times->enqueue_frames == (is_offline ? 1u : 0u) &&
+                times->pending_skips == (is_offline ? 1u : 0u) &&
                 times->submit.count() == (is_offline ? 3u : 1u) &&
                 times->inference.count() == (is_offline ? 2u : 1u),
             "Pipeline generation reset or offline accumulation incorrect");
   }
+}
+
+void CheckInferenceTrace() {
+  bangumi::inference::InferenceTrace trace;
+  std::ostringstream out;
+  trace.Write(out, 1, 1);
+  Require(out.str().find("traceCompleted=0\ntraceMissed=0\ninferenceTrace=\n") !=
+              std::string::npos, "An unresolved event produced a timing");
+  // The next submission threw before recording its end event. The first
+  // event is still pending and must not be counted as another miss.
+  out.str("");
+  trace.Write(out, 2, 1);
+  Require(out.str() == "traceSubmitted=2\ntraceCompleted=0\ntraceMissed=1\n"
+                       "inferenceTrace=\n",
+          "An interrupted submission was left in flight");
+  out.str("");
+  trace.Write(out, 2, 0);
+  Require(out.str().find("traceCompleted=0\ntraceMissed=2\n") !=
+              std::string::npos, "Unrecoverable events were left in flight");
+  for (uint64_t i = 1; i <= 100; ++i) {
+    if (i != 70) trace.Add({i, 1000, 42000, 1.25f, 31.5f, i % 2 == 0});
+  }
+  out.str("");
+  trace.Write(out, 101, 1);
+  out << 1.5;
+  const auto text = out.str();
+  Require(text.find("traceSubmitted=101\ntraceCompleted=99\ntraceMissed=1\n"
+                    "inferenceTrace=4,1000,42000,1.2500,31.5000,1;5,") == 0 &&
+              text.find(";70,") == std::string::npos &&
+              text.find(";99,1000,42000,1.2500,31.5000,0;100,1000,42000,"
+                        "1.2500,31.5000,1\n1.5") != std::string::npos,
+          "Trace lost submission identity, ordering or stream precision");
+
+  bangumi::inference::FilterTrace filter;
+  filter.Reset();
+  for (int i = 0; i < 511; ++i) filter.Add({'P', i, i, i, 5, 0});
+  filter.Add({'I', 520, 523, 650, 6, 62});
+  filter.Add({'W', 651, 658, 670, 6, 42});
+  out.str("");
+  filter.Write(out);
+  Require(out.str().find("filterCalls=513\n"
+                         "filterTrace=2,P,1,1,1,5,0;") == 0 &&
+              out.str().find(";512,I,520,523,650,6,62;513,W,651,658,670,6,42\n")
+                  != std::string::npos,
+          "Filter trace lost poll order or the older wait ticket");
+  filter.Reset();
+  out.str("");
+  filter.Write(out);
+  Require(out.str() == "filterCalls=0\nfilterTrace=\n",
+          "Filter trace crossed a pipeline generation");
 }
 
 void CheckTiming() {
@@ -517,6 +585,7 @@ int main() try {
   CheckTiming();
   CheckSharedTimingDistributions();
   CheckInferenceGenerations();
+  CheckInferenceTrace();
   std::cout << "PASS: frame stream, cleanup, cancellation, JaNai and TensorRT statistics\n";
   return 0;
 } catch (const std::exception& e) {

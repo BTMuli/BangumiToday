@@ -6,10 +6,12 @@
 #include <iostream>
 #include <iterator>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "inference/inference_trace.h"
 #include "inference/stats_writer.h"
 
 namespace {
@@ -81,17 +83,36 @@ void CheckForcedWrite() {
 
 void CheckFile() {
   const auto file = std::filesystem::current_path() / L"状态-writer.stats";
+  auto trace_file = file;
+  trace_file += L".trace";
   const std::string text = "schemaVersion=1\nreason=中文诊断\n";
+  bangumi::inference::FilterTrace filter;
+  for (int64_t i = 0; i < 512; ++i) {
+    const auto t = 123456789012LL + i;
+    filter.Add({'P', t, t, t, 42, 0});
+  }
+  std::ostringstream trace;
+  filter.Write(trace);
+  Require(trace.str().size() > 16384, "Trace must exceed the player limit");
   {
     PlaybackStatsWriter writer;
     writer.Publish(file, "obsolete", true);
+    Require(!std::filesystem::exists(trace_file),
+            "Normal playback created a trace");
     for (int i = 0; i < 100; ++i) writer.Publish(file, text, false);
+    writer.Publish(file, text, false, trace.str());
   }
   std::ifstream stream(file, std::ios::binary);
   const std::string actual{std::istreambuf_iterator<char>(stream),
                            std::istreambuf_iterator<char>()};
   stream.close();
   std::filesystem::remove(file);
+  std::ifstream timeline(trace_file, std::ios::binary);
+  const std::string recorded{std::istreambuf_iterator<char>(timeline),
+                             std::istreambuf_iterator<char>()};
+  timeline.close();
+  std::filesystem::remove(trace_file);
+  Require(recorded == trace.str(), "Large trace was lost or truncated");
   auto temporary = file;
   temporary += L".tmp";
   Require(actual == text, "Final UTF-8 snapshot was not drained atomically");
