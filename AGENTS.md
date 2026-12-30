@@ -24,6 +24,7 @@
 
 ## Tests
 
+- Only write or run tests needed for the task. Run each necessary test as few times as needed and stop once the result is clear. Rerun only when there is a specific reason, such as an inconclusive result or a relevant code change.
 - When one-off verification requires temporary scripts, standalone test harnesses, or small builds, create a new purpose-named subdirectory under the project-root `temp/` directory (for example, `temp/rss-parser-check/`). Keep all related scripts, source files, fixtures, build configurations, intermediate files, and outputs inside that subdirectory.
 - For logic that needs ongoing maintenance against real-world data, such as episode matching, keep functional regression tests and their required fixtures and helpers under the project-root `test/` directory, organized by feature or purpose. Retain these files after verification; they may be included with related changes when the user requests a commit and are exempt from the temporary-file cleanup rules below.
 - One-off test files written while implementing a change are throwaway verification aids. After the feature or fix has been verified, delete them before creating the commit that delivers the change.
