@@ -32,6 +32,7 @@ class PlaybackFrameScheduler {
   bool ShouldSkip(const PlaybackFrameInfo& frame, int64_t now_ns, bool force,
                   bool first_frame) {
     if (first_frame) Reset();
+    requires_progress_ = false;
     if (!IsTimed(frame)) {
       consecutive_skips_ = 0;
       return false;
@@ -51,6 +52,7 @@ class PlaybackFrameScheduler {
       ++consecutive_skips_;
       return true;
     }
+    requires_progress_ = overdue && consecutive_skips_ >= kMaxConsecutiveSkips;
     // Always make progress even when every frame misses its deadline. Redraws,
     // first frames and forced output changes must still publish a real image.
     consecutive_skips_ = 0;
@@ -58,6 +60,7 @@ class PlaybackFrameScheduler {
   }
 
   uint64_t generation() const { return generation_; }
+  bool requires_progress() const { return requires_progress_; }
   void Invalidate() { Reset(); }
 
   // Only completed, timed renders teach the estimate. The synchronous
@@ -100,6 +103,7 @@ class PlaybackFrameScheduler {
     previous_delta_ns_ = last_delta_ns_ = 0;
     render_ns_ = 0;
     consecutive_skips_ = 0;
+    requires_progress_ = false;
   }
 
   static bool Similar(int64_t delta, int64_t reference) {
@@ -142,10 +146,41 @@ class PlaybackFrameScheduler {
   int64_t last_delta_ns_ = 0;
   double render_ns_ = 0;
   unsigned consecutive_skips_ = 0;
+  bool requires_progress_ = false;
   uint64_t generation_ = 0;
 };
 
-// Avoid adding a timer wake to the cheap synchronous path. Enter only after
+// Completed frames use the same clock as mpv's audio-timed VO. A frame
+// should never be exposed before its target; an expired frame can be dropped
+// only when a newer due frame exists, with a progress guard against starvation.
+class PlaybackPublicationPolicy {
+ public:
+  // Keep the wake bounded if a seek or rate change invalidates its target.
+  static constexpr int64_t kMaxDeadlineWakeNs = 20'000'000;
+  static int64_t WaitNs(int64_t target_ns, int64_t now_ns) {
+    return target_ns > now_ns ? target_ns - now_ns : 0;
+  }
+
+  bool ShouldDiscard(int64_t target_ns, int64_t interval_ns, int64_t now_ns,
+                     bool newer_due, bool protected_frame) {
+    if (!protected_frame && newer_due && target_ns > 0 && interval_ns > 0 &&
+        now_ns > target_ns && now_ns - target_ns >= interval_ns &&
+        consecutive_discards_ < kMaxConsecutiveDiscards) {
+      ++consecutive_discards_;
+      return true;
+    }
+    Reset();
+    return false;
+  }
+
+  void Reset() { consecutive_discards_ = 0; }
+
+ private:
+  static constexpr unsigned kMaxConsecutiveDiscards = 2;
+  unsigned consecutive_discards_ = 0;
+};
+
+// Avoid multiple in-flight GPU frames on the cheap synchronous path. Enter only after
 // sustained waits consume at least half a frame period (and at least 4 ms).
 // Exit after a longer recovery streak; cadence changes start in sync mode.
 class PlaybackAsyncPublicationPolicy {

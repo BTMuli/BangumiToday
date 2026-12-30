@@ -134,6 +134,9 @@ class D3D11SurfaceManager {
   bool SupportsAsync() const { return max_in_flight_ == kMaxInFlight; }
   bool HasCapacity() const { return pending_count_ < max_in_flight_; }
   bool HasPending() const { return pending_count_ != 0; }
+  int64_t PendingTargetTime() const {
+    return HasPending() ? slots_[head_].sample.target_time_ns : 0;
+  }
 
   // The caller retains its frame's accounting in this slot until completion.
   // Queries and targets are never reused while the GPU owns them.

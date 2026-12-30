@@ -86,6 +86,8 @@ void CheckRenderCostAndOverload() {
             "Severely overdue frames were not skipped");
   Require(!overloaded.Next(k30Fps, 100'000'000, 50),
           "The maximum skip burst stopped making progress");
+  Require(overloaded.scheduler.requires_progress(),
+          "A forced progress frame was not protected at publication");
   Require(overloaded.Next(k30Fps, 100'000'000, 50),
           "Skipping did not resume after the progress frame");
 
@@ -288,6 +290,39 @@ void CheckDeferredCompletions() {
           "Seek accepted an old completion");
 }
 
+void CheckTimedPublication() {
+  constexpr int64_t target = 1'000'000'000;
+  PlaybackPublicationPolicy policy;
+  Require(policy.WaitNs(target, target - 50'000'000) == 50'000'000,
+          "Early GPU completion was not held to the target");
+  Require(policy.WaitNs(target, target) == 0 &&
+              policy.WaitNs(target, target + 1'000'000) == 0,
+          "Due or late frames were held again");
+  Require(!policy.ShouldDiscard(target, k24Fps, target + k24Fps - 1,
+                                true, false),
+          "A useful slightly late frame was discarded");
+  Require(!policy.ShouldDiscard(target, k24Fps, target + 220'000'000,
+                                false, false),
+          "The only available final frame was discarded");
+  Require(!policy.ShouldDiscard(target, k24Fps, target + 220'000'000,
+                                true, true),
+          "A first, redraw or forced progress frame was discarded");
+  Require(!policy.ShouldDiscard(target, 0, target + 220'000'000, true, false),
+          "Unknown cadence was treated as expired");
+  for (int i = 0; i < 2; ++i)
+    Require(policy.ShouldDiscard(target, k24Fps, target + 220'000'000,
+                                 true, false),
+            "A severely expired frame with a newer due frame was retained");
+  Require(!policy.ShouldDiscard(target, k24Fps, target + 220'000'000,
+                                true, false),
+          "Completed-frame discards starved playback");
+  Require(policy.ShouldDiscard(target, k24Fps, target + k24Fps, true, false),
+          "Discarding did not resume after progress");
+  policy.Reset();
+  Require(policy.ShouldDiscard(target, k24Fps, target + k24Fps, true, false),
+          "A discontinuity retained the old discard count");
+}
+
 void CheckAdaptivePublication() {
   PlaybackAsyncPublicationPolicy policy;
   const uint64_t generation = 3;
@@ -355,6 +390,7 @@ int main() {
     CheckInactiveGpuScheduling();
     CheckProtectedFramesAndInvalidSamples();
     CheckDeferredCompletions();
+    CheckTimedPublication();
     CheckAdaptivePublication();
     CheckCompletionWakes();
     std::cout << "PASS: ordinary playback jitter, render budgets, overload "

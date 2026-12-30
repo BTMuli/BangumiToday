@@ -122,8 +122,10 @@ class VideoOutput {
   void InitializeD3D11Async();
   void CloseD3D11Async();
   bool ReadD3D11Events();
-  bool ArmD3D11Completion();
+  bool ArmD3D11Completion(int64_t delay_ns = 2'000'000);
   void PollD3D11Frames(bool block = false);
+  void PublishD3D11Ready();
+  void InvalidateD3D11Ready();
   void RenderNativeTarget(ID3D11Texture2D* target);
   void StoreGpuFrame(PlaybackRenderSample* sample);
   void PublishFrame(PlaybackRenderSample* sample);
@@ -216,10 +218,18 @@ class VideoOutput {
   HANDLE d3d11_completion_timer_ = nullptr;
   PTP_WAIT d3d11_completion_wait_ = nullptr;
   std::atomic<bool> d3d11_completion_armed_{false};
+  // A completed immutable surface remains the manager's published resource
+  // until it is handed to Flutter or superseded. Only the worker owns it.
+  std::optional<D3D11SurfaceManager::Completion> d3d11_ready_;
+  PlaybackPublicationPolicy d3d11_publication_policy_;
+  std::optional<bool> d3d11_paused_;
+  std::optional<double> d3d11_speed_;
+  bool d3d11_clocked_ = false;
   bool d3d11_async_enabled_ = false;
   bool d3d11_async_forced_ = false;
   PlaybackAsyncPublicationPolicy d3d11_async_policy_;
   uint64_t d3d11_superseded_ = 0;
+  uint64_t d3d11_expired_ = 0;  // Subset of superseded: expired at publication.
   bool d3d11_seeking_ = false;
   bool d3d11_barrier_ = true;
   uint64_t d3d11_generation_ = 0;

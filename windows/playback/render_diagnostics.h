@@ -66,6 +66,7 @@ struct PlaybackRenderSample {
   double output_lateness_ms = 0;
   const char* failed_stage = nullptr;
   bool force = false;
+  bool protect_publication = false;
 };
 
 // Records partial work during exception unwinding as well as successful calls.
