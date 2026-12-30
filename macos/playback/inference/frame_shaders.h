@@ -13,7 +13,7 @@ struct FrameParams {
   uint width;
   uint height;
   uint ten_bit;
-  uint reserved;
+  uint phase_pitch;
   float chroma_x;
   float chroma_y;
 };
@@ -141,6 +141,31 @@ kernel void bt_rgb_to_yuv_staging(device const half* rgb [[buffer(0)]],
   float3 c = rgb_at(rgb, origin + uint2(0, 1), width, height);
   float3 d = rgb_at(rgb, origin + uint2(1, 1), width, height);
   write_yuv(a, b, c, d, f, luma, chroma, p);
+}
+
+// One work item reconstructs a 4x4 CRD tile. Each 2x2 quadrant keeps the
+// existing BT.709 rounding and chroma accumulation order.
+kernel void bt_crd4_to_yuv(device const half* rgb [[buffer(0)]],
+                           constant FrameParams& f [[buffer(1)]],
+                           texture2d<float, access::write> luma [[texture(0)]],
+                           texture2d<float, access::write> chroma [[texture(1)]],
+                           uint2 p [[thread_position_in_grid]]) {
+  if (p.x >= f.width / 2 || p.y >= f.height / 2) return;
+  uint plane = f.phase_pitch * (f.height / 2);
+  uint base = p.y * f.phase_pitch + p.x;
+  #pragma unroll
+  for (uint q = 0; q < 4; ++q) {
+    uint2 quadrant = uint2(q & 1, q >> 1);
+    uint first = base + (quadrant.x * 2 + quadrant.y * 8) * plane;
+    float3 v[4];
+    #pragma unroll
+    for (uint k = 0; k < 4; ++k) {
+      uint at = first + ((k & 1) + (k >> 1) * 4) * plane;
+      float3 pixel = float3(rgb[at], rgb[at + 16 * plane], rgb[at + 32 * plane]);
+      v[k] = select(float3(0), clamp(pixel, 0.0f, 1.0f), isfinite(pixel));
+    }
+    write_yuv(v[0], v[1], v[2], v[3], f, luma, chroma, p * 2 + quadrant);
+  }
 }
 )metal";
 

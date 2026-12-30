@@ -23,7 +23,8 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-CONVERSION_VERSION = "native-pixel-rearrange-v2"
+LEGACY_VERSION = "native-pixel-rearrange-v2"
+CONVERSION_VERSION = "metal-crd4-v3"
 MINIMUM_MACOS = "15.0"
 TOOL_VERSIONS = {
     "coremltools": "9.0",
@@ -270,7 +271,7 @@ configuration.computeUnits = .all
 configuration.allowLowPrecisionAccumulationOnGPU = false
 let model = try MLModel(contentsOf: compiled, configuration: configuration)
 let inputShape = [1, 3, height, width]
-let outputShape = [1, 3, height * 2, width * 2]
+let outputShape = [1, 48, height / 2, width / 2]
 func validate(_ descriptions: [String: MLFeatureDescription], _ name: String, _ shape: [Int]) throws {
     guard descriptions.count == 1, let constraint = descriptions[name]?.multiArrayConstraint,
           constraint.dataType == .float16, constraint.shape.map({ $0.intValue }) == shape else {
@@ -288,7 +289,7 @@ let features = try MLDictionaryFeatureProvider(dictionary: ["input": MLFeatureVa
 let prediction = try model.prediction(from: features)
 guard let output = prediction.featureValue(for: "output")?.multiArrayValue,
       output.dataType == .float16, output.shape.map({ $0.intValue }) == outputShape,
-      output.strides.map({ $0.intValue }) == [3 * height * width * 4, height * width * 4, width * 2, 1] else {
+      output.strides.map({ $0.intValue }) == [12 * height * width, height * width / 4, width / 2, 1] else {
     fatalError("Unexpected native output layout")
 }
 try Data(bytes: output.dataPointer, count: output.count * 2)
@@ -405,7 +406,12 @@ def export_package(
     actual = np.fromfile(output_path, dtype=np.float16)
     if actual.size != expected.size:
         raise ValueError("Native Core ML output has the wrong size")
-    actual = actual.reshape(expected.shape)
+    # Reconstruct the exact Metal CRD indexing before comparing with ONNX.
+    actual = (
+        actual.reshape(1, 3, 4, 4, height // 2, width // 2)
+        .transpose(0, 1, 4, 2, 5, 3)
+        .reshape(expected.shape)
+    )
     difference = np.abs(actual.astype(np.float32) - expected.astype(np.float32))
     if not np.isfinite(actual).all() or not np.allclose(
         actual, expected, rtol=1e-3, atol=1e-3
@@ -437,7 +443,7 @@ def verify_prepared(output: Path, lock: dict) -> dict:
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
     if (
         manifest.get("schemaVersion") != 1
-        or manifest.get("conversionVersion") != CONVERSION_VERSION
+        or manifest.get("conversionVersion") not in (LEGACY_VERSION, CONVERSION_VERSION)
     ):
         raise ValueError("Prepared model schema or conversion version differs")
     if manifest.get("minimumMacOS") != MINIMUM_MACOS:
@@ -527,7 +533,11 @@ def prepare(lock_path: Path, output: Path, work: Path, cache: Path) -> None:
     lock = json.loads(lock_path.read_text(encoding="utf-8"))
     entries = locked_entries(lock)
     if output.exists():
-        verify_prepared(output, lock)
+        if verify_prepared(output, lock)["conversionVersion"] != CONVERSION_VERSION:
+            raise ValueError(
+                "Existing v2 models still support playback. Use a new --output-directory "
+                "for Metal CRD4 models, or move the verified v2 directory aside."
+            )
         print(f"Reusing verified Core ML models: {output}", flush=True)
         return
     work.mkdir(parents=True, exist_ok=True)
@@ -547,7 +557,7 @@ def prepare(lock_path: Path, output: Path, work: Path, cache: Path) -> None:
             "Changes: fixed RGB input dimensions and replaced PixelUnshuffle's\n"
             "six-dimensional reshape with equivalent four-dimensional reshapes\n"
             "for ONNX Runtime export, then used native MIL pixel_unshuffle(2)\n"
-            "and CRD pixel_shuffle(4) and removed two identity output slices.\n"
+            "and moved CRD pixel_shuffle(4) to Metal, removing two identity slices.\n"
             "Learned weights are unchanged. Exported by ONNX Runtime 1.24.4;\n"
             "model protobuf rearranged using coremltools 9.0.\n",
             encoding="utf-8",

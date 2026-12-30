@@ -6,6 +6,7 @@
 #import <CoreML/CoreML.h>
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <IOSurface/IOSurface.h>
 
 #include <algorithm>
 #include <chrono>
@@ -76,7 +77,7 @@ struct FrameParams {
   uint32_t width;
   uint32_t height;
   uint32_t ten_bit;
-  uint32_t reserved = 0;
+  uint32_t phase_pitch = 0;
   float chroma_x = 0;
   float chroma_y = 0.5f;
 };
@@ -253,7 +254,12 @@ struct bt_aji_macos_context {
   CFHandle<CVPixelBufferRef> output_tensor;
   CFHandle<CVMetalTextureRef> input_tensor_texture;
   CFHandle<CVMetalTextureRef> output_tensor_texture;
-  // Allocated only when Core ML declines the IOSurface output backing.
+  // A 48-plane output exceeds the Metal texture height limit. Access its
+  // IOSurface through a shared buffer, retaining the pixel buffer above.
+  bool crd4 = false;
+  uint32_t output_cols = 0, output_rows = 0, output_channels = 0;
+  id<MTLBuffer> phase_buffer;
+  // Used if the model or Metal declines the shared backing.
   id<MTLBuffer> output_buffer;
   MLMultiArray* input_array;
   MLMultiArray* output_array;
@@ -295,59 +301,6 @@ struct bt_aji_macos_context {
     queue = [device newCommandQueue];
     if (!queue) return Fail(BT_AJI_MACOS_GPU_ERROR, @"Cannot create Metal queue");
     NSError* error = nil;
-    MTLCompileOptions* options = [MTLCompileOptions new];
-    options.languageVersion = MTLLanguageVersion2_4;
-    id<MTLLibrary> library = [device newLibraryWithSource:
-        [NSString stringWithUTF8String:kBtAjiFrameShaders]
-                                                options:options error:&error];
-    if (!library)
-      return Fail(BT_AJI_MACOS_GPU_ERROR,
-                  ErrorText(error, @"Cannot compile Metal frame converters"));
-    input_pipeline = [device newComputePipelineStateWithFunction:
-        [library newFunctionWithName:@"bt_yuv_to_rgb"] error:&error];
-    output_pipeline = [device newComputePipelineStateWithFunction:
-        [library newFunctionWithName:@"bt_rgb_to_yuv"] error:&error];
-    staging_output_pipeline = [device newComputePipelineStateWithFunction:
-        [library newFunctionWithName:@"bt_rgb_to_yuv_staging"] error:&error];
-    if (!input_pipeline || !output_pipeline || !staging_output_pipeline)
-      return Fail(BT_AJI_MACOS_GPU_ERROR,
-                  ErrorText(error, @"Cannot create Metal conversion pipelines"));
-    if (CVMetalTextureCacheCreate(kCFAllocatorDefault, nullptr, device, nullptr,
-                                 texture_cache.put()) != kCVReturnSuccess)
-      return Fail(BT_AJI_MACOS_GPU_ERROR, @"Cannot create Core Video Metal cache");
-    const size_t input_bytes = static_cast<size_t>(width) * height * 3 * 2;
-    const size_t output_bytes = input_bytes * 4;
-    // Reserve room for a possible shared output fallback and P010 output pool,
-    // even when Core ML writes directly to the output tensor IOSurface.
-    const uint64_t pool_bytes =
-        static_cast<uint64_t>(width) * height * 4 * 3 * pool_limit;
-    const uint64_t budget = input_bytes + output_bytes * 2 + pool_bytes;
-    if (budget > device.recommendedMaxWorkingSetSize / 2)
-      return Fail(BT_AJI_MACOS_RESOURCE_LIMIT, @"Frame buffers exceed Metal budget");
-    int tensor_result = MakeTensor(width, height, true, &input_tensor,
-                                   &input_tensor_texture);
-    if (tensor_result != BT_AJI_MACOS_OK) return tensor_result;
-    tensor_result = MakeTensor(width * 2, height * 2, false, &output_tensor,
-                               &output_tensor_texture);
-    if (tensor_result != BT_AJI_MACOS_OK) return tensor_result;
-    const uint64_t actual_budget =
-        static_cast<uint64_t>(CVPixelBufferGetDataSize(input_tensor.get())) +
-        CVPixelBufferGetDataSize(output_tensor.get()) + output_bytes + pool_bytes;
-    if (actual_budget > device.recommendedMaxWorkingSetSize / 2)
-      return Fail(BT_AJI_MACOS_RESOURCE_LIMIT, @"Padded tensor storage exceeds Metal budget");
-    input_array = [[MLMultiArray alloc] initWithPixelBuffer:input_tensor.get()
-                                                   shape:Shape(width, height)];
-    output_array = [[MLMultiArray alloc] initWithPixelBuffer:output_tensor.get()
-                                                    shape:Shape(width * 2, height * 2)];
-    if (!input_array || !output_array ||
-        input_array.dataType != MLMultiArrayDataTypeFloat16 ||
-        output_array.dataType != MLMultiArrayDataTypeFloat16 ||
-        !ShapeMatches(input_array.shape, Shape(width, height)) ||
-        !ShapeMatches(output_array.shape, Shape(width * 2, height * 2)) ||
-        !ShapeMatches(input_array.strides, TensorStrides(input_tensor.get(), height)) ||
-        !ShapeMatches(output_array.strides,
-                      TensorStrides(output_tensor.get(), height * 2)))
-      return Fail(BT_AJI_MACOS_MODEL_ERROR, @"Invalid IOSurface FP16 tensor layout");
     prepared = std::move(reuse);
     if (!prepared) {
       NSString* failure = nil;
@@ -379,10 +332,19 @@ struct bt_aji_macos_context {
       prepared->height = height;
     }
     // MLModel is used on one thread at a time, including description access.
-    std::lock_guard<std::mutex> model_lock(prepared->mutex);
-    MLModelDescription* description = prepared->model.modelDescription;
+    MLModelDescription* description;
+    {
+      std::lock_guard<std::mutex> model_lock(prepared->mutex);
+      description = prepared->model.modelDescription;
+    }
     MLFeatureDescription* input = description.inputDescriptionsByName[input_name];
     MLFeatureDescription* output = description.outputDescriptionsByName[output_name];
+    NSArray<NSNumber*>* phases = @[@1, @48, @(height / 2), @(width / 2)];
+    crd4 = ShapeMatches(output.multiArrayConstraint.shape, phases);
+    output_cols = crd4 ? width / 2 : width * 2;
+    output_rows = crd4 ? height / 2 : height * 2;
+    output_channels = crd4 ? 48 : 3;
+    NSArray<NSNumber*>* output_shape = crd4 ? phases : Shape(output_cols, output_rows);
     if (description.inputDescriptionsByName.count != 1 ||
         description.outputDescriptionsByName.count != 1 ||
         input.type != MLFeatureTypeMultiArray ||
@@ -390,9 +352,74 @@ struct bt_aji_macos_context {
         input.multiArrayConstraint.dataType != MLMultiArrayDataTypeFloat16 ||
         output.multiArrayConstraint.dataType != MLMultiArrayDataTypeFloat16 ||
         !ShapeMatches(input.multiArrayConstraint.shape, Shape(width, height)) ||
-        !ShapeMatches(output.multiArrayConstraint.shape, Shape(width * 2, height * 2)))
+        !ShapeMatches(output.multiArrayConstraint.shape, output_shape))
       return Fail(BT_AJI_MACOS_MODEL_ERROR,
                   @"Model must have exact FP16 NCHW input and fixed 2x output");
+    MTLCompileOptions* options = [MTLCompileOptions new];
+    options.languageVersion = MTLLanguageVersion2_4;
+    id<MTLLibrary> library = [device newLibraryWithSource:
+        [NSString stringWithUTF8String:kBtAjiFrameShaders]
+                                                options:options error:&error];
+    if (!library)
+      return Fail(BT_AJI_MACOS_GPU_ERROR,
+                  ErrorText(error, @"Cannot compile Metal frame converters"));
+    input_pipeline = [device newComputePipelineStateWithFunction:
+        [library newFunctionWithName:@"bt_yuv_to_rgb"] error:&error];
+    NSString* kernel = crd4 ? @"bt_crd4_to_yuv" : @"bt_rgb_to_yuv";
+    output_pipeline = [device newComputePipelineStateWithFunction:
+        [library newFunctionWithName:kernel] error:&error];
+    staging_output_pipeline = [device newComputePipelineStateWithFunction:
+        [library newFunctionWithName:@"bt_rgb_to_yuv_staging"] error:&error];
+    if (!input_pipeline || !output_pipeline || !staging_output_pipeline)
+      return Fail(BT_AJI_MACOS_GPU_ERROR,
+                  ErrorText(error, @"Cannot create Metal conversion pipelines"));
+    if (CVMetalTextureCacheCreate(kCFAllocatorDefault, nullptr, device, nullptr,
+                                 texture_cache.put()) != kCVReturnSuccess)
+      return Fail(BT_AJI_MACOS_GPU_ERROR, @"Cannot create Core Video Metal cache");
+    const size_t input_bytes = static_cast<size_t>(width) * height * 3 * 2;
+    const size_t output_bytes = input_bytes * 4;
+    // Reserve room for a possible shared output fallback and P010 output pool,
+    // even when Core ML writes directly to the output tensor IOSurface.
+    const uint64_t pool_bytes =
+        static_cast<uint64_t>(width) * height * 4 * 3 * pool_limit;
+    const uint64_t budget = input_bytes + output_bytes * 2 + pool_bytes;
+    if (budget > device.recommendedMaxWorkingSetSize / 2)
+      return Fail(BT_AJI_MACOS_RESOURCE_LIMIT, @"Frame buffers exceed Metal budget");
+    int tensor_result = MakeTensor(width, height, true, &input_tensor,
+                                   &input_tensor_texture);
+    if (tensor_result != BT_AJI_MACOS_OK) return tensor_result;
+    tensor_result = MakeTensor(output_cols, output_rows, false, &output_tensor,
+                               crd4 ? nullptr : &output_tensor_texture);
+    if (tensor_result != BT_AJI_MACOS_OK) return tensor_result;
+    const uint64_t actual_budget =
+        static_cast<uint64_t>(CVPixelBufferGetDataSize(input_tensor.get())) +
+        CVPixelBufferGetDataSize(output_tensor.get()) + output_bytes + pool_bytes;
+    if (actual_budget > device.recommendedMaxWorkingSetSize / 2)
+      return Fail(BT_AJI_MACOS_RESOURCE_LIMIT, @"Padded tensor storage exceeds Metal budget");
+    if (crd4) {
+      IOSurfaceRef surface = CVPixelBufferGetIOSurface(output_tensor.get());
+      void* base = IOSurfaceGetBaseAddress(surface);
+      size_t length = IOSurfaceGetAllocSize(surface);
+      size_t page = getpagesize();
+      if (base && reinterpret_cast<uintptr_t>(base) % page == 0 &&
+          length % page == 0 && length >= CVPixelBufferGetDataSize(output_tensor.get())) {
+        phase_buffer = [device newBufferWithBytesNoCopy:base length:length
+                             options:MTLResourceStorageModeShared deallocator:nil];
+      }
+    }
+    input_array = [[MLMultiArray alloc] initWithPixelBuffer:input_tensor.get()
+                                                   shape:Shape(width, height)];
+    output_array = [[MLMultiArray alloc] initWithPixelBuffer:output_tensor.get()
+                                                    shape:output_shape];
+    if (!input_array || !output_array ||
+        input_array.dataType != MLMultiArrayDataTypeFloat16 ||
+        output_array.dataType != MLMultiArrayDataTypeFloat16 ||
+        !ShapeMatches(input_array.shape, Shape(width, height)) ||
+        !ShapeMatches(output_array.shape, output_shape) ||
+        !ShapeMatches(input_array.strides, TensorStrides(input_tensor.get(), height)) ||
+        !ShapeMatches(output_array.strides,
+                      TensorStrides(output_tensor.get(), output_rows, output_channels)))
+      return Fail(BT_AJI_MACOS_MODEL_ERROR, @"Invalid IOSurface FP16 tensor layout");
     features = [[MLDictionaryFeatureProvider alloc]
         initWithDictionary:@{input_name: [MLFeatureValue featureValueWithMultiArray:input_array]}
                      error:&error];
@@ -471,11 +498,12 @@ struct bt_aji_macos_context {
     return BT_AJI_MACOS_OK;
   }
 
-  static NSArray<NSNumber*>* TensorStrides(CVPixelBufferRef pixel, uint32_t h) {
+  static NSArray<NSNumber*>* TensorStrides(CVPixelBufferRef pixel, uint32_t h,
+                                          uint32_t channels = 3) {
     // CVPixelBuffer row bytes can include padding. CoreVideo's texture view
     // hides that pitch, while MLMultiArray must describe the same storage.
     const uint64_t row = CVPixelBufferGetBytesPerRow(pixel) / sizeof(uint16_t);
-    return @[@(3ull * row * h), @(row * h), @(row), @1];
+    return @[@(channels * row * h), @(row * h), @(row), @1];
   }
 
   int MakeTensor(uint32_t w, uint32_t h, bool write,
@@ -485,24 +513,26 @@ struct bt_aji_macos_context {
       (__bridge NSString*)kCVPixelBufferMetalCompatibilityKey: @YES,
       (__bridge NSString*)kCVPixelBufferIOSurfacePropertiesKey: @{},
     };
-    CVReturn result = CVPixelBufferCreate(kCFAllocatorDefault, w, h * 3,
+    const size_t rows = h * (write ? 3 : output_channels);
+    CVReturn result = CVPixelBufferCreate(kCFAllocatorDefault, w, rows,
         kCVPixelFormatType_OneComponent16Half,
         (__bridge CFDictionaryRef)attributes, pixel->put());
     if (result != kCVReturnSuccess || !pixel->get() ||
         !CVPixelBufferGetIOSurface(pixel->get()) ||
         CVPixelBufferIsPlanar(pixel->get()) ||
         CVPixelBufferGetWidth(pixel->get()) != w ||
-        CVPixelBufferGetHeight(pixel->get()) != h * 3 ||
+        CVPixelBufferGetHeight(pixel->get()) != rows ||
         CVPixelBufferGetBytesPerRow(pixel->get()) < static_cast<size_t>(w) * 2 ||
         CVPixelBufferGetBytesPerRow(pixel->get()) % sizeof(uint16_t) ||
         CVPixelBufferGetDataSize(pixel->get()) <
-            CVPixelBufferGetBytesPerRow(pixel->get()) * h * 3)
+            CVPixelBufferGetBytesPerRow(pixel->get()) * rows)
       return Fail(BT_AJI_MACOS_RESOURCE_LIMIT, @"Cannot allocate FP16 tensor IOSurface");
+    if (!texture) return BT_AJI_MACOS_OK;
     NSDictionary* usage = @{(__bridge NSString*)kCVMetalTextureUsage:
         @(write ? MTLTextureUsageShaderWrite : MTLTextureUsageShaderRead)};
     result = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault,
         texture_cache.get(), pixel->get(), (__bridge CFDictionaryRef)usage,
-        MTLPixelFormatR16Float, w, h * 3, 0, texture->put());
+        MTLPixelFormatR16Float, w, rows, 0, texture->put());
     if (result != kCVReturnSuccess || !texture->get() ||
         !CVMetalTextureGetTexture(texture->get()))
       return Fail(BT_AJI_MACOS_GPU_ERROR, @"Cannot map FP16 tensor IOSurface");
@@ -520,21 +550,29 @@ struct bt_aji_macos_context {
     id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
     if (!commands || !encoder)
       return Fail(BT_AJI_MACOS_GPU_ERROR, @"Cannot encode Metal frame conversion");
-    const bool staging = !input && !status.output_backing_used;
+    const bool phases = !input && crd4;
+    const bool staging = !input && !phases && !status.output_backing_used;
+    FrameParams args = params;
     [encoder setComputePipelineState:input ? input_pipeline :
         (staging ? staging_output_pipeline : output_pipeline)];
     [encoder setTexture:CVMetalTextureGetTexture(y.get()) atIndex:0];
     [encoder setTexture:CVMetalTextureGetTexture(uv.get()) atIndex:1];
-    if (staging) {
+    if (phases) {
+      bool direct = status.output_backing_used && phase_buffer;
+      args.phase_pitch = direct ? CVPixelBufferGetBytesPerRow(output_tensor.get()) / 2
+                                : output_cols;
+      [encoder setBuffer:(direct ? phase_buffer : output_buffer) offset:0 atIndex:0];
+    } else if (staging) {
       [encoder setBuffer:output_buffer offset:0 atIndex:0];
     } else {
       CVMetalTextureRef tensor = input ? input_tensor_texture.get()
                                        : output_tensor_texture.get();
       [encoder setTexture:CVMetalTextureGetTexture(tensor) atIndex:2];
     }
-    [encoder setBytes:&params length:sizeof(params) atIndex:1];
-    [encoder dispatchThreads:MTLSizeMake(width, height, 1)
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [encoder setBytes:&args length:sizeof(args) atIndex:1];
+    [encoder dispatchThreads:(phases ? MTLSizeMake(output_cols, output_rows, 1)
+                                     : MTLSizeMake(width, height, 1))
+       threadsPerThreadgroup:(phases ? MTLSizeMake(32, 2, 1) : MTLSizeMake(8, 8, 1))];
     [encoder endEncoding];
     [commands commit];
     [commands waitUntilCompleted];
@@ -595,10 +633,10 @@ struct bt_aji_macos_context {
       return Fail(BT_AJI_MACOS_MODEL_ERROR,
                   ErrorText(error, @"Core ML prediction did not produce an output"));
     if (result.dataType != MLMultiArrayDataTypeFloat16 ||
-        !ShapeMatches(result.shape, Shape(width * 2, height * 2)))
+        !ShapeMatches(result.shape, output_array.shape))
       return Fail(BT_AJI_MACOS_MODEL_ERROR, @"Core ML returned an invalid output tensor");
     status.output_backing_used = result == output_array;
-    if (status.output_backing_used) return BT_AJI_MACOS_OK;
+    if (status.output_backing_used && (!crd4 || phase_buffer)) return BT_AJI_MACOS_OK;
     // Core ML may ignore outputBackings. Copy using the actual element strides,
     // within the documented scoped pointer lifetime, before Metal consumes it.
     NSArray<NSNumber*>* strides = result.strides;
@@ -608,13 +646,14 @@ struct bt_aji_macos_context {
     const uint64_t sc = strides[1].unsignedLongLongValue;
     const uint64_t sy = strides[2].unsignedLongLongValue;
     const uint64_t sx = strides[3].unsignedLongLongValue;
-    const uint64_t ow = width * 2;
-    const uint64_t oh = height * 2;
-    const size_t copy_bytes = static_cast<size_t>(ow) * oh * 3 * sizeof(uint16_t);
+    const uint64_t ow = output_cols;
+    const uint64_t oh = output_rows;
+    const uint64_t channels = output_channels;
+    const size_t copy_bytes = static_cast<size_t>(ow) * oh * channels * sizeof(uint16_t);
     // Bound each stride before computing the final byte offset to avoid overflow.
     if (sc > copy_bytes || sy > copy_bytes || sx > copy_bytes)
       return Fail(BT_AJI_MACOS_MODEL_ERROR, @"Model output strides exceed the budget");
-    const uint64_t needed = (2 * sc + (oh - 1) * sy + (ow - 1) * sx + 1) * 2;
+    const uint64_t needed = ((channels - 1) * sc + (oh - 1) * sy + (ow - 1) * sx + 1) * 2;
     if (!output_buffer) {
       output_buffer = [device newBufferWithLength:copy_bytes
                                          options:MTLResourceStorageModeShared];
@@ -626,7 +665,7 @@ struct bt_aji_macos_context {
       if (!bytes || size < 0 || static_cast<uint64_t>(size) < needed) return;
       auto source = static_cast<const uint16_t*>(bytes);
       auto target = static_cast<uint16_t*>(output_buffer.contents);
-      for (uint64_t channel = 0; channel < 3; ++channel) {
+      for (uint64_t channel = 0; channel < channels; ++channel) {
         for (uint64_t y = 0; y < oh; ++y) {
           uint16_t* row = target + (channel * oh + y) * ow;
           const uint16_t* input = source + channel * sc + y * sy;

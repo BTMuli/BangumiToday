@@ -369,6 +369,30 @@ def rewrite_specification(model, width: int, height: int, convolutions: int):
     return model
 
 
+def use_metal_output(converted, width: int, height: int) -> None:
+    """Expose the verified CRD phases to the fused Metal color converter."""
+    block = converted.mlProgram.functions["main"].block_specializations["CoreML8"]
+    ops = block.operations
+    conv, factor, shuffle = ops[-3:]
+    _require(
+        conv.type == "conv"
+        and _shape(conv.outputs[0]) == [1, 48, height // 2, width // 2]
+        and factor.type == "const"
+        and list(factor.attributes["val"].immediateValue.tensor.ints.values) == [4]
+        and shuffle.type == "pixel_shuffle"
+        and _input(shuffle, "x") == conv.outputs[0].name
+        and _input(shuffle, "upscale_factor") == factor.outputs[0].name
+        and shuffle.outputs[0].name == "output",
+        "Expected the terminal CRD shuffle",
+    )
+    del ops[-2:]
+    # Keep the public feature name. Only its shape and the final SSA name change.
+    ops[-1].outputs[0].name = "output"
+    converted.description.output[0].type.multiArrayType.shape[:] = [
+        1, 48, height // 2, width // 2
+    ]
+
+
 def rewrite_package(package: Path, width: int, height: int, convolutions: int) -> None:
     """Rewrite only the package's model protobuf; preserve every other byte."""
     from coremltools.proto import Model_pb2
@@ -402,6 +426,7 @@ def rewrite_package(package: Path, width: int, height: int, convolutions: int) -
     model = Model_pb2.Model()
     model.ParseFromString(specification.read_bytes())
     converted = rewrite_specification(model, width, height, convolutions)
+    use_metal_output(converted, width, height)
     temporary = specification.with_name(specification.name + ".native-rearrange.tmp")
     _require(not temporary.exists(), "Unexpected pending rearrangement file")
     try:

@@ -30,8 +30,13 @@ Core ML 可以忽略 `outputBackings`；此时按返回张量的实际 strides �
 `output_backing_used`、GPU 转换时间和预测时间用于观察，不替代持续吞吐测量。
 输出池分配阈值限制当前格式的在途 buffer，耗尽时明确返回错误，不等待下游释放。
 
-离线转换阶段将锁定图两端的多步重排替换为原生 `pixel_unshuffle(2)` /
-`pixel_shuffle(4)`，净放大仍为 2×，CRD 通道顺序及学习权重不变。
+新导出的 `metal-crd4-v3` 包保留原生 `pixel_unshuffle(2)`，将末端卷积的
+`[1,48,H/2,W/2]` FP16 结果直接交给 Metal。每线程还原一个 4×4 块，按原顺序
+写出四组 2×2 亮度和色度。48 个平面共用带行距的 IOSurface buffer 视图，
+映射失败或 Core ML 未采用 backing 时按实际 strides 复制到紧密排列的备用缓冲。
+学习权重、净放大倍率和输出颜色契约不变。旧 `native-pixel-rearrange-v2` 包
+仍走三通道路径。已有旧缓存时，先移走原模型目录或指定新的
+`--output-directory`，重新运行 `scripts/prepare_macos_animejanai.py` 并打包新资源。
 运行时保持 `MLComputeUnitsAll` 和原有累加精度。生产链路先调用
 `bt_aji_macos_reserve_prepared` 预留进程内 token，再由后台 worker 调用
 `bt_aji_macos_prepare_reserved`，使用 FastPrediction / Infrequent 加载模型并执行

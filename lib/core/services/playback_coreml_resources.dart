@@ -82,7 +82,8 @@ class PlaybackCoreMlResources {
       }
       var manifest = jsonDecode(utf8.decode(bytes)) as Map;
       if (manifest['schemaVersion'] != 1 ||
-          manifest['conversionVersion'] != 'native-pixel-rearrange-v2' ||
+          (manifest['conversionVersion'] != 'native-pixel-rearrange-v2' &&
+              manifest['conversionVersion'] != 'metal-crd4-v3') ||
           manifest['minimumMacOS'] != '15.0') {
         throw const FormatException('不支持的 Core ML 模型转换版本');
       }
