@@ -4,15 +4,21 @@ import '../../domain/repositories/bangumi_repository.dart';
 import '../../domain/repositories/episode_mark_gateway.dart';
 import '../../domain/repositories/playback_episode_links.dart';
 import '../../models/bangumi/bangumi_model.dart';
+import '../../models/database/app_bmf_model.dart';
+import '../../models/playback/playback_episode_link.dart';
 import '../../models/playback/playback_item.dart';
+import 'playback_subjects_impl.dart';
 
 /// Unlike a directory scan, an explicit drop must survive outside the download
 /// root. Persist only new matches and return unresolved files in drop order.
-Future<List<String>> linkDroppedVideos({
+Future<({int matched, List<String> pending})> linkDroppedVideos({
   required int subject,
   required Iterable<String> files,
   required Iterable<EpisodeMarkEpisode> episodes,
   required PlaybackEpisodeLinks storage,
+  required PlaybackDownloadDirectories directories,
+  required Future<bool> Function(AppBmfModel owner, List<String> files)
+  confirmReassign,
 }) async {
   var (links, rules) = await (storage.readAll(), storage.readRules()).wait;
   var matched = resolvePlaybackEpisodeFiles(
@@ -22,13 +28,33 @@ Future<List<String>> linkDroppedVideos({
     manualLinks: links,
     rules: rules,
   );
-  await storage.addMissing(
-    matched.values.where((link) => !links.containsKey(link.key)),
-  );
-  return [
+  var additions = <PlaybackEpisodeLink>[];
+  var conflicts = <AppBmfModel, List<PlaybackEpisodeLink>>{};
+  for (var link in matched.values) {
+    if (links.containsKey(link.key)) continue;
+    var owner = directories.ownerOf(link.filePath);
+    if (owner == null || owner.subject == subject) {
+      additions.add(link);
+    } else {
+      conflicts.putIfAbsent(owner, () => []).add(link);
+    }
+  }
+  // 拒绝跨条目关联的文件不再进入手动选集，也不计入成功数。
+  var count = matched.length;
+  for (var entry in conflicts.entries) {
+    var files = [for (var link in entry.value) link.filePath];
+    if (await confirmReassign(entry.key, files)) {
+      additions.addAll(entry.value);
+    } else {
+      count -= entry.value.length;
+    }
+  }
+  await storage.addMissing(additions);
+  var pending = [
     for (var file in files)
       if (!matched.containsKey(PlaybackItem.pathKey(file))) file,
   ];
+  return (matched: count, pending: pending);
 }
 
 /// Matching needs the complete chapter list, including missing local episodes.

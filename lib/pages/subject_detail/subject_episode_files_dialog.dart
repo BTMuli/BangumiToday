@@ -16,6 +16,7 @@ import '../../core/theme/bt_theme.dart';
 import '../../core/utils/playback_episode_files.dart';
 import '../../core/utils/playback_paths.dart';
 import '../../data/repositories/episode_mark_gateway_impl.dart';
+import '../../data/repositories/playback_subjects_impl.dart';
 import '../../models/bangumi/bangumi_enum.dart';
 import '../../models/bangumi/bangumi_model.dart';
 import '../../models/database/app_bmf_model.dart';
@@ -29,6 +30,41 @@ import '../playback/playback_actions.dart';
 import 'subject_episode_rules_dialog.dart';
 
 part 'subject_episode_files_dialog/widgets.dart';
+
+Future<bool> confirmDirectoryReassignment(
+  BuildContext context,
+  AppBmfModel owner,
+  List<String> files,
+) async {
+  var title = owner.title?.trim() ?? '';
+  var source = title.isEmpty
+      ? '条目 #${owner.subject}'
+      : '《$title》 #${owner.subject}';
+  return await showDialog<bool>(
+        context: context,
+        barrierDismissible: true,
+        builder: (context) => ContentDialog(
+          title: const Text('更改视频归属'),
+          content: SingleChildScrollView(
+            child: Text(
+              '以下 ${files.length} 个视频位于$source 的下载目录中。'
+              '确定改为关联当前条目吗？文件将保留在原位置。\n\n${files.join('\n')}',
+            ),
+          ),
+          actions: [
+            Button(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('更改归属'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+}
 
 String subjectFileEpisodeLabel(BangumiEpisode episode) {
   var number = episode.sort == episode.sort.truncateToDouble()
@@ -349,11 +385,22 @@ class _SubjectEpisodeFilesDialogState
         return;
       }
     }
-    if (existing != null &&
-        (existing.subject != widget.subject ||
-            (episode != null &&
-                existing.episode != null &&
-                existing.episode != episode))) {
+    if (existing == null) {
+      var directories = PlaybackDownloadDirectories(
+        await ref.read(bmfRepositoryProvider).readAll(),
+      );
+      if (!mounted) return;
+      var owner = directories.ownerOf(file);
+      if (owner != null && owner.subject != widget.subject) {
+        var confirmed = await confirmDirectoryReassignment(context, owner, [
+          file,
+        ]);
+        if (!confirmed || !mounted) return;
+      }
+    } else if (existing.subject != widget.subject ||
+        (episode != null &&
+            existing.episode != null &&
+            existing.episode != episode)) {
       var confirmed = await showConfirm(
         context,
         title: '修改文件关联',

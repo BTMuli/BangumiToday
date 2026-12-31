@@ -5,7 +5,32 @@ import 'package:path/path.dart' as path;
 import '../../domain/repositories/bmf_repository.dart';
 import '../../domain/repositories/playback_episode_links.dart';
 import '../../domain/repositories/playback_subjects.dart';
+import '../../models/database/app_bmf_model.dart';
 import '../../models/playback/playback_item.dart';
+
+/// 按路径分段向上查找，嵌套下载目录优先归属最近的条目。
+class PlaybackDownloadDirectories {
+  PlaybackDownloadDirectories(Iterable<AppBmfModel> models) {
+    for (var model in models) {
+      var directory = model.download;
+      if (directory == null || directory.isEmpty) continue;
+      _roots.putIfAbsent(PlaybackItem.pathKey(directory), () => model);
+    }
+  }
+
+  final _roots = <String, AppBmfModel>{};
+
+  AppBmfModel? ownerOf(String filePath) {
+    var directory = path.dirname(PlaybackItem.pathKey(filePath));
+    while (true) {
+      var owner = _roots[directory];
+      if (owner != null) return owner;
+      var parent = path.dirname(directory);
+      if (parent == directory) return null;
+      directory = parent;
+    }
+  }
+}
 
 /// 优先使用文件章节关联，否则取匹配到的最长 BMF 下载目录。
 class BmfPlaybackSubjectResolver implements PlaybackSubjectResolver {
@@ -35,18 +60,7 @@ class BmfPlaybackSubjectResolver implements PlaybackSubjectResolver {
     var key = PlaybackItem.pathKey(filePath);
     var linked = (await _links.readAll())[key];
     if (linked != null) return linked.subject;
-    var associations = await _bmf.readAll();
-    associations.sort(
-      (a, b) => (b.download?.length ?? 0).compareTo(a.download?.length ?? 0),
-    );
-    for (var association in associations) {
-      var root = association.download;
-      if (root != null &&
-          root.isNotEmpty &&
-          path.isWithin(PlaybackItem.pathKey(root), key)) {
-        return association.subject;
-      }
-    }
-    return null;
+    var directories = PlaybackDownloadDirectories(await _bmf.readAll());
+    return directories.ownerOf(filePath)?.subject;
   }
 }

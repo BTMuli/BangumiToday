@@ -41,14 +41,23 @@ extension _SubjectDetailDrop on _SubjectDetailPageState {
       isCurrent: () => mounted && _dropActive(subject.id),
     );
     if (!mounted || !_dropActive(subject.id)) return;
-    var pending = await linkDroppedVideos(
+    var directories = PlaybackDownloadDirectories(
+      await ref.read(bmfRepositoryProvider).readAll(),
+    );
+    if (!mounted || !_dropActive(subject.id)) return;
+    var result = await linkDroppedVideos(
       subject: subject.id,
       files: files,
       episodes: chapters.map(episodeMarkChapter),
       storage: ref.read(playbackEpisodeLinksProvider),
+      directories: directories,
+      confirmReassign: (owner, videos) async {
+        if (!mounted || !_dropActive(subject.id)) return false;
+        return confirmDirectoryReassignment(context, owner, videos);
+      },
     );
-    var matched = files.length - pending.length;
-    for (var file in pending) {
+    var matched = result.matched;
+    for (var file in result.pending) {
       if (!mounted || !_dropActive(subject.id)) return;
       var saved = await showSubjectFileEpisodes(
         context,

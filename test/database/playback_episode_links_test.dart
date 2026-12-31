@@ -11,12 +11,15 @@ import 'package:sqlite3/sqlite3.dart' as sqlite;
 
 // Project imports:
 import 'package:bangumi_today/data/repositories/playback_episodes.dart';
+import 'package:bangumi_today/data/repositories/playback_subjects_impl.dart';
 import 'package:bangumi_today/database/app/playback_episode_links.dart';
 import 'package:bangumi_today/database/bt_hive.dart';
 import 'package:bangumi_today/database/drift/bt_database.dart';
 import 'package:bangumi_today/domain/repositories/episode_mark_gateway.dart';
+import 'package:bangumi_today/models/database/app_bmf_model.dart';
 import 'package:bangumi_today/models/playback/playback_episode_link.dart';
 import 'package:bangumi_today/models/playback/playback_episode_rule.dart';
+import 'package:bangumi_today/models/playback/playback_item.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -125,8 +128,10 @@ void main() {
         exampleFile: '番剧-12.mkv',
       ),
     );
-    var pending = await linkDroppedVideos(
+    var result = await linkDroppedVideos(
       subject: 42,
+      directories: PlaybackDownloadDirectories([]),
+      confirmReassign: (_, _) async => fail('没有目录冲突'),
       files: [
         file('番剧-12'),
         foreign.filePath,
@@ -146,7 +151,8 @@ void main() {
       ],
       storage: storage,
     );
-    expect(pending, [foreign.filePath, file('未知'), excluded.filePath]);
+    expect(result.pending, [foreign.filePath, file('未知'), excluded.filePath]);
+    expect(result.matched, 3);
     // 在扫描和批量保存之间新增的手动修正也必须保留。
     await storage.addMissing([
       PlaybackEpisodeLink(filePath: manual.filePath, subject: 42, episode: 103),
@@ -159,6 +165,55 @@ void main() {
     var byFile = {for (var link in links.values) link.filePath: link.episode};
     expect(byFile[file('番剧-12')], 102);
     expect(byFile[file('[字幕组] 第03話')], 103);
+  });
+
+  test('拖入视频按最近下载目录分组确认，拒绝时仅跳过该组', () async {
+    var db = BtDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    var storage = PlaybackEpisodeLinksStorage(database: db);
+    var root = path.join(tempDir.path, '番剧');
+    var nested = path.join(root, '新番');
+    var other = path.join(nested, '续集');
+    var directories = PlaybackDownloadDirectories([
+      AppBmfModel(subject: 7, download: root),
+      AppBmfModel(subject: 42, download: nested),
+      AppBmfModel(subject: 8, download: other),
+    ]);
+    var denied = [path.join(root, 'EP01.mkv'), path.join(root, 'EP02.mkv')];
+    var own = path.join(nested, 'EP01.mkv');
+    var allowed = path.join(other, 'EP02.mkv');
+    var sibling = path.join('$root-收藏', 'EP01.mkv');
+    var linked = path.join(root, '第01话.mp4');
+    await storage.write(
+      PlaybackEpisodeLink(subject: 42, episode: 101, filePath: linked),
+    );
+    var confirmations = <int>[];
+    var result = await linkDroppedVideos(
+      subject: 42,
+      files: [denied.first, own, allowed, denied.last, sibling, linked],
+      episodes: const [
+        EpisodeMarkEpisode(id: 101, type: 0, sort: 1, name: ''),
+        EpisodeMarkEpisode(id: 102, type: 0, sort: 2, name: ''),
+      ],
+      storage: storage,
+      directories: directories,
+      confirmReassign: (owner, files) async {
+        confirmations.add(owner.subject);
+        expect(files, owner.subject == 7 ? denied : [allowed]);
+        return owner.subject == 8;
+      },
+    );
+    expect(confirmations, [7, 8]);
+    expect(result.pending, isEmpty);
+    expect(result.matched, 4);
+    var saved = await storage.readAll();
+    expect(
+      saved.keys,
+      unorderedEquals(
+        [own, allowed, sibling, linked].map(PlaybackItem.pathKey),
+      ),
+    );
+    expect(saved[PlaybackItem.pathKey(allowed)]?.subject, 42);
   });
 
   test('v4 升级至 v5 时导入并删除 Hive 剧集盒', () async {
