@@ -67,6 +67,7 @@ part 'playback_control_bar.dart';
 part 'playback_control_menus.dart';
 part 'playback_control_buttons.dart';
 part 'playback_control_settings.dart';
+part 'playback_track_links.dart';
 part 'playback_controls.dart';
 part 'playback_touch_gesture.dart';
 part 'playback_paused_subtitle.dart';

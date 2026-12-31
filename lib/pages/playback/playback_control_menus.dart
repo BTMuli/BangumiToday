@@ -55,6 +55,7 @@ extension _PlaybackControlMenus on _PlaybackVideoControlsState {
       widget.pickSubtitleDirectory,
       _execute,
       _showExport,
+      _editTrackLink,
       widget.windowMode,
       includeUpscale: includeUpscale,
     ),

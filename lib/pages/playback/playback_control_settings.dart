@@ -132,6 +132,7 @@ List<MenuFlyoutItemBase> _playbackSettingsItems(
   Future<void> Function() pickSubtitleDirectory,
   ValueChanged<_PlaybackCommand> execute,
   VoidCallback export,
+  void Function(bool audio, String id) editLink,
   PlaybackWindowMode? windowMode, {
   required bool includeUpscale,
 }) => [
@@ -196,36 +197,14 @@ List<MenuFlyoutItemBase> _playbackSettingsItems(
   MenuFlyoutSubItem(
     text: const Text('音轨'),
     showBehavior: SubItemShowAction.press,
-    items: (_) => [
-      for (var track in player.state.tracks.audio)
-        ToggleMenuFlyoutItem(
-          text: _playbackAudioMenuLabel(
-            player,
-            track,
-            automatic: store.automaticAudioTracks,
-          ),
-          value: track.id == 'auto'
-              ? store.automaticAudioTracks
-              : !store.automaticAudioTracks &&
-                    player.state.track.audio.id == track.id,
-          onChanged: (_) => unawaited(run(() => store.setAudioTrack(track))),
-        ),
-    ],
+    items: (_) =>
+        _playbackTrackItems(player, store, run, editLink, audio: true),
   ),
   MenuFlyoutSubItem(
     text: const Text('字幕轨道'),
     showBehavior: SubItemShowAction.press,
-    items: (_) => [
-      for (var track in player.state.tracks.subtitle)
-        ToggleMenuFlyoutItem(
-          text: _playbackSubtitleMenuLabel(player, track, store),
-          value: track.id == 'auto'
-              ? store.automaticSubtitles
-              : !store.automaticSubtitles &&
-                    player.state.track.subtitle.id == track.id,
-          onChanged: (_) => unawaited(run(() => store.setSubtitleTrack(track))),
-        ),
-    ],
+    items: (_) =>
+        _playbackTrackItems(player, store, run, editLink, audio: false),
   ),
   const MenuFlyoutSeparator(),
   MenuFlyoutItem(
@@ -312,6 +291,7 @@ Widget _playbackSubtitleMenuLabel(
   var text = selecting && track.id != 'auto'
       ? _PlaybackMenuLabel('自动选择', description: label.compact)
       : _PlaybackMenuLabel(label.title, description: label.description);
-  var file = store.subtitlePath(track.id);
+  // Actual tracks share one tooltip for their link status and file path.
+  var file = selecting ? store.subtitlePath(track.id) : null;
   return file == null ? text : Tooltip(message: file, child: text);
 }
