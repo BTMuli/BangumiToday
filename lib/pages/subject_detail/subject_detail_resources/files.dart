@@ -2,8 +2,10 @@ part of '../subject_detail_resources.dart';
 
 extension _ResourceFiles on _SubjectDetailResourcesState {
   void _applyFiles(SubjectLocalFiles snapshot) {
-    _files = snapshot.files;
-    _fileSizes = snapshot.sizes;
+    _files = snapshot.entriesFor(
+      widget.subjectId,
+      ref.watch(subjectEpisodeLinksProvider(widget.subjectId)),
+    );
     _fileStateUnknown = snapshot.stateUnknown;
     _dirState = snapshot.downloadState;
   }
@@ -42,9 +44,24 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
     }
   }
 
+  Future<void> _unlinkVideo(PlaybackEpisodeLink link) async {
+    var confirmed = await showConfirmAction(
+      context,
+      title: '解除视频关联',
+      content: '确定解除此视频与当前条目的关联吗？原文件将保留。\n${link.filePath}',
+      confirmText: '解除关联',
+    );
+    if (!mounted || !confirmed) return;
+    await ref.read(playbackEpisodeLinksProvider).remove(link);
+  }
+
   Widget _buildFiles() {
     var directory = _bmf.download;
-    if (directory == null || directory.isEmpty) {
+    var hasDirectory = directory != null && directory.isNotEmpty;
+    if (!hasDirectory &&
+        _files.isEmpty &&
+        !_refreshingFiles &&
+        _fileError == null) {
       return _emptyState(
         '尚未设置下载目录',
         description: '关联后可在「RSS & BMF」工作台统一管理。',
@@ -52,7 +69,9 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
         label: '选择目录',
       );
     }
-    var visibleFiles = _files.where(_fileFilter.includes).toList();
+    var visibleFiles = _files
+        .where((file) => _fileFilter.includes(file.label))
+        .toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -61,8 +80,13 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              BTSelectableText(directory, style: BTTypography.caption(context)),
-              const SizedBox(height: 8),
+              if (hasDirectory) ...[
+                BTSelectableText(
+                  directory,
+                  style: BTTypography.caption(context),
+                ),
+                const SizedBox(height: 8),
+              ],
               Wrap(
                 spacing: 6,
                 runSpacing: 8,
@@ -77,20 +101,22 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
                     FluentIcons.refresh,
                     _refreshingFiles ? null : _refreshFiles,
                   ),
-                  _iconAction(
-                    '打开下载目录',
-                    FluentIcons.folder_open,
-                    () => _run(() async {
-                      if (!await _fileTool.openDir(directory) && mounted) {
-                        await BtInfobar.error(context, '下载目录不存在');
-                      }
-                    }),
-                  ),
-                  _iconAction(
-                    '移除下载目录',
-                    FluentIcons.delete,
-                    _busy ? null : () => _run(_removeDirectory),
-                  ),
+                  if (hasDirectory) ...[
+                    _iconAction(
+                      '打开下载目录',
+                      FluentIcons.folder_open,
+                      () => _run(() async {
+                        if (!await _fileTool.openDir(directory) && mounted) {
+                          await BtInfobar.error(context, '下载目录不存在');
+                        }
+                      }),
+                    ),
+                    _iconAction(
+                      '移除下载目录',
+                      FluentIcons.delete,
+                      _busy ? null : () => _run(_removeDirectory),
+                    ),
+                  ],
                   if (_dirState?.hasIncompleteFiles == true)
                     _badge('${_dirState!.incompleteFileCount} 个文件未完成'),
                   if (_dirState?.hasActiveTasks == true)
@@ -109,7 +135,7 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
           child: _fileError != null
               ? _emptyState(_fileError!, action: _refreshFiles, label: '重试')
               : _files.isEmpty
-              ? _emptyState(_refreshingFiles ? '正在读取下载目录…' : '下载目录中暂无文件')
+              ? _emptyState(_refreshingFiles ? '正在读取本地文件…' : '下载目录中暂无文件')
               : visibleFiles.isEmpty
               ? _emptyState('没有${_fileFilter.label}文件')
               : ListView.separated(
@@ -130,11 +156,16 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
     );
   }
 
-  Widget _buildFile(String directory, String file) {
-    var state = _dirState?.stateFor(file);
-    var incomplete = state?.isIncomplete == true || _fileStateUnknown;
+  Widget _buildFile(String? directory, SubjectLocalFile entry) {
+    var file = entry.label;
+    var external = entry.externalLink;
+    var state = external == null ? _dirState?.stateFor(file) : null;
+    var unknown = external == null && _fileStateUnknown;
+    var incomplete =
+        state?.isIncomplete == true || unknown || entry.unavailable;
     var video = PlaybackPaths.isVideo(file);
-    var filePath = PlaybackPaths.resolveTaskPath(directory, file);
+    var filePath =
+        external?.filePath ?? PlaybackPaths.resolveTaskPath(directory!, file);
     var links = video ? ref.watch(playbackEpisodeLinkSnapshotProvider) : null;
     var linked = links?.value?[PlaybackItem.pathKey(filePath)];
     var chapters = video
@@ -153,30 +184,33 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
     var chapter = chapters?.value
         ?.where((episode) => episode.id == match?.chapter?.id)
         .firstOrNull;
+    var matchLabel = switch (match?.source) {
+      PlaybackEpisodeMatchSource.manual => external == null ? '手动修正' : '外部关联',
+      PlaybackEpisodeMatchSource.rule => '规则匹配',
+      _ => '自动匹配',
+    };
     return BmfFileItem(
       file: file,
       backgroundColor: SubjectDetailColors.card(context),
-      fileSize: _fileSizes[file],
+      fileSize: entry.size,
       state: state,
-      stateUnknown: _fileStateUnknown,
+      stateUnknown: unknown,
       spacious: true,
       subtitle: !video
           ? null
           : Text(
-              chapters?.isLoading == true ||
-                      links?.isLoading == true ||
-                      rules?.isLoading == true
+              entry.unavailable
+                  ? '关联视频暂不可播放，请检查文件和下载状态'
+                  : chapters?.isLoading == true ||
+                        links?.isLoading == true ||
+                        rules?.isLoading == true
                   ? '正在匹配章节…'
                   : chapters?.hasError == true ||
                         links?.hasError == true ||
                         rules?.hasError == true
                   ? '章节或关联数据加载失败，请重试'
                   : chapter != null
-                  ? '${switch (match?.source) {
-                      PlaybackEpisodeMatchSource.manual => '手动修正',
-                      PlaybackEpisodeMatchSource.rule => '规则匹配',
-                      _ => '自动匹配',
-                    }}：${subjectFileEpisodeLabel(chapter)}'
+                  ? '$matchLabel：${subjectFileEpisodeLabel(chapter)}'
                   : match?.reason ?? '未能自动匹配，可手动修正',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -193,6 +227,7 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
                 context,
                 subject: widget.subjectId,
                 filePath: filePath,
+                external: external != null,
               ),
             ),
           if (video && !incomplete) ...[
@@ -202,7 +237,7 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
               () => openLocalPlayback(
                 context,
                 ref,
-                PlaybackPaths.resolveTaskPath(directory, file),
+                filePath,
                 subject: widget.subjectId,
               ),
             ),
@@ -210,21 +245,24 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
               '使用外部播放器打开',
               FluentIcons.open_file,
               () => _run(() async {
-                await launchUrlString(
-                  Uri.file(
-                    PlaybackPaths.resolveTaskPath(directory, file),
-                  ).toString(),
-                );
+                await launchUrlString(Uri.file(filePath).toString());
               }),
             ),
           ],
-          _iconAction(
-            '删除文件',
-            FluentIcons.delete,
-            _busy
-                ? null
-                : () => _run(() => _deleteFile(directory, file, incomplete)),
-          ),
+          if (external != null)
+            _iconAction(
+              '解除关联并保留文件',
+              MdiIcons.linkOff,
+              _busy ? null : () => _run(() => _unlinkVideo(external)),
+            )
+          else if (directory != null)
+            _iconAction(
+              '删除文件',
+              FluentIcons.delete,
+              _busy
+                  ? null
+                  : () => _run(() => _deleteFile(directory, file, incomplete)),
+            ),
         ],
       ),
     );

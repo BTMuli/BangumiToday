@@ -25,6 +25,7 @@ import '../../data/repositories/subject_local_files.dart';
 import '../../database/app/app_subscription.dart';
 import '../../models/database/app_bmf_model.dart';
 import '../../models/database/app_subscription_model.dart';
+import '../../models/playback/playback_episode_link.dart';
 import '../../models/playback/playback_item.dart';
 import '../../providers/app_providers.dart';
 import '../../providers/playback_episode_link_providers.dart';
@@ -87,8 +88,7 @@ class _SubjectDetailResourcesState extends ConsumerState<SubjectDetailResources>
   final _fileTool = BTFileTool();
   final _downloading = <(int?, String)>{};
   final _collapsedGroups = <(int?, String)>{};
-  List<String> _files = [];
-  Map<String, int> _fileSizes = {};
+  List<SubjectLocalFile> _files = [];
   BtDirDownloadState? _dirState;
   StreamSubscription<BmfChange>? _modelSubscription;
   StreamSubscription<BmfRssUpdateEvent>? _rssSubscription;
@@ -181,7 +181,6 @@ class _SubjectDetailResourcesState extends ConsumerState<SubjectDetailResources>
       _rss.updateBmf(_bmf);
       if (oldDirectory != _bmf.download) {
         _files = [];
-        _fileSizes = {};
         _dirState = null;
         _fileError = null;
       }
@@ -225,7 +224,9 @@ class _SubjectDetailResourcesState extends ConsumerState<SubjectDetailResources>
     _refreshingFiles = localFiles.isLoading;
     _fileError = localFiles.hasError ? '读取下载目录失败，请重试' : null;
     var snapshot = localFiles.value;
-    if (snapshot != null && snapshot.directory == _bmf.download) {
+    var directory = _bmf.download;
+    if (snapshot != null &&
+        snapshot.directory == (directory == '' ? null : directory)) {
       _applyFiles(snapshot);
     }
     if (!_initialized) return const Center(child: ProgressRing());

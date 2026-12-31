@@ -86,11 +86,13 @@ Future<bool?> showSubjectFileEpisodes(
   required int subject,
   required String filePath,
   bool fromDrop = false,
+  bool external = false,
 }) => _showSubjectFileAssociation(
   context,
   subject: subject,
   filePath: filePath,
   fromDrop: fromDrop,
+  external: external,
 );
 
 Future<bool?> _showSubjectFileAssociation(
@@ -99,6 +101,7 @@ Future<bool?> _showSubjectFileAssociation(
   BangumiEpisode? episode,
   String? filePath,
   bool fromDrop = false,
+  bool external = false,
 }) => showDialog<bool>(
   context: context,
   barrierDismissible: true,
@@ -107,6 +110,7 @@ Future<bool?> _showSubjectFileAssociation(
     episode: episode,
     filePath: filePath,
     fromDrop: fromDrop,
+    external: external,
   ),
 );
 
@@ -117,12 +121,14 @@ class _SubjectEpisodeFilesDialog extends ConsumerStatefulWidget {
     this.episode,
     this.filePath,
     this.fromDrop = false,
+    this.external = false,
   }) : assert((episode != null) != (filePath != null));
 
   final int subject;
   final BangumiEpisode? episode;
   final String? filePath;
   final bool fromDrop;
+  final bool external;
 
   @override
   ConsumerState<_SubjectEpisodeFilesDialog> createState() =>
@@ -539,7 +545,7 @@ class _SubjectEpisodeFilesDialogState
         ? linked?.subject == widget.subject && linked!.excluded
         : effective != null &&
               effective.episode == selectedEpisode &&
-              (!widget.fromDrop || linked != null);
+              (!(widget.fromDrop || widget.external) || linked != null);
     var loading =
         _loadingFiles ||
         chapterData.isLoading ||
@@ -753,6 +759,12 @@ class _SubjectEpisodeFilesDialogState
                         await ref
                             .read(playbackEpisodeLinksProvider)
                             .remove(linked!);
+                        if (context.mounted &&
+                            widget.external &&
+                            ModalRoute.of(context)?.isCurrent == true) {
+                          Navigator.of(context).pop();
+                          return;
+                        }
                         if (mounted) {
                           setState(() {
                             _selectedEpisode = widget.episode?.id;
@@ -760,7 +772,8 @@ class _SubjectEpisodeFilesDialogState
                         }
                       }),
                 child: Text(
-                  _editingFile || _automaticFiles.contains(linked!.key)
+                  (_editingFile && !widget.external) ||
+                          _automaticFiles.contains(linked!.key)
                       ? '恢复自动匹配'
                       : '解除手动关联',
                 ),
