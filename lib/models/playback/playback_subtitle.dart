@@ -1,3 +1,6 @@
+// Project imports:
+import 'playback_commentary.dart';
+
 enum _SubtitleLanguage {
   simplified('简体中文'),
   traditional('繁体中文'),
@@ -167,11 +170,16 @@ Map<String, String> playbackSubtitlePaths(Object? tracks) {
   };
 }
 
-/// Ignore pseudo tracks. Imported/default tracks win within a language tier.
+/// Match the programme or commentary before applying language preferences.
+/// An explicit commentary number or group outranks an unqualified match.
 String preferredPlaybackSubtitle(
   Iterable<PlaybackSubtitleMetadata> tracks, {
+  String? audioId,
+  String? audioTitle,
+  Map<String, String> links = const {},
   Set<String> imported = const {},
 }) {
+  var audio = playbackCommentaryKey(audioTitle);
   var selected = 'no';
   int? priority;
   var selectedDefault = false;
@@ -179,12 +187,27 @@ String preferredPlaybackSubtitle(
   String? importedFallback;
   for (var track in tracks) {
     if (track.id == 'auto' || track.id == 'no') continue;
+    // An explicit link can correct a missing or misleading commentary label.
+    if (links[audioId] == track.id) return track.id;
+    if (links.containsValue(track.id)) continue;
+    var subtitle = playbackCommentaryKey(track.title);
+    if (audio != subtitle) {
+      if (audio == null || subtitle == null) continue;
+      if (audio.isNotEmpty && subtitle.isNotEmpty) continue;
+    }
     var isImported = imported.contains(track.id);
     if (isImported) importedFallback ??= track.id;
     var candidate = playbackSubtitlePriority(
       language: track.language,
       title: track.title,
     );
+    if (subtitle != null) {
+      // A title such as "Comment" alone is a usable match without a lang tag.
+      candidate ??= _SubtitleLanguage.values.length;
+      if (subtitle.isEmpty && audio != subtitle) {
+        candidate += _SubtitleLanguage.values.length + 1;
+      }
+    }
     var isDefault = track.isDefault ?? false;
     if (candidate != null &&
         (priority == null ||

@@ -7,6 +7,7 @@ import 'package:path/path.dart' as path;
 
 // Project imports:
 import '../../domain/repositories/playback_settings.dart';
+import '../../models/playback/playback_commentary.dart';
 import '../../models/playback/playback_item.dart';
 import '../../models/playback/playback_subtitle.dart';
 import '../utils/playback_episode_number.dart';
@@ -112,7 +113,7 @@ class PlaybackSubtitleFiles {
     var matches = <String, List<String>>{};
     for (var file in subtitles) {
       var name = path.basenameWithoutExtension(file).toLowerCase();
-      var stems = _withoutLanguage(name).toList();
+      var stems = _withoutTrackLabels(name).toList();
       var candidates = videos.where((item) {
         var video = path.basenameWithoutExtension(item.filePath).toLowerCase();
         return stems.contains(video);
@@ -158,14 +159,17 @@ class PlaybackSubtitleFiles {
     return PlaybackSubtitleImport(files: subtitles, matches: matches);
   }
 
-  static Iterable<String> _withoutLanguage(String name) sync* {
+  static Iterable<String> _withoutTrackLabels(String name) sync* {
     var separators = RegExp(r'[ ._\-\[【(]+');
     while (true) {
       yield name;
       var last = separators.allMatches(name).lastOrNull;
       if (last == null) return;
       var suffix = name.substring(last.end).replaceAll(RegExp(r'[\]】)]+$'), '');
-      if (playbackSubtitlePriority(title: suffix) == null) return;
+      if (playbackSubtitlePriority(title: suffix) == null &&
+          playbackCommentaryKey(suffix) == null) {
+        return;
+      }
       name = name.substring(0, last.start);
     }
   }

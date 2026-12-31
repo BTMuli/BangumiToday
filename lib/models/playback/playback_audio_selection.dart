@@ -4,6 +4,9 @@ import 'dart:convert';
 // Package imports:
 import 'package:media_kit/media_kit.dart';
 
+// Project imports:
+import 'playback_commentary.dart';
+
 String _normalized(String? value) => (value ?? '').trim().toLowerCase();
 
 String _audioLanguage(AudioTrack track) {
@@ -48,9 +51,7 @@ String _audioLanguage(AudioTrack track) {
   return '';
 }
 
-bool _commentary(String? title) => RegExp(
-  r'commentary|解说|解說|评论|評論|讲评|講評|コメンタリー|解説|副音声|副音聲',
-).hasMatch(_normalized(title));
+bool _commentary(String? title) => playbackCommentaryKey(title) != null;
 
 bool _realTrack(AudioTrack track) => track.id != 'auto' && track.id != 'no';
 

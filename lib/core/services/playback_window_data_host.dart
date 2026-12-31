@@ -11,6 +11,7 @@ import '../../domain/repositories/playback_subjects.dart';
 import '../../models/playback/playback_audio_selection.dart';
 import '../../models/playback/playback_item.dart';
 import '../../models/playback/playback_renderer.dart';
+import '../../models/playback/playback_track_links.dart';
 import 'playback_subtitle_files.dart';
 import 'playback_window_protocol.dart';
 
@@ -182,10 +183,11 @@ class PlaybackWindowDataHost {
 
   String _settingKey(Map<String, Object?> body) {
     var key = playbackString(body, 'key');
-    var isSubtitleKey =
-        key.startsWith(PlaybackSubtitleFiles.settingsKeyPrefix) &&
-        key.length > PlaybackSubtitleFiles.settingsKeyPrefix.length;
-    if (!allowedSettings.contains(key) && !isSubtitleKey) {
+    var scoped = const [
+      PlaybackSubtitleFiles.settingsKeyPrefix,
+      PlaybackTrackLinks.prefix,
+    ].any((prefix) => key.startsWith(prefix) && key.length > prefix.length);
+    if (!allowedSettings.contains(key) && !scoped) {
       throw StateError('不可访问的配置：$key');
     }
     return key;

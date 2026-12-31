@@ -48,6 +48,7 @@ import '../models/playback/playback_janai_benchmark.dart';
 import '../models/playback/playback_rate.dart';
 import '../models/playback/playback_renderer.dart';
 import '../models/playback/playback_subtitle.dart';
+import '../models/playback/playback_track_links.dart';
 import '../models/playback/playback_upscale.dart';
 import '../models/playback/playback_watched_ranges.dart';
 import '../providers/bangumi_providers.dart';
@@ -198,6 +199,9 @@ class PlaybackStore extends ChangeNotifier {
   double? _aspectRatio;
   Size? _videoSize;
   bool _manualSubtitles = true;
+  var _linkRules = const PlaybackTrackLinks();
+  Map<String, String> _trackLinks = const {};
+  Map<String, String> get trackLinks => _trackLinks;
   late final _subtitleFiles = PlaybackSubtitleFiles(settingsStore);
   final _loadedSubtitleFiles = <String>{};
   final _importedSubtitlePaths = <String, String>{};
@@ -572,6 +576,8 @@ class PlaybackStore extends ChangeNotifier {
       _loadedSubtitleFiles.clear();
       _importedSubtitlePaths.clear();
       _externalSubtitlePaths = const {};
+      _linkRules = const PlaybackTrackLinks();
+      _trackLinks = const {};
       _mpv.chapters?.reset();
       _mpv.janaiVideoSource?.reset();
       await timing.measure(
@@ -615,6 +621,13 @@ class PlaybackStore extends ChangeNotifier {
       _setOpeningStatus('正在恢复播放状态…');
       await timing.measure('选择音轨', _audio.selectTrack);
       _audio.scheduleRefresh();
+      try {
+        _linkRules = PlaybackTrackLinks.parse(
+          await settingsStore.read(PlaybackTrackLinks.settingKey(item)),
+        );
+      } catch (error) {
+        BTLogTool.warn('读取音轨字幕链接失败：$error');
+      }
       await timing.measure('加载外部字幕', _loadImportedSubtitles);
       await timing.measure('选择字幕', _refreshSubtitleTracks);
       await timing.measure(
@@ -694,29 +707,93 @@ class PlaybackStore extends ChangeNotifier {
       // Missing metadata must not interrupt playback or manual selection.
       BTLogTool.warn('读取外挂字幕路径失败：$error');
     }
-    if (_closed) return;
+    if (_closed || current == null) return;
+    _resolveTrackLinks(player);
     await _autoSelectSubtitle();
     _notify();
   }
+
+  void _resolveTrackLinks(Player player) {
+    _trackLinks = _linkRules.isEmpty
+        ? const {}
+        : _linkRules.resolve(
+            PlaybackTrackKeys(current!, player.state.tracks, subtitlePath),
+          );
+  }
+
+  Future<void> setTrackLink(
+    String sessionId,
+    String audioId,
+    String? subtitleId,
+  ) => _serial(() async {
+    var player = _mpv.player;
+    var item = current;
+    if (player == null || item == null || sessionId != _session.id) {
+      throw const PlaybackUnavailable('视频已切换，请重新选择轨道');
+    }
+    var keys = PlaybackTrackKeys(item, player.state.tracks, subtitlePath);
+    var rules = _linkRules.update(keys, audioId, subtitleId);
+    await settingsStore.write(
+      PlaybackTrackLinks.settingKey(item),
+      rules.encode(),
+    );
+    if (_closed) return;
+    _linkRules = rules;
+    _resolveTrackLinks(player);
+    if (subtitleId != null && player.state.track.audio.id == audioId) {
+      _manualSubtitles = false;
+    }
+    await _autoSelectSubtitle();
+    _notify();
+  });
+
+  // Preview what switching to each audio track would select, even when
+  // another track is playing. Never persist these as manual links.
+  Map<String, String> get automaticTrackMatches {
+    var tracks = _mpv.player?.state.tracks;
+    if (tracks == null) return const {};
+    var matches = <String, String>{};
+    for (var audio in tracks.audio) {
+      if (audio.id == 'auto' ||
+          audio.id == 'no' ||
+          _trackLinks.containsKey(audio.id)) {
+        continue;
+      }
+      var id = _preferredSubtitle(tracks, audio);
+      if (id != 'no') matches[audio.id] = id;
+    }
+    return matches;
+  }
+
+  String _preferredSubtitle(Tracks tracks, AudioTrack audio) =>
+      preferredPlaybackSubtitle(
+        tracks.subtitle.map(
+          (track) => (
+            id: track.id,
+            title: _subtitleTitle(track),
+            language: track.language,
+            isDefault: track.isDefault,
+          ),
+        ),
+        audioId: audio.id,
+        audioTitle: audio.title,
+        links: audio.id == 'no' || audio.id == 'auto' ? const {} : _trackLinks,
+        imported: _importedSubtitlePaths.keys.toSet(),
+      );
 
   Future<void> _autoSelectSubtitle() async {
     var player = _mpv.player;
     if (_closed || player == null || _manualSubtitles || current == null) {
       return;
     }
-    var id = preferredPlaybackSubtitle(
-      player.state.tracks.subtitle.map(
-        (track) => (
-          id: track.id,
-          title: _subtitleTitle(track),
-          language: track.language,
-          isDefault: track.isDefault,
-        ),
-      ),
-      imported: _importedSubtitlePaths.keys.toSet(),
+    var state = player.state;
+    var audio = state.tracks.audio.firstWhere(
+      (track) => track.id == state.track.audio.id,
+      orElse: () => state.track.audio,
     );
-    if (player.state.track.subtitle.id == id) return;
-    var track = player.state.tracks.subtitle.firstWhere(
+    var id = _preferredSubtitle(state.tracks, audio);
+    if (state.track.subtitle.id == id) return;
+    var track = state.tracks.subtitle.firstWhere(
       (track) => track.id == id,
       orElse: SubtitleTrack.no,
     );
@@ -811,8 +888,7 @@ class PlaybackStore extends ChangeNotifier {
     }
     _manualSubtitles = false;
     await _loadImportedSubtitles();
-    await _autoSelectSubtitle();
-    _notify();
+    await _refreshSubtitleTracks();
   }
 
   Future<void> _loadImportedSubtitles() async {
@@ -995,6 +1071,9 @@ class PlaybackStore extends ChangeNotifier {
       }
       await _loadPreferences();
       await _audio.setAudioTrack(track);
+      // Changing aid does not necessarily emit a new track list.
+      await _autoSelectSubtitle();
+      _notify();
     });
   }
 
