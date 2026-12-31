@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 // Package imports:
 import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:path/path.dart' as path;
 
 // Project imports:
@@ -27,6 +28,7 @@ import 'package:bangumi_today/models/playback/playback_episode_link.dart';
 import 'package:bangumi_today/models/playback/playback_episode_rule.dart';
 import 'package:bangumi_today/models/playback/playback_item.dart';
 import 'package:bangumi_today/models/playback/playback_subtitle.dart';
+import 'package:bangumi_today/models/playback/playback_track_links.dart';
 
 PlaybackItem _video(String name) =>
     PlaybackItem(filePath: path.absolute('videos/$name'), title: name);
@@ -450,6 +452,18 @@ void main() {
     expect(result.matches[extra.key], [files[2]]);
   });
 
+  test('同名电影可以一起导入正片和带评论标记的外挂字幕', () {
+    var video = _video('Movie.mkv');
+    var files = [
+      'subs/Movie.chs.ass',
+      'subs/Movie.Comment.chs.ass',
+      'subs/Movie.cht[Commentary2].ass',
+    ];
+    expect(PlaybackSubtitleFiles.match(files, [video]).matches, {
+      video.key: files,
+    });
+  });
+
   test('重复路径不会重复导入，大小写扩展名可匹配', () {
     var video = _video('Show - 01.mkv');
     var files = ['subs/SHOW - 01.CHS.ASS', 'subs/SHOW - 01.CHS.ASS'];
@@ -514,6 +528,68 @@ void main() {
       bool isDefault = false,
     }) => (id: id, title: title, language: null, isDefault: isDefault);
 
+    test('切到评论音轨再切回正片，按用途匹配而不受默认标记、导入或轨道顺序影响', () {
+      var tracks = [
+        track('9', '01.Comment.chs.ass', isDefault: true),
+        track('3', '简体中文'),
+        track('1', '日语'),
+        track('4', '繁体中文（副音声）'),
+      ];
+      String select(String? audio) => preferredPlaybackSubtitle(
+        tracks,
+        audioTitle: audio,
+        imported: {'9', '4'},
+      );
+      expect(select(null), '3');
+      expect(select('Japanese Audio Comment'), '9');
+      expect(select('オーディオコメンタリー'), '9');
+      expect(select('日语原声'), '3');
+    });
+
+    test('评论编号和参与者优先于语言，未标明细分用途时保留通用评论字幕', () {
+      var tracks = [
+        track('1', '简中 评论1', isDefault: true),
+        track('2', '繁中 Commentary #02'),
+        track('3', '简中 评论'),
+        track('4', '繁中 声优评论'),
+        track('5', '简中 Staff Commentary'),
+      ];
+      String select(String audio) =>
+          preferredPlaybackSubtitle(tracks, audioTitle: audio);
+      expect(select('Comment2'), '2');
+      expect(select('Cast Commentary'), '4');
+      expect(select('Commentary 3'), '3');
+    });
+
+    test('只有评论标记也可以匹配，缺少对应字幕时不串用其他轨道', () {
+      var comment = track('8', 'Comment');
+      expect(preferredPlaybackSubtitle([comment], audioTitle: '解说'), '8');
+      expect(preferredPlaybackSubtitle([comment], imported: {'8'}), 'no');
+      expect(
+        preferredPlaybackSubtitle([
+          track('2', '简体中文'),
+          track('3', '简中 Comment1'),
+        ], audioTitle: 'Comment2'),
+        'no',
+      );
+    });
+
+    test('手动链接覆盖评论识别，正片不抢占已链接的字幕', () {
+      var tracks = [
+        track('1', '简中', isDefault: true),
+        track('2', '繁中'),
+        track('3', '简中 Comment'),
+      ];
+      String select(String audio) => preferredPlaybackSubtitle(
+        tracks,
+        audioId: audio,
+        audioTitle: audio == '8' ? 'Comment' : null,
+        links: {'8': '1'},
+      );
+      expect(select('8'), '1');
+      expect(select('1'), '2');
+    });
+
     test('同语言优先导入字幕，语言优先级保持简中优于繁中', () {
       var tracks = [
         track('1', '简体中文', isDefault: true),
@@ -562,6 +638,97 @@ void main() {
     expect(await PlaybackSubtitleFiles(settings).read(video), files);
   });
 
+  group('手动链接音轨和字幕', () {
+    var first = _video('Show - 01.mkv');
+    var second = _video('Show - 02.mkv');
+    const tracks = Tracks(
+      audio: [
+        AudioTrack('1', '本篇', 'jpn'),
+        AudioTrack('2', 'Audio Commentary', 'jpn'),
+      ],
+      subtitle: [
+        SubtitleTrack('2', '简体', 'chi'),
+        SubtitleTrack('4', '版本 B', 'chi'),
+      ],
+    );
+    var keys = PlaybackTrackKeys(first, tracks, (_) => null);
+    var links = const PlaybackTrackLinks().update(keys, '2', '4');
+
+    test('独立窗口按目录保存规则，换集时允许重排、语言别名和评论简写', () async {
+      var remote = _remoteSettings(_Settings());
+      await remote.write(PlaybackTrackLinks.settingKey(first), links.encode());
+      var saved = PlaybackTrackLinks.parse(
+        await remote.read(PlaybackTrackLinks.settingKey(second)),
+      );
+      var next = PlaybackTrackKeys(
+        second,
+        const Tracks(
+          audio: [
+            AudioTrack('7', 'Comment', 'ja'),
+            AudioTrack('2', '本篇', 'ja'),
+          ],
+          subtitle: [
+            SubtitleTrack('9', '版本 B', 'zh'),
+            SubtitleTrack('4', '简体', 'zh'),
+          ],
+        ),
+        (_) => null,
+      );
+      expect(saved.resolve(next), {'7': '9'});
+      var other = _video('other/Show - 02.mkv');
+      expect(
+        PlaybackTrackLinks.settingKey(other),
+        isNot(PlaybackTrackLinks.settingKey(second)),
+      );
+    });
+
+    test('换绑和解除双向生效，不允许链接自动或关闭占位项', () {
+      var both = links.update(keys, '1', '2');
+      expect(both.resolve(keys), {'2': '4', '1': '2'});
+      var changed = both.update(keys, '1', '4');
+      expect(changed.resolve(keys), {'1': '4'});
+      expect(changed.update(keys, '1', null).resolve(keys), isEmpty);
+      expect(() => links.update(keys, 'auto', '2'), throwsStateError);
+      expect(() => links.update(keys, '1', 'no'), throwsStateError);
+    });
+
+    test('字幕缺失或重复时不按旧编号套用，无法区分的手动选择仅限当前文件', () {
+      var missing = Tracks(
+        audio: tracks.audio,
+        subtitle: [tracks.subtitle.first],
+      );
+      var duplicate = Tracks(
+        audio: tracks.audio,
+        subtitle: [...tracks.subtitle, const SubtitleTrack('6', '版本 B', 'chi')],
+      );
+      var same = PlaybackTrackKeys(first, duplicate, (_) => null);
+      var next = PlaybackTrackKeys(second, duplicate, (_) => null);
+      expect(
+        links.resolve(PlaybackTrackKeys(second, missing, (_) => null)),
+        isEmpty,
+      );
+      expect(links.resolve(next), isEmpty);
+      var local = const PlaybackTrackLinks().update(same, '2', '6');
+      expect(local.resolve(same), {'2': '6'});
+      expect(local.resolve(next), isEmpty);
+      expect(links.resolve(keys), {'2': '4'});
+    });
+
+    test('外挂字幕忽略片名和集数，保留评论编号，缺少对应编号时不串轨', () {
+      PlaybackTrackKeys external(PlaybackItem item, String name) =>
+          PlaybackTrackKeys(item, tracks, (id) => id == '4' ? name : null);
+      var original = external(first, 'Show - 01.Comment1.chs.ass');
+      var saved = const PlaybackTrackLinks().update(original, '2', '4');
+      expect(saved.resolve(external(second, 'Show - 02.Comment1.chs.ass')), {
+        '2': '4',
+      });
+      expect(
+        saved.resolve(external(second, 'Show - 02.Comment2.chs.ass')),
+        isEmpty,
+      );
+    });
+  });
+
   test('独立窗口允许原有配置，继续拒绝其他配置和不完整字幕键', () async {
     var settings = _Settings();
     var remote = _remoteSettings(settings);
@@ -570,6 +737,7 @@ void main() {
     for (var key in [
       'bangumiToken',
       PlaybackSubtitleFiles.settingsKeyPrefix,
+      PlaybackTrackLinks.prefix,
       'playbackSubtitlesOther:video.mkv',
     ]) {
       await expectLater(remote.read(key), throwsStateError);

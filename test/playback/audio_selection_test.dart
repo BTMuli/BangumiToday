@@ -163,6 +163,19 @@ void main() {
     expect(preferredPlaybackAudio([commentary]), commentary);
   });
 
+  test('Comment 简写与多语言评论标记都能避开默认评论轨并跨集恢复', () {
+    const comment = AudioTrack('3', 'COMMENT', 'ja', isDefault: true);
+    expect(preferredPlaybackAudio([comment, _japanese]), _japanese);
+    var preference = PlaybackAudioSelection.fromTrack(comment, [
+      comment,
+      _japanese,
+    ]);
+    for (var title in ['Audio Commentary', '副音声', '声优评论', 'コメンタリー']) {
+      var next = AudioTrack('8', title, 'jpn');
+      expect(preference.select([_japanese, next]), next);
+    }
+  });
+
   test('手动选择跨集跟随语言而不是原编号，缺轨时回退但不覆盖偏好', () {
     var preference = PlaybackAudioSelection.fromTrack(_english, _tracks);
     const nextEnglish = AudioTrack('9', null, 'en');
