@@ -1,20 +1,28 @@
 // Dart imports:
 import 'dart:async';
+import 'dart:io';
 
 // Package imports:
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 // Project imports:
+import '../../core/utils/playback_paths.dart';
+import '../../data/repositories/episode_mark_gateway_impl.dart';
+import '../../data/repositories/playback_episodes.dart';
 import '../../models/bangumi/bangumi_enum.dart';
 import '../../models/bangumi/bangumi_model.dart';
 import '../../models/database/app_bmf_model.dart';
 import '../../models/hive/nav_model.dart';
+import '../../models/playback/playback_item.dart';
 import '../../providers/app_providers.dart';
 import '../../providers/episode_mark_providers.dart';
+import '../../providers/playback_episode_link_providers.dart';
 import '../../ui/bt_dialog.dart';
 import '../../ui/bt_infobar.dart';
 import '../../widgets/common/empty_state.dart';
+import '../../widgets/download/manual_download_dialog.dart';
+import '../../widgets/playback/playback_drop_target.dart';
 import '../../widgets/subject_detail/subject_rss_search_dialog.dart';
 import '../subject_search/subject_search_page.dart';
 import 'episode_detail_page.dart';
@@ -23,11 +31,13 @@ import 'subject_detail_prefetch.dart';
 import 'subject_detail_refreshable.dart';
 import 'subject_detail_resources.dart';
 import 'subject_detail_view_data.dart';
+import 'subject_episode_files_dialog.dart';
 import 'subject_review_detail_page.dart';
 import 'subject_stat_providers.dart';
 
 part 'subject_detail_page/header.dart';
 part 'subject_detail_page/content.dart';
+part 'subject_detail_page/drop.dart';
 
 /// 番剧详情
 class SubjectDetailPage extends ConsumerStatefulWidget {
@@ -348,7 +358,7 @@ class _SubjectDetailPageState extends ConsumerState<SubjectDetailPage>
 
   /// 构建条目详情页
   Widget buildSubjectPage() {
-    return ScaffoldPage(
+    var page = ScaffoldPage(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       header: buildHeader(),
       content: Stack(
@@ -366,6 +376,15 @@ class _SubjectDetailPageState extends ConsumerState<SubjectDetailPage>
             ),
         ],
       ),
+    );
+    var subject = data;
+    if (subject == null) return page;
+    return PlaybackDropTarget(
+      key: ValueKey(subject.id),
+      onTorrentDrop: (paths) =>
+          showManualDownloadDialog(context, ref, torrentPaths: paths),
+      onSubjectDrop: (paths) => _associateDrop(subject, paths),
+      child: page,
     );
   }
 }

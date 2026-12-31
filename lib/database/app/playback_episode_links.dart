@@ -93,14 +93,34 @@ class PlaybackEpisodeLinksStorage implements PlaybackEpisodeLinks {
 
   @override
   Future<void> write(PlaybackEpisodeLink link) async {
+    _validateLink(link);
+    await db
+        .into(db.appPlaybackEpisodeLink)
+        .insertOnConflictUpdate(_linkCompanion(link));
+  }
+
+  @override
+  Future<void> addMissing(Iterable<PlaybackEpisodeLink> links) async {
+    var rows = links.map((link) {
+      _validateLink(link);
+      return _linkCompanion(link);
+    }).toList();
+    if (rows.isEmpty) return;
+    await db.batch((batch) {
+      batch.insertAll(
+        db.appPlaybackEpisodeLink,
+        rows,
+        mode: InsertMode.insertOrIgnore,
+      );
+    });
+  }
+
+  void _validateLink(PlaybackEpisodeLink link) {
     if (link.subject <= 0 ||
         (link.episode != null && link.episode! <= 0) ||
         !PlaybackPaths.isVideo(link.filePath)) {
       throw ArgumentError('请选择视频文件和有效章节');
     }
-    await db
-        .into(db.appPlaybackEpisodeLink)
-        .insertOnConflictUpdate(_linkCompanion(link));
   }
 
   @override

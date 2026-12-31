@@ -7,6 +7,9 @@ abstract interface class PlaybackEpisodeLinks {
   Stream<Map<String, PlaybackEpisodeLink>> watchAll();
   Future<void> write(PlaybackEpisodeLink link);
 
+  /// Batch matching must never replace a manual choice or exclusion.
+  Future<void> addMissing(Iterable<PlaybackEpisodeLink> links);
+
   /// Remove only this association, preserving a newer reassignment.
   Future<void> remove(PlaybackEpisodeLink link);
 

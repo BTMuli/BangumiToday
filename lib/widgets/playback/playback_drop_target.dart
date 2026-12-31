@@ -10,52 +10,66 @@ import 'package:super_drag_and_drop/super_drag_and_drop.dart';
 // Project imports:
 import '../../core/errors/playback_unavailable.dart';
 import '../../core/services/playback_subtitle_files.dart';
+import '../../core/theme/bt_theme.dart';
 import '../../core/utils/download_paths.dart';
 import '../../core/utils/playback_paths.dart';
 import '../../pages/playback/playback_actions.dart';
 import '../../store/playback_store.dart';
 
-/// Receives external files over the whole window, including fullscreen routes.
+/// 窗口级文件拖放。条目页复用普通打开逻辑，并在右半区提供关联操作。
 class PlaybackDropTarget extends ConsumerStatefulWidget {
   const PlaybackDropTarget({
     super.key,
     required this.child,
     this.enabled = true,
     this.onTorrentDrop,
+    this.onSubjectDrop,
     this.playbackPageKey,
   });
 
   final Widget child;
   final bool enabled;
   final Future<void> Function(List<String> paths)? onTorrentDrop;
+  final Future<void> Function(List<String> paths)? onSubjectDrop;
   final GlobalKey? playbackPageKey;
 
   @override
   ConsumerState<PlaybackDropTarget> createState() => _PlaybackDropTargetState();
 }
 
+enum _DropZone { open, associate }
+
 class _PlaybackDropTargetState extends ConsumerState<PlaybackDropTarget> {
-  bool _dragging = false;
-  bool _opening = false;
+  _DropZone? _hovered;
+  _DropZone? _opening;
   String? _error;
   Timer? _errorTimer;
 
   bool get _dropEnabled =>
       mounted && widget.enabled && !ref.read(playbackStoreProvider).isClosed;
 
-  bool get _canDrop => _dropEnabled && !_opening;
+  bool get _canDrop => _dropEnabled && _opening == null;
 
-  void _setDragging(bool value) {
-    if (!mounted || _dragging == value) return;
-    setState(() => _dragging = value);
+  _DropZone _zoneAt(Offset position) =>
+      widget.onSubjectDrop != null && position.dx >= context.size!.width / 2
+      ? _DropZone.associate
+      : _DropZone.open;
+
+  void _highlight(_DropZone? zone) {
+    if (!mounted || _hovered == zone) return;
+    setState(() => _hovered = zone);
   }
 
   DropOperation _onDropOver(DropOverEvent event) {
+    // 关联未完成时，避免第二次拖入落到外层播放区域。
+    if (_opening != null && widget.onSubjectDrop != null) {
+      return DropOperation.forbidden;
+    }
     var accepted =
         _canDrop &&
         event.session.allowedOperations.contains(DropOperation.copy) &&
         event.session.items.any((item) => item.canProvide(Formats.fileUri));
-    _setDragging(accepted);
+    _highlight(accepted ? _zoneAt(event.position.local) : null);
     return accepted ? DropOperation.copy : DropOperation.none;
   }
 
@@ -79,15 +93,16 @@ class _PlaybackDropTargetState extends ConsumerState<PlaybackDropTarget> {
   }
 
   Future<void> _onPerformDrop(PerformDropEvent event) async {
-    _setDragging(false);
-    if (!_canDrop) return;
-    setState(() => _opening = true);
+    _highlight(null);
+    if (!_canDrop || event.acceptedOperation != DropOperation.copy) return;
+    var zone = _zoneAt(event.position.local);
+    setState(() => _opening = zone);
     // Request every URI while the drop session is valid. The native callback
     // returns immediately; reading and opening media must not block its thread.
-    unawaited(_openDrop(Future.wait(event.session.items.map(_readUri))));
+    unawaited(_openDrop(zone, Future.wait(event.session.items.map(_readUri))));
   }
 
-  Future<void> _openDrop(Future<List<Uri?>> pending) async {
+  Future<void> _openDrop(_DropZone zone, Future<List<Uri?>> pending) async {
     var store = ref.read(playbackStoreProvider);
     var currentKey = store.current?.key;
     var playlist = store.playlist;
@@ -96,6 +111,13 @@ class _PlaybackDropTargetState extends ConsumerState<PlaybackDropTarget> {
       // Let the native drag loop finish before invoking window/player plugins.
       await Future<void>.delayed(Duration.zero);
       if (!_dropEnabled) return;
+      if (zone == _DropZone.associate) {
+        _clearError();
+        await widget.onSubjectDrop!(
+          PlaybackPaths.droppedLocalPaths(uris).toList(),
+        );
+        return;
+      }
       var torrents = DownloadPaths.droppedTorrents(uris);
       var onTorrentDrop = widget.onTorrentDrop;
       if (torrents.isNotEmpty && onTorrentDrop != null) {
@@ -157,12 +179,14 @@ class _PlaybackDropTargetState extends ConsumerState<PlaybackDropTarget> {
       );
     } catch (error) {
       if (!_dropEnabled) return;
-      var message = consumePlaybackError(ref, error);
+      var message = zone == _DropZone.associate
+          ? '关联失败：$error'
+          : consumePlaybackError(ref, error);
       _errorTimer?.cancel();
       setState(() => _error = message);
       _errorTimer = Timer(const Duration(seconds: 6), _clearError);
     } finally {
-      if (mounted) setState(() => _opening = false);
+      if (mounted) setState(() => _opening = null);
     }
   }
 
@@ -189,13 +213,40 @@ class _PlaybackDropTargetState extends ConsumerState<PlaybackDropTarget> {
       hitTestBehavior: HitTestBehavior.opaque,
       onDropOver: _onDropOver,
       onPerformDrop: _onPerformDrop,
-      onDropLeave: (_) => _setDragging(false),
-      onDropEnded: (_) => _setDragging(false),
+      onDropLeave: (_) => _highlight(null),
+      onDropEnded: (_) => _highlight(null),
       child: Stack(
         fit: StackFit.expand,
         children: [
           widget.child,
-          if (_dragging && enabled)
+          if (_opening == _DropZone.associate)
+            const Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(child: ProgressBar(strokeWidth: 3)),
+            ),
+          if (_hovered != null && enabled && widget.onSubjectDrop != null)
+            IgnorePointer(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _dropPanel(
+                    _DropZone.open,
+                    FluentIcons.play,
+                    '播放或下载',
+                    '直接播放视频，用种子添加下载任务',
+                  ),
+                  _dropPanel(
+                    _DropZone.associate,
+                    FluentIcons.link,
+                    '关联到当前条目',
+                    '视频匹配剧集，文件夹设为下载目录',
+                  ),
+                ],
+              ),
+            )
+          else if (_hovered != null && enabled)
             Positioned.fill(
               child: IgnorePointer(
                 child: Container(
@@ -250,6 +301,48 @@ class _PlaybackDropTargetState extends ConsumerState<PlaybackDropTarget> {
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  Widget _dropPanel(_DropZone zone, IconData icon, String title, String hint) {
+    var theme = FluentTheme.of(context);
+    var active = _hovered == zone;
+    var accent = theme.accentColor;
+    return Expanded(
+      child: Container(
+        margin: const EdgeInsets.all(6),
+        padding: const EdgeInsets.all(16),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: Color.alphaBlend(
+            accent.withValues(alpha: active ? 0.16 : 0),
+            theme.micaBackgroundColor.withValues(alpha: 0.94),
+          ),
+          borderRadius: BTRadius.largeBR,
+          border: Border.all(
+            color: active ? accent : BTColors.divider(context),
+            width: 2,
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 28, color: active ? accent : null),
+            const SizedBox(height: 12),
+            Text(
+              title,
+              style: BTTypography.subtitle(context),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              hint,
+              style: BTTypography.body(context),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
       ),
     );
   }

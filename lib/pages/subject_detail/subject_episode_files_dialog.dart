@@ -44,25 +44,33 @@ Future<void> showSubjectEpisodeFiles(
   required BangumiEpisode episode,
 }) => _showSubjectFileAssociation(context, subject: subject, episode: episode);
 
-Future<void> showSubjectFileEpisodes(
+/// 拖入时返回是否关联到剧集，显式排除返回 false，关闭对话框返回 null。
+Future<bool?> showSubjectFileEpisodes(
   BuildContext context, {
   required int subject,
   required String filePath,
-}) =>
-    _showSubjectFileAssociation(context, subject: subject, filePath: filePath);
+  bool fromDrop = false,
+}) => _showSubjectFileAssociation(
+  context,
+  subject: subject,
+  filePath: filePath,
+  fromDrop: fromDrop,
+);
 
-Future<void> _showSubjectFileAssociation(
+Future<bool?> _showSubjectFileAssociation(
   BuildContext context, {
   required int subject,
   BangumiEpisode? episode,
   String? filePath,
-}) => showDialog<void>(
+  bool fromDrop = false,
+}) => showDialog<bool>(
   context: context,
   barrierDismissible: true,
   builder: (_) => _SubjectEpisodeFilesDialog(
     subject: subject,
     episode: episode,
     filePath: filePath,
+    fromDrop: fromDrop,
   ),
 );
 
@@ -72,11 +80,13 @@ class _SubjectEpisodeFilesDialog extends ConsumerStatefulWidget {
     required this.subject,
     this.episode,
     this.filePath,
+    this.fromDrop = false,
   }) : assert((episode != null) != (filePath != null));
 
   final int subject;
   final BangumiEpisode? episode;
   final String? filePath;
+  final bool fromDrop;
 
   @override
   ConsumerState<_SubjectEpisodeFilesDialog> createState() =>
@@ -360,6 +370,12 @@ class _SubjectEpisodeFilesDialogState
         episode: episode,
       ),
     );
+    if (mounted &&
+        widget.fromDrop &&
+        ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop(episode != null);
+      return;
+    }
     if (mounted && removing) {
       setState(() {
         _selectedFile = null;
@@ -471,9 +487,12 @@ class _SubjectEpisodeFilesDialogState
             rules: rules,
           ).reason
         : null;
+    // 拖入的文件可能不在下载目录中，新增规则命中后仍需保存文件关联。
     var unchanged = selectedEpisode == 0
         ? linked?.subject == widget.subject && linked!.excluded
-        : effective != null && effective.episode == selectedEpisode;
+        : effective != null &&
+              effective.episode == selectedEpisode &&
+              (!widget.fromDrop || linked != null);
     var loading =
         _loadingFiles ||
         chapterData.isLoading ||
@@ -721,7 +740,7 @@ class _SubjectEpisodeFilesDialogState
                         await _save();
                       })
                     : null,
-                child: const Text('保存修正'),
+                child: Text(widget.fromDrop ? '保存' : '保存修正'),
               ),
             ],
             Button(

@@ -1,6 +1,35 @@
 // Project imports:
+import '../../core/utils/playback_episode_files.dart';
 import '../../domain/repositories/bangumi_repository.dart';
+import '../../domain/repositories/episode_mark_gateway.dart';
+import '../../domain/repositories/playback_episode_links.dart';
 import '../../models/bangumi/bangumi_model.dart';
+import '../../models/playback/playback_item.dart';
+
+/// Unlike a directory scan, an explicit drop must survive outside the download
+/// root. Persist only new matches and return unresolved files in drop order.
+Future<List<String>> linkDroppedVideos({
+  required int subject,
+  required Iterable<String> files,
+  required Iterable<EpisodeMarkEpisode> episodes,
+  required PlaybackEpisodeLinks storage,
+}) async {
+  var (links, rules) = await (storage.readAll(), storage.readRules()).wait;
+  var matched = resolvePlaybackEpisodeFiles(
+    subject: subject,
+    files: files,
+    episodes: episodes,
+    manualLinks: links,
+    rules: rules,
+  );
+  await storage.addMissing(
+    matched.values.where((link) => !links.containsKey(link.key)),
+  );
+  return [
+    for (var file in files)
+      if (!matched.containsKey(PlaybackItem.pathKey(file))) file,
+  ];
+}
 
 /// Matching needs the complete chapter list, including missing local episodes.
 Future<List<BangumiEpisode>> loadPlaybackEpisodes(

@@ -1,5 +1,24 @@
 part of '../subject_detail_resources.dart';
 
+/// 资源页和拖入入口共用目录占用检查，并保留条目最新的订阅配置。
+Future<bool> setSubjectDownloadDirectory(
+  BuildContext context,
+  BmfRepository repo,
+  AppBmfModel fallback,
+  String directory,
+) async {
+  if (await repo.checkDir(directory, excludeSubject: fallback.subject)) {
+    if (context.mounted) await BtInfobar.error(context, '该目录已被其他条目使用');
+    return false;
+  }
+  var model = await repo.read(fallback.subject) ?? fallback;
+  if (!context.mounted) return false;
+  if (model.download != directory) {
+    await repo.write(model.copyWith(download: directory));
+  }
+  return true;
+}
+
 extension _ResourceActions on _SubjectDetailResourcesState {
   Future<AppBmfModel> _currentModel() async =>
       await ref.read(bmfRepositoryProvider).read(widget.subjectId) ??
@@ -50,14 +69,13 @@ extension _ResourceActions on _SubjectDetailResourcesState {
       currentPath: _bmf.download,
     );
     if (directory == null || !mounted) return;
-    var repo = ref.read(bmfRepositoryProvider);
-    if (await repo.checkDir(directory, excludeSubject: widget.subjectId)) {
-      if (mounted) await BtInfobar.error(context, '该目录已被其他条目使用');
-      return;
-    }
-    var model = await _currentModel();
-    await repo.write(model.copyWith(download: directory));
-    if (mounted) await _loadModel();
+    var saved = await setSubjectDownloadDirectory(
+      context,
+      ref.read(bmfRepositoryProvider),
+      _emptyModel(),
+      directory,
+    );
+    if (saved && mounted) await _loadModel();
   }
 
   Future<void> _editTitle() async {

@@ -10,9 +10,11 @@ import 'package:path/path.dart' as path;
 import 'package:sqlite3/sqlite3.dart' as sqlite;
 
 // Project imports:
+import 'package:bangumi_today/data/repositories/playback_episodes.dart';
 import 'package:bangumi_today/database/app/playback_episode_links.dart';
 import 'package:bangumi_today/database/bt_hive.dart';
 import 'package:bangumi_today/database/drift/bt_database.dart';
+import 'package:bangumi_today/domain/repositories/episode_mark_gateway.dart';
 import 'package:bangumi_today/models/playback/playback_episode_link.dart';
 import 'package:bangumi_today/models/playback/playback_episode_rule.dart';
 
@@ -88,6 +90,75 @@ void main() {
     expect((await storage.readRules()).single.id, rule.id);
     await storage.removeRule(rule);
     expect(await storage.readRules(), isEmpty);
+  });
+
+  test('拖入视频按集号和规则保存关联，冲突与未匹配文件按原顺序交给用户', () async {
+    var db = BtDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    var storage = PlaybackEpisodeLinksStorage(database: db);
+    String file(String name) => path.join(tempDir.path, '$name.mkv');
+    var manual = PlaybackEpisodeLink(
+      filePath: file('EP03'),
+      subject: 42,
+      episode: 101,
+    );
+    var foreign = PlaybackEpisodeLink(
+      filePath: file('EP02'),
+      subject: 7,
+      episode: 202,
+    );
+    var excluded = PlaybackEpisodeLink(
+      filePath: file('EP01'),
+      subject: 42,
+      episode: null,
+    );
+    await storage.write(manual);
+    await storage.write(foreign);
+    await storage.write(excluded);
+    await storage.writeRule(
+      PlaybackEpisodeRule(
+        id: 'offset',
+        subject: 42,
+        pattern: r'番剧-(\d+)',
+        offset: -10,
+        type: 0,
+        exampleFile: '番剧-12.mkv',
+      ),
+    );
+    var pending = await linkDroppedVideos(
+      subject: 42,
+      files: [
+        file('番剧-12'),
+        foreign.filePath,
+        file('未知'),
+        file('[字幕组] 第03話'),
+        excluded.filePath,
+        manual.filePath,
+      ],
+      episodes: [
+        for (var i = 1; i <= 3; i++)
+          EpisodeMarkEpisode(
+            id: 100 + i,
+            type: 0,
+            sort: i.toDouble(),
+            name: '',
+          ),
+      ],
+      storage: storage,
+    );
+    expect(pending, [foreign.filePath, file('未知'), excluded.filePath]);
+    // 在扫描和批量保存之间新增的手动修正也必须保留。
+    await storage.addMissing([
+      PlaybackEpisodeLink(filePath: manual.filePath, subject: 42, episode: 103),
+    ]);
+    var links = await storage.readAll();
+    expect(links, hasLength(5));
+    expect(links[manual.key]?.episode, 101);
+    expect(links[foreign.key]?.subject, 7);
+    expect(links[excluded.key]?.excluded, isTrue);
+    var byFile = {for (var link in links.values) link.filePath: link.episode};
+    expect(byFile[file('番剧-12')], 102);
+    expect(byFile[file('[字幕组] 第03話')], 103);
   });
 
   test('v4 升级至 v5 时导入并删除 Hive 剧集盒', () async {
