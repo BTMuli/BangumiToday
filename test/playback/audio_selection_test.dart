@@ -362,6 +362,48 @@ void main() {
     expect(player.selected.length, selectedCount);
   });
 
+  test('按字幕切换评论音轨，轨道刷新时保留，换集后恢复原有音轨偏好', () async {
+    const comment = AudioTrack('3', 'Commentary', 'jpn');
+    const tracks = [..._tracks, comment];
+    const pairs = {'1': '5', '2': '5', '3': '8'};
+    var settings = _Settings();
+    var player = _Player()..media(tracks, selected: _japanese);
+    var controller = _controller(settings, player);
+    await controller.setAudioTrack(_english);
+    settings.failWrite = true;
+    await controller.followSubtitle('8', pairs);
+    expect(player.state.track.audio, comment);
+    await controller.selectTrack();
+    expect(player.state.track.audio, comment);
+    await controller.followSubtitle('5', pairs);
+    expect(player.state.track.audio, _english);
+
+    await controller.followSubtitle('8', pairs);
+    await controller.prepareMedia();
+    player.media(tracks, selected: _japanese);
+    await controller.selectTrack();
+    expect(player.state.track.audio, _english);
+  });
+
+  test('共享字幕保留当前配音，未匹配字幕不切轨，主动选音轨后结束字幕联动覆盖', () async {
+    const pairs = {'1': '7', '2': '7'};
+    var player = _Player()..media(_tracks, selected: _english);
+    var controller = _controller(_Settings(), player);
+    await controller.followSubtitle('7', pairs);
+    await controller.followSubtitle('9', pairs);
+    expect(player.selected, isEmpty);
+
+    player.media(_tracks, selected: _japanese);
+    await controller.followSubtitle('7', const {'1': '7'});
+    expect(player.state.track.audio, _english);
+    await controller.setAudioTrack(AudioTrack.auto());
+    await controller.selectTrack();
+    expect(player.state.track.audio, _japanese);
+    await controller.setAudioTrack(AudioTrack.no());
+    await controller.followSubtitle('7', pairs);
+    expect(player.state.track.audio.id, 'no');
+  });
+
   test('关闭音轨跨集和重建保持静音，保存失败不改变当前选择', () async {
     var settings = _Settings();
     var player = _Player()..media(_tracks, selected: _japanese);

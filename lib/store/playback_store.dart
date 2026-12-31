@@ -747,8 +747,13 @@ class PlaybackStore extends ChangeNotifier {
     _notify();
   });
 
-  // Preview what switching to each audio track would select, even when
-  // another track is playing. Never persist these as manual links.
+  // Use the same pairs for reverse selection and the track menus.
+  Map<String, String> get _subtitleByAudio => {
+    ...automaticTrackMatches,
+    ..._trackLinks,
+  };
+
+  // Never persist automatic matches as manual links.
   Map<String, String> get automaticTrackMatches {
     var tracks = _mpv.player?.state.tracks;
     if (tracks == null) return const {};
@@ -924,11 +929,15 @@ class PlaybackStore extends ChangeNotifier {
     var sessionId = _session.id;
     var automatic = track.id == 'auto';
     // Mark the manual choice before queued automatic selections can run.
-    _manualSubtitles = !automatic;
+    if (!automatic) _manualSubtitles = true;
     return _serial(() async {
       if (_session.id != sessionId || current == null) return;
+      _manualSubtitles = !automatic;
       if (!automatic) {
         await _mpv.player?.setSubtitleTrack(track);
+        if (track.id != 'no') {
+          await _audio.followSubtitle(track.id, _subtitleByAudio);
+        }
       } else {
         await _autoSelectSubtitle();
       }
@@ -1071,6 +1080,14 @@ class PlaybackStore extends ChangeNotifier {
       }
       await _loadPreferences();
       await _audio.setAudioTrack(track);
+      // Resume following audio after a paired subtitle was selected manually.
+      // Keep disabled or unpaired subtitles pinned.
+      var subtitleId = _mpv.player?.state.track.subtitle.id;
+      if (_manualSubtitles &&
+          track.id != 'no' &&
+          _subtitleByAudio.containsValue(subtitleId)) {
+        _manualSubtitles = false;
+      }
       // Changing aid does not necessarily emit a new track list.
       await _autoSelectSubtitle();
       _notify();

@@ -60,6 +60,8 @@ class PlaybackAudioController {
   PlaybackWasapiFormat? _wasapiFormat;
   PlaybackAudioSelection _trackSelection =
       const PlaybackAudioSelection.automatic();
+  // A subtitle can override the saved audio preference for this file only.
+  String? _subtitleAudioId;
 
   bool get automaticTracks => _trackSelection.automatic;
   bool get loudnessEnabled => _loudnessEnabled;
@@ -127,6 +129,7 @@ class PlaybackAudioController {
     );
     if (isClosed()) return;
     _trackSelection = selection;
+    _subtitleAudioId = null;
     if (selection.automatic) {
       await selectTrack();
     } else {
@@ -136,10 +139,29 @@ class PlaybackAudioController {
     onChanged();
   }
 
+  Future<void> followSubtitle(
+    String subtitleId,
+    Map<String, String> subtitleByAudio,
+  ) async {
+    var player = readPlayer();
+    if (isClosed() || player == null || _trackSelection.disabled) return;
+    var state = player.state;
+    // Several dubs may share a subtitle. Keep the current dub if it fits.
+    if (subtitleByAudio[state.track.audio.id] == subtitleId) return;
+    var candidates = state.tracks.audio.where(
+      (track) => subtitleByAudio[track.id] == subtitleId,
+    );
+    var track = _trackSelection.select(candidates);
+    if (track == null) return;
+    await _applyTrack(track);
+    _subtitleAudioId = track.id;
+  }
+
   /// Clear a previous file's numeric aid before load; a disabled preference
   /// must stay silent even before the new file's track list arrives.
   Future<void> prepareMedia() async {
     if (isClosed()) return;
+    _subtitleAudioId = null;
     await readPlayer()?.setAudioTrack(
       _trackSelection.disabled ? AudioTrack.no() : AudioTrack.auto(),
     );
@@ -155,7 +177,10 @@ class PlaybackAudioController {
         session.completed) {
       return;
     }
-    var track = _trackSelection.select(player.state.tracks.audio);
+    var tracks = player.state.tracks.audio;
+    var track =
+        tracks.where((t) => t.id == _subtitleAudioId).firstOrNull ??
+        _trackSelection.select(tracks);
     if (track != null) await _applyTrack(track);
   }
 
