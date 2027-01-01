@@ -16,18 +16,24 @@ class PlaybackJanaiFrameRate {
   double? get inputFramesPerSecond =>
       framesPerSecond == null ? null : framesPerSecond! / playbackRate;
 
-  /// One frame per media-time bucket avoids drift at fractional playback rates.
-  /// Missing PTS passes through; the first backwards timestamp is retained.
-  String get graph {
+  String get graph => graphForRefresh(null);
+
+  /// Decoder pre-roll can start the selector before the paused seek target.
+  /// Keep that exact frame even if its bucket already has a selected frame.
+  /// Allow for timestamp rounding when mpv converts to the lavfi time base.
+  String graphForRefresh(double? position) {
+    var keep = position == null ? '' : 'lt(abs(t-$position),0.001)+';
     var input = inputFramesPerSecond;
     if (input == null) {
       var rate = playbackRate.toStringAsPrecision(12);
       // Keep the first frame and one out of every playbackRate input frames,
       // including fractional rates. This also works before PTS/FPS is known.
-      return "select='gt(floor(n/$rate),floor((n-1)/$rate))'";
+      return "select='${keep}gt(floor(n/$rate),floor((n-1)/$rate))'";
     }
+    // One frame per media-time bucket avoids drift at fractional rates.
     var frequency = input.toStringAsPrecision(12);
-    return "select='isnan(t)+isnan(prev_selected_t)+lt(t,prev_selected_t)+"
+    return "select='${keep}isnan(t)+isnan(prev_selected_t)+"
+        'lt(t,prev_selected_t)+'
         'gt(floor((t-start_t)*$frequency+0.000001),'
         "floor((prev_selected_t-start_t)*$frequency+0.000001))'";
   }

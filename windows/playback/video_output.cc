@@ -387,7 +387,7 @@ void VideoOutput::InitializeD3D11Async() {
         }, this, nullptr);
   }
   if (d3d11_completion_wait_)
-    d3d11_events_ = mpv_create_weak_client(handle_, "bt-d3d11-async");
+    d3d11_events_ = mpv_create_weak_client(handle_, "bt_d3d11_async");
   if (!d3d11_events_) {
     CloseD3D11Async();
     BangumiNativeLog("VideoOutput: D3D11 asynchronous wake unavailable; using synchronous publication");
@@ -397,6 +397,7 @@ void VideoOutput::InitializeD3D11Async() {
   // only the lifecycle/discontinuity messages needed to protect snapshots.
   for (int i = MPV_EVENT_NONE + 1; i <= MPV_EVENT_HOOK; ++i) {
     const bool needed = i == MPV_EVENT_SEEK ||
+                        i == MPV_EVENT_CLIENT_MESSAGE ||
                         i == MPV_EVENT_START_FILE ||
                         i == MPV_EVENT_END_FILE ||
                         i == MPV_EVENT_PLAYBACK_RESTART ||
@@ -422,6 +423,7 @@ void VideoOutput::InitializeD3D11Async() {
 }
 
 void VideoOutput::CloseD3D11Async() {
+  paused_redraw_.reset();
   InvalidateD3D11Ready();
   d3d11_clocked_ = false;
   d3d11_async_enabled_ = false;
@@ -456,8 +458,24 @@ bool VideoOutput::ReadD3D11Events() {
     bool invalidate = false;
     bool redraw = false;
     switch (event->event_id) {
+      case MPV_EVENT_CLIENT_MESSAGE: {
+        const auto* message =
+            static_cast<mpv_event_client_message*>(event->data);
+        if (message && message->num_args == 3 &&
+            std::strcmp(message->args[0], "bt-paused-redraw") == 0 &&
+            message->args[1][0] == '@') {
+          // Copy event-owned strings before the next mpv_wait_event. A newer
+          // transition supersedes any request still waiting on this worker.
+          paused_redraw_ = PausedRedraw{message->args[1], message->args[2]};
+          // mpv can deliver this message before the pause property change.
+          // In that case the pause event below will schedule the redraw.
+          if (d3d11_paused_.value_or(false)) render_queue_.Request(true);
+        }
+        break;
+      }
       case MPV_EVENT_SEEK:
       case MPV_EVENT_START_FILE:
+        paused_redraw_.reset();
         d3d11_seeking_ = true;
         invalidate = true;
         break;
@@ -470,6 +488,7 @@ bool VideoOutput::ReadD3D11Events() {
         invalidate = true;
         break;
       case MPV_EVENT_END_FILE: {
+        paused_redraw_.reset();
         const auto* end = static_cast<mpv_event_end_file*>(event->data);
         // The final completed frame is still useful at natural EOF.
         invalidate = !end || end->reason != MPV_END_FILE_REASON_EOF;
@@ -484,7 +503,8 @@ bool VideoOutput::ReadD3D11Events() {
           invalidate = d3d11_paused_ && *d3d11_paused_ != paused;
           // A pause after early rendering must show the current paused image,
           // not publish a snapshot scheduled against the old clock later.
-          redraw = invalidate && paused;
+          redraw = paused && (invalidate || paused_redraw_.has_value());
+          if (invalidate && !paused) paused_redraw_.reset();
           d3d11_paused_ = paused;
         } else if (event->reply_userdata == 2 &&
                    property->format == MPV_FORMAT_DOUBLE) {
@@ -495,6 +515,7 @@ bool VideoOutput::ReadD3D11Events() {
         break;
       }
       case MPV_EVENT_QUEUE_OVERFLOW:
+        paused_redraw_.reset();
         invalidate = true;
         d3d11_async_enabled_ = false;
         break;
@@ -523,8 +544,8 @@ bool VideoOutput::ReadD3D11Events() {
       d3d11_barrier_ = true;
       InvalidateD3D11Ready();
       d3d11_surface_manager_->DiscardPending();
-      if (redraw) render_queue_.Request(true);
     }
+    if (redraw) render_queue_.Request(true);
   }
 }
 
@@ -753,11 +774,16 @@ void VideoOutput::ProcessRender(bool force, double queue_ms,
   sample.queue_ms = queue_ms;
   sample.requests = requests;
   sample.force = force;
+  std::optional<PausedRedraw> redraw;
   try {
     if (d3d11_surface_manager_) {
       try {
         if (!ReadD3D11Events()) return;
         if (force) {
+          // Only this forced Draw can satisfy the request. Polling an older
+          // completion, an exception, or a later regular frame cannot.
+          if (d3d11_paused_.value_or(false) && !d3d11_seeking_)
+            redraw = std::exchange(paused_redraw_, std::nullopt);
           InvalidateD3D11Ready();
           d3d11_surface_manager_->DiscardPending();
         } else {
@@ -876,6 +902,16 @@ void VideoOutput::ProcessRender(bool force, double queue_ms,
     if (d3d11_surface_manager_) InvalidateD3D11Ready();
     if (!Render(&sample)) return;
     if (d3d11_surface_manager_) d3d11_barrier_ = false;
+    if (redraw && d3d11_events_ && !destroyed_) {
+      // Draw drained older submissions and waited for GPU completion. The
+      // immutable texture is now registered and Flutter accepted the update.
+      const auto texture = std::to_string(texture_id_);
+      const char* reply[]{"script-message-to", redraw->client.c_str(),
+                          "bt-paused-published", redraw->token.c_str(),
+                          texture.c_str(), nullptr};
+      const auto status = mpv_command_async(d3d11_events_, 0, reply);
+      if (status < 0) BangumiNativeLog(mpv_error_string(status), true);
+    }
   } catch (const PlaybackGraphicsDeviceLost& error) {
     sample.device_lost = true;
     sample.finished = PlaybackRenderClock::now();
@@ -1361,14 +1397,13 @@ bool VideoOutput::Render(PlaybackRenderSample* sample) {
       throw std::runtime_error("Unable to render the software video frame.");
     }
   }
-  PublishFrame(sample);
-  return true;
+  return PublishFrame(sample);
 }
 
-void VideoOutput::PublishFrame(PlaybackRenderSample* sample) {
+bool VideoOutput::PublishFrame(PlaybackRenderSample* sample) {
   ScopedPlaybackTiming timing(sample, PlaybackRenderStage::publish);
   PublishTexture();
-  registrar_->texture_registrar()->MarkTextureFrameAvailable(texture_id_);
+  return registrar_->texture_registrar()->MarkTextureFrameAvailable(texture_id_);
 }
 
 void VideoOutput::SetTextureUpdateCallback(

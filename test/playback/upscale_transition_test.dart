@@ -11,6 +11,21 @@ import 'package:bangumi_today/models/playback/playback_janai_status.dart';
 import 'package:bangumi_today/models/playback/playback_upscale.dart';
 
 void main() {
+  test('扫线只采用已暂停且定位完成的原生帧时间戳', () async {
+    var backend = _Backend();
+    var upscaler = _createUpscaler(backend, onBeforeModeChange: (_) async {});
+    backend.position = 1.125;
+    expect(await upscaler.pausedFramePosition(10), isNull);
+    backend.paused = true;
+    backend.seeking = true;
+    expect(await upscaler.pausedFramePosition(10), isNull);
+    backend.seeking = false;
+    expect(await upscaler.pausedFramePosition(11), isNull);
+    expect(await upscaler.pausedFramePosition(10), 1.125);
+    backend.position = double.nan;
+    expect(await upscaler.pausedFramePosition(10), isNull);
+  });
+
   test(
     'native D3D11 adapter enables shader plan without GL renderer log',
     () async {
@@ -469,7 +484,13 @@ class _Backend extends PlaybackUpscaleBackend {
   List<String> _shaders = [];
   int? _janaiSlot;
   bool publishOutput = true;
+  bool paused = false;
+  bool seeking = false;
+  double? position;
   Completer<void>? filterFrame;
+
+  @override
+  Future<bool> confirmPausedFrame(int textureId) async => textureId == 10;
 
   @override
   Future<void> command(List<String> arguments) async {
@@ -478,6 +499,9 @@ class _Backend extends PlaybackUpscaleBackend {
 
   @override
   Future<Object?> read(String property) async => switch (property) {
+    'pause' => paused,
+    'seeking' => seeking,
+    'time-pos' => position,
     'gpu-dumb-mode' => 'auto',
     'glsl-shaders' => List<String>.of(_shaders),
     _ => null,

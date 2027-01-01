@@ -21,6 +21,7 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -128,7 +129,7 @@ class VideoOutput {
   void InvalidateD3D11Ready();
   void RenderNativeTarget(ID3D11Texture2D* target);
   void StoreGpuFrame(PlaybackRenderSample* sample);
-  void PublishFrame(PlaybackRenderSample* sample);
+  bool PublishFrame(PlaybackRenderSample* sample);
 
   void ObserveCompletedFrame(const PlaybackRenderSample& sample);
   void RecordRender(PlaybackRenderSample& sample, bool success,
@@ -215,6 +216,11 @@ class VideoOutput {
   // Only the render worker owns the observer, queue state, timer and wait.
   // The wait callback only clears its armed flag and posts a coalesced wake.
   mpv_handle* d3d11_events_ = nullptr;
+  struct PausedRedraw {
+    std::string client;
+    std::string token;
+  };
+  std::optional<PausedRedraw> paused_redraw_;
   HANDLE d3d11_completion_timer_ = nullptr;
   PTP_WAIT d3d11_completion_wait_ = nullptr;
   std::atomic<bool> d3d11_completion_armed_{false};

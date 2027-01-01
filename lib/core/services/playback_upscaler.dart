@@ -18,8 +18,12 @@ abstract class PlaybackUpscaleBackend {
   bool get nativeFrameSelection => false;
   bool get pollsJanaiPreparation => true;
 
+  /// Timestamp protected by the installed lavfi selector, if any.
+  double? get janaiRefreshPosition => null;
+
   Future<void> command(List<String> arguments);
   Future<Object?> read(String property);
+  Future<bool> confirmPausedFrame(int textureId) async => true;
   Future<void> shaders(List<String> paths);
 
   /// Prepares the selected engine independently of the installed filter
@@ -127,6 +131,33 @@ class PlaybackUpscaler {
 
   /// The old preset can remain loaded while its replacement output is pending.
   bool get applying => _applying != null && _applying != _applied;
+
+  /// During a seek, time-pos can already report the requested position while
+  /// the output still shows a different frame. Never use it for a comparison.
+  Future<double?> pausedFramePosition(int textureId) async {
+    if (_closed || !_mediaReady) return null;
+    var generation = _generation;
+    try {
+      var published = await backend.confirmPausedFrame(textureId);
+      if (!published || !_current(generation)) return null;
+      var (paused, seeking, position) = await (
+        backend.read('pause'),
+        backend.read('seeking'),
+        backend.read('time-pos'),
+      ).wait.timeout(const Duration(milliseconds: 350));
+      if (_current(generation) &&
+          paused == true &&
+          seeking == false &&
+          position is num &&
+          position.isFinite &&
+          position >= 0) {
+        return position.toDouble();
+      }
+    } catch (error) {
+      _trace('paused_frame unavailable error=$error');
+    }
+    return null;
+  }
 
   /// Mode confirmed by the refreshed filter frame and published output texture.
   /// AI status counters are throttled diagnostics, not presentation fences.
@@ -649,7 +680,8 @@ class PlaybackUpscaler {
     return selector['name'] == 'lavfi' &&
         selector['enabled'] == true &&
         params is Map &&
-        params['graph'] == frameRate.graph;
+        params['graph'] ==
+            frameRate.graphForRefresh(backend.janaiRefreshPosition);
   }
 
   bool _prepareJanai(PlaybackUpscalePlan next) {

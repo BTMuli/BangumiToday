@@ -28,7 +28,6 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
   final _preparation = PlaybackCoreMlPreparation();
   File? _configuration;
   File? _snapshot;
-  String? _filter;
   PlaybackJanaiFrameRate? _sampling;
   int _revision = 0;
   int _preparationRevision = 0;
@@ -93,7 +92,6 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
   Future<void> janai(int? slot, {PlaybackJanaiFrameRate? frameRate}) async {
     if (slot == null) {
       await adapter.setVideoFilters('');
-      _filter = null;
       _sampling = null;
       await _deleteConfiguration();
       return;
@@ -135,13 +133,17 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
         .map((entry) => '${entry.key}=${entry.value}')
         .join('\n');
     await configuration.writeAsString('$text\n');
-    var sampling = _samplingOptions(frameRate);
-    var filter =
-        '@${PlaybackUpscaleBackend.janaiFilterLabel}:'
-        '$janaiFilterName=slot=$slot:conf=${_quote(configuration.path)}'
-        ':fps=${sampling.fps}:rate=${sampling.rate}';
+    late PlaybackJanaiFrameRate? installedRate;
     try {
-      await adapter.setVideoFilters(filter);
+      await adapter.setVideoFiltersForFrame((position) {
+        // Core ML selects frames internally. Let the paused seek reach its
+        // exact frame, then enable sampling in place without another seek.
+        installedRate = position == null ? frameRate : null;
+        var sampling = _samplingOptions(installedRate);
+        return '@${PlaybackUpscaleBackend.janaiFilterLabel}:'
+            '$janaiFilterName=slot=$slot:conf=${_quote(configuration.path)}'
+            ':fps=${sampling.fps}:rate=${sampling.rate}';
+      });
     } catch (_) {
       if (await configuration.exists()) await configuration.delete();
       if (await snapshot.exists()) await snapshot.delete();
@@ -150,8 +152,8 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
     await _deleteConfiguration();
     _configuration = configuration;
     _snapshot = snapshot;
-    _filter = filter;
-    _sampling = frameRate;
+    _sampling = installedRate;
+    await janaiFrameRate(frameRate);
   }
 
   ({String fps, String rate}) _samplingOptions(PlaybackJanaiFrameRate? value) =>
@@ -162,7 +164,7 @@ class NativeCoreMlPlaybackUpscaleBackend extends NativePlaybackUpscaleBackend {
 
   @override
   Future<void> janaiFrameRate(PlaybackJanaiFrameRate? value) async {
-    if (_filter == null || _sampling == value) return;
+    if (_configuration == null || _sampling == value) return;
     var sampling = _samplingOptions(value);
     await adapter.command([
       'vf-command',

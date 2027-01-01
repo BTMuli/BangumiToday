@@ -33,6 +33,7 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
   Timer? _deadline;
   int _epoch = 0;
   int? _revealingEpoch;
+  double? _capturedPosition;
   PlaybackTransitionPause? _pauseOwner;
   int? _pauseToken;
   bool _enabled = false;
@@ -159,12 +160,19 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
       if (!mounted || epoch != _epoch || !_enabled || store.isClosed) {
         return true;
       }
-      // Present the paused texture before capturing, so both sides show the
-      // paused moment throughout the wipe, including its subtitles.
+      var position = await store.upscaler?.pausedFramePosition(textureId);
+      if (!mounted || epoch != _epoch || !_enabled || store.isClosed) {
+        return true;
+      }
+      // Let Flutter sample the confirmed texture before taking the snapshot.
       await WidgetsBinding.instance.endOfFrame.timeout(
         const Duration(milliseconds: 350),
       );
       if (!mounted || epoch != _epoch || !_enabled || store.isClosed) {
+        return true;
+      }
+      if (position == null || video?.id.value != textureId) {
+        _discard();
         return true;
       }
       var image = await _captureTexture(textureId, width, height);
@@ -177,6 +185,7 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
         return true;
       }
       _sweep.value = 0;
+      _capturedPosition = position;
       _turningOff.value = mode == PlaybackUpscaleMode.off;
       _previousFrame.value = image;
       BTLogTool.info('超分过渡：旧画面已保留，目标=${mode.name}');
@@ -227,6 +236,11 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
   }
 
   Future<void> _reveal(int epoch) async {
+    var textureId = widget.store.video?.id.value;
+    var position = textureId == null
+        ? null
+        : await widget.store.upscaler?.pausedFramePosition(textureId);
+    if (!mounted || epoch != _epoch) return;
     // Give the confirmed configuration a presentation frame before revealing.
     // The old-frame clip and line then advance together in the same repaint.
     await WidgetsBinding.instance.endOfFrame;
@@ -237,6 +251,15 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
       // A resize can temporarily withdraw readiness in the presentation frame.
       // Allow its next confirmation to retry instead of freezing until timeout.
       _revealingEpoch = null;
+      return;
+    }
+    var captured = _capturedPosition;
+    if (position == null ||
+        widget.store.video?.id.value != textureId ||
+        captured == null ||
+        (position - captured).abs() >= 0.001) {
+      BTLogTool.warn('超分过渡：跳过不同步的扫线，旧帧=$captured，新帧=$position');
+      _discard();
       return;
     }
     _deadline?.cancel();
@@ -255,6 +278,7 @@ class _PlaybackUpscaleTransitionState extends State<_PlaybackUpscaleTransition>
     _targetMode = null;
     _targetSelection = null;
     _revealingEpoch = null;
+    _capturedPosition = null;
     _deadline?.cancel();
     _deadline = null;
     _sweep.stop();

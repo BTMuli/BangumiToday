@@ -67,11 +67,13 @@ class NativeUpscaleAdapter {
   final _closedResult = Completer<void>();
   NativeCallable<Void Function(Pointer<Void>)>? _wakeup;
   _VideoRefresh? _videoRefresh;
+  ({int token, Completer<int?> result})? _redraw;
   int _nextId = 0;
   bool _closed = false;
 
   Future<void> close() {
     _closed = true;
+    _finishRedraw(null);
     var refresh = _videoRefresh;
     if (refresh != null && !refresh.result.isCompleted) {
       refresh.result.complete();
@@ -97,6 +99,11 @@ class NativeUpscaleAdapter {
       1,
     );
     _player.mpv.mpv_request_event(_client, mpv.mpv_event_id.MPV_EVENT_SEEK, 1);
+    _player.mpv.mpv_request_event(
+      _client,
+      mpv.mpv_event_id.MPV_EVENT_CLIENT_MESSAGE,
+      1,
+    );
     // The C callback only posts to Dart; event draining runs on this isolate.
     var wakeup = _wakeup =
         NativeCallable<Void Function(Pointer<Void>)>.listener(
@@ -159,7 +166,12 @@ class NativeUpscaleAdapter {
     for (; count < 128 && _client != nullptr; count++) {
       var event = _player.mpv.mpv_wait_event(_client, 0).ref;
       if (event.event_id == mpv.mpv_event_id.MPV_EVENT_NONE) break;
+      if (event.event_id == mpv.mpv_event_id.MPV_EVENT_CLIENT_MESSAGE) {
+        _handleRedrawReply(event);
+        continue;
+      }
       if (event.event_id == mpv.mpv_event_id.MPV_EVENT_SEEK) {
+        _finishRedraw(null);
         _videoRefresh?.seeking = true;
         continue;
       }
@@ -197,6 +209,50 @@ class NativeUpscaleAdapter {
     if (count == 128 && _client != nullptr) scheduleMicrotask(_drain);
     if (_requests.isEmpty) {
       if (_closed) _destroy();
+    }
+  }
+
+  /// The command reply only confirms delivery to the render worker. Wait for
+  /// its separate publication message, scoped to this client and request.
+  Future<bool> confirmD3D11Frame(int textureId) => _withPlayer(() async {
+    _finishRedraw(null);
+    var token = ++_nextId;
+    var result = Completer<int?>();
+    _redraw = (token: token, result: result);
+    try {
+      var published = await command([
+        'script-message-to',
+        'bt_d3d11_async',
+        'bt-paused-redraw',
+        '@${_player.mpv.mpv_client_id(_client)}',
+        '$token',
+      ]).then((_) => result.future).timeout(const Duration(milliseconds: 350));
+      return published == textureId;
+    } finally {
+      if (_redraw?.token == token) _finishRedraw(null);
+    }
+  });
+
+  void _finishRedraw(int? textureId) {
+    var pending = _redraw;
+    _redraw = null;
+    pending?.result.complete(textureId);
+  }
+
+  void _handleRedrawReply(mpv.mpv_event event) {
+    var pending = _redraw;
+    if (pending == null || event.data == nullptr) return;
+    var message = event.data.cast<mpv.mpv_event_client_message>().ref;
+    if (message.num_args != 3) return;
+    String argument(int index) =>
+        message.args[index].cast<Utf8>().toDartString();
+    try {
+      if (argument(0) == 'bt-paused-published' &&
+          argument(1) == pending.token.toString()) {
+        _finishRedraw(int.tryParse(argument(2)));
+      }
+    } on FormatException {
+      // Ignore unrelated client messages containing non-UTF-8 data.
     }
   }
 
@@ -331,21 +387,29 @@ class NativeUpscaleAdapter {
     });
   }
 
+  Future<void> setVideoFilters(String value) =>
+      setVideoFiltersForFrame((_) => value);
+
+  /// Build the selector with the same timestamp used for the exact seek.
+  /// A null position means playback is live or there is no frame to refresh.
   /// Queue the exact seek in the same command list as vf. Otherwise mpv can
   /// start its automatic VERY_EXACT refresh before Dart receives the vf reply
   /// and run inference over the preceding GOP before processing our seek.
-  Future<void> setVideoFilters(String value) => _withPlayer(() async {
-    if (value.contains('\u0000')) throw ArgumentError.value(value, 'value');
+  Future<void> setVideoFiltersForFrame(
+    String Function(double? position) build,
+  ) => _withPlayer(() async {
     var refreshPausedFrame =
         await read('pause') == true && await read('idle-active') == false;
     if (!refreshPausedFrame) {
-      await setString('vf', value);
+      await setString('vf', build(null));
       return;
     }
     var position = await read('time-pos');
     if (position is! num || !position.isFinite || position < 0) {
       throw StateError('无法确认暂停画面的刷新位置');
     }
+    var value = build(position.toDouble());
+    if (value.contains('\u0000')) throw ArgumentError.value(value, 'value');
     // media_kit disables this by default. Only skip pre-target frames for the
     // filter refresh, leaving ordinary seeking and playback settings intact.
     var enableDrop = await read('hr-seek-framedrop') == false;

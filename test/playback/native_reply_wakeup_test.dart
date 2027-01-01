@@ -12,6 +12,7 @@ import 'package:media_kit/media_kit.dart';
 // Project imports:
 import 'package:bangumi_today/core/services/native_playback_property_reader.dart';
 import 'package:bangumi_today/core/services/native_upscale_adapter.dart';
+import 'package:bangumi_today/models/playback/playback_janai_frame_rate.dart';
 
 /// A raw headless core without media, audio, video or a Flutter player.
 class _HeadlessPlayer extends Fake implements NativePlayer {
@@ -153,55 +154,151 @@ void main() {
     timeout: const Timeout(Duration(seconds: 10)),
   );
 
+  test(
+    '暂停重绘只接受当前请求和纹理的发布确认，关闭时取消等待',
+    () async {
+      var api = player.mpv;
+      var renderer = using(
+        (arena) => api.mpv_create_weak_client(
+          player.ctx,
+          'bt_d3d11_async'.toNativeUtf8(allocator: arena).cast(),
+        ),
+      );
+      expect(renderer, isNot(nullptr));
+      try {
+        Future<List<String>> request() async {
+          for (var i = 0; i < 100; i++) {
+            var event = api.mpv_wait_event(renderer, 0).ref;
+            if (event.event_id ==
+                bindings.mpv_event_id.MPV_EVENT_CLIENT_MESSAGE) {
+              var message = event.data
+                  .cast<bindings.mpv_event_client_message>()
+                  .ref;
+              return [
+                for (var j = 0; j < message.num_args; j++)
+                  message.args[j].cast<Utf8>().toDartString(),
+              ];
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+          }
+          fail('未收到重绘请求');
+        }
+
+        Future<void> publish(List<String> args, int texture) =>
+            adapter.command([
+              'script-message-to',
+              args[1],
+              'bt-paused-published',
+              args[2],
+              '$texture',
+            ]);
+
+        var first = adapter.confirmD3D11Frame(10);
+        var old = await request();
+        expect(old.first, 'bt-paused-redraw');
+        var second = adapter.confirmD3D11Frame(10);
+        var current = await request();
+        expect(await first, isFalse);
+        await publish(old, 10);
+        await publish(current, 11);
+        expect(await second, isFalse);
+        var third = adapter.confirmD3D11Frame(11);
+        await publish(await request(), 11);
+        expect(await third, isTrue);
+        var closing = adapter.confirmD3D11Frame(11);
+        await request();
+        await adapter.close();
+        expect(await closing, isFalse);
+      } finally {
+        api.mpv_destroy(renderer);
+      }
+    },
+    skip: !available,
+    timeout: const Timeout(Duration(seconds: 5)),
+  );
+
+  Future<num> loadPausedFrame() async {
+    // A seekable Y4M clip exercises mpv's exact paused-frame refresh
+    // without launching Flutter, a window, or an output device.
+    var fixtures = Directory('temp/native-frame-refresh-$pid');
+    expect(fixtures.existsSync(), isFalse);
+    fixtures.createSync(recursive: true);
+    addTearDown(() => fixtures.delete(recursive: true));
+    var clip = File('${fixtures.path}/frames.y4m');
+    var sink = clip.openWrite();
+    sink.add('YUV4MPEG2 W64 H64 F24:1 Ip A1:1 C420jpeg\n'.codeUnits);
+    for (var frame = 0; frame < 96; frame++) {
+      sink.add('FRAME\n'.codeUnits);
+      sink.add(List<int>.filled(64 * 64, 32 + frame));
+      sink.add(List<int>.filled(64 * 64 ~/ 2, 128));
+    }
+    await sink.close();
+    await adapter.setString('pause', 'yes');
+    // Match media_kit and force one second of decoder pre-roll even for
+    // this all-keyframe clip. Count frames that actually reach the filter.
+    await adapter.setString('hr-seek-framedrop', 'no');
+    await adapter.setString('hr-seek-demuxer-offset', '1');
+    await adapter.command(['loadfile', clip.absolute.path, 'replace']);
+    for (var i = 0; i < 100; i++) {
+      try {
+        if (await adapter.read('seeking') == false &&
+            await adapter.read('width') == 64) {
+          break;
+        }
+      } on NativeUpscaleException {
+        // Loading returns before the first frame becomes available.
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    // Refresh away from the beginning. The exact seek must retain the
+    // displayed position rather than restarting or stepping ahead.
+    await adapter.command(['seek', '1.125', 'absolute+exact']);
+    for (var i = 0; i < 100; i++) {
+      if (await adapter.read('seeking') == false &&
+          ((await adapter.read('time-pos')) as num) >= 1.125) {
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    var position = (await adapter.read('time-pos')) as num;
+    expect(position, closeTo(1.125, 0.001));
+    return position;
+  }
+
+  test(
+    '倍速抽帧在解码预滚后保留同一暂停帧，兼容未知帧率',
+    () async {
+      var position = await loadPausedFrame();
+      // Simulate one decoded pre-roll frame before the paused frame (27).
+      // Without protecting its PTS, the selector keeps 26 and then 28.
+      const preroll = 'tpad=start=1:start_mode=clone,settb=1/24,setpts=N+26';
+      for (var (speed, fps) in [(1.5, 24.0), (2.0, null), (3.0, 24.0)]) {
+        await adapter.setString('speed', speed.toString());
+        var rate = PlaybackJanaiFrameRate(
+          playbackRate: speed,
+          framesPerSecond: fps,
+        );
+        await adapter.setVideoFiltersForFrame((target) {
+          expect(target, closeTo(position, 0.001));
+          return 'lavfi=[$preroll,${rate.graphForRefresh(target)}]';
+        });
+        expect(await adapter.read('time-pos'), closeTo(position, 0.001));
+        expect(await adapter.read('pause'), isTrue);
+        expect(await adapter.read('speed'), speed);
+        await adapter.setVideoFilters('');
+        expect(await adapter.read('time-pos'), closeTo(position, 0.001));
+      }
+    },
+    skip: !available,
+    timeout: const Timeout(Duration(seconds: 10)),
+  );
+
   for (var delay in [Duration.zero, const Duration(milliseconds: 5200)]) {
     test(
       '暂停滤镜切换等待处理后画面呈现，开关后仍保持原播放位置和暂停状态 '
       '(restart delay: ${delay.inMilliseconds}ms)',
       () async {
-        // A seekable Y4M clip exercises mpv's exact paused-frame refresh
-        // without launching Flutter, a window, or an output device.
-        var fixtures = Directory('temp/native-frame-refresh-$pid');
-        expect(fixtures.existsSync(), isFalse);
-        fixtures.createSync(recursive: true);
-        addTearDown(() => fixtures.delete(recursive: true));
-        var clip = File('${fixtures.path}/frames.y4m');
-        var sink = clip.openWrite();
-        sink.add('YUV4MPEG2 W64 H64 F24:1 Ip A1:1 C420jpeg\n'.codeUnits);
-        for (var frame = 0; frame < 96; frame++) {
-          sink.add('FRAME\n'.codeUnits);
-          sink.add(List<int>.filled(64 * 64, 32 + frame));
-          sink.add(List<int>.filled(64 * 64 ~/ 2, 128));
-        }
-        await sink.close();
-        await adapter.setString('pause', 'yes');
-        // Match media_kit and force one second of decoder pre-roll even for
-        // this all-keyframe clip. Count frames that actually reach the filter.
-        await adapter.setString('hr-seek-framedrop', 'no');
-        await adapter.setString('hr-seek-demuxer-offset', '1');
-        await adapter.command(['loadfile', clip.absolute.path, 'replace']);
-        for (var i = 0; i < 100; i++) {
-          try {
-            if (await adapter.read('seeking') == false &&
-                await adapter.read('width') == 64) {
-              break;
-            }
-          } on NativeUpscaleException {
-            // Loading returns before the first frame becomes available.
-          }
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-        }
-        // Refresh away from the beginning. The exact seek must retain the
-        // displayed position rather than restarting or stepping ahead.
-        await adapter.command(['seek', '1.125', 'absolute+exact']);
-        for (var i = 0; i < 100; i++) {
-          if (await adapter.read('seeking') == false &&
-              ((await adapter.read('time-pos')) as num) >= 1.125) {
-            break;
-          }
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-        }
-        var position = (await adapter.read('time-pos')) as num;
-        expect(position, closeTo(1.125, 0.001));
+        var position = await loadPausedFrame();
         var api = player.mpv as _DelayedRestartMpv;
         using((arena) {
           var level = 'v'.toNativeUtf8(allocator: arena);

@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 // Project imports:
 import '../../models/playback/playback_janai_frame_rate.dart';
 import '../../models/playback/playback_janai_status.dart';
+import '../../models/playback/playback_renderer.dart';
 import '../../models/playback/playback_upscale.dart';
 import '../utils/playback_build_log.dart';
 import 'native_upscale_adapter.dart';
@@ -53,6 +54,8 @@ class NativePlaybackUpscaleBackend extends PlaybackUpscaleBackend {
   File? _status;
   String? _janaiFilter;
   PlaybackJanaiFrameRate? _frameRate;
+  @override
+  double? janaiRefreshPosition;
   int _configRevision = 0;
   final List<File> _files = [];
   final List<PlaybackBuildCancellation> _buildCancellations = [];
@@ -211,6 +214,19 @@ class NativePlaybackUpscaleBackend extends PlaybackUpscaleBackend {
   Future<Object?> read(String property) => adapter.read(property);
 
   @override
+  Future<bool> confirmPausedFrame(int textureId) async {
+    if (!Platform.isWindows) return true;
+    var value = await adapter
+        .read(PlaybackRendererBackend.activeProperty)
+        .timeout(const Duration(milliseconds: 350));
+    var renderer = PlaybackActiveRenderer.parse(value as String?);
+    if (renderer == null) return false;
+    // Only D3D11 runs ahead of presentation with queued, timed snapshots.
+    if (renderer != PlaybackActiveRenderer.d3d11) return true;
+    return adapter.confirmD3D11Frame(textureId);
+  }
+
+  @override
   Future<void> shaders(List<String> paths) =>
       adapter.setStringList('glsl-shaders', paths);
 
@@ -247,9 +263,7 @@ class NativePlaybackUpscaleBackend extends PlaybackUpscaleBackend {
               'conf=${await _janaiConfiguration()}';
     // Install selection and inference atomically: no accelerated frame may
     // reach a fresh AI filter before its workload limit is in place.
-    await adapter.setVideoFilters(
-      filter == null ? '' : _janaiChain(filter, frameRate),
-    );
+    await _setJanaiChain(filter, frameRate);
     _janaiFilter = filter;
     _frameRate = filter == null ? null : frameRate;
     if (filter == null) _releaseBudget();
@@ -301,16 +315,23 @@ class NativePlaybackUpscaleBackend extends PlaybackUpscaleBackend {
   Future<void> janaiFrameRate(PlaybackJanaiFrameRate? value) async {
     var filter = _janaiFilter;
     if (filter == null || value == _frameRate) return;
-    await adapter.setVideoFilters(_janaiChain(filter, value));
+    await _setJanaiChain(filter, value);
     _frameRate = value;
   }
 
-  String _janaiChain(String filter, PlaybackJanaiFrameRate? value) {
-    var prefix = value == null
-        ? ''
-        : '@${PlaybackUpscaleBackend.janaiFrameRateLabel}:'
-              'lavfi=[${value.graph}],';
-    return '$prefix$filter';
+  Future<void> _setJanaiChain(
+    String? filter,
+    PlaybackJanaiFrameRate? rate,
+  ) async {
+    double? refreshPosition;
+    await adapter.setVideoFiltersForFrame((position) {
+      if (filter == null) return '';
+      if (rate == null) return filter;
+      refreshPosition = position;
+      return '@${PlaybackUpscaleBackend.janaiFrameRateLabel}:'
+          'lavfi=[${rate.graphForRefresh(position)}],$filter';
+    });
+    janaiRefreshPosition = refreshPosition;
   }
 
   @override
