@@ -33,6 +33,54 @@ void main() {
     await workspace.delete(recursive: true);
   });
 
+  test('恢复导航按条目编号排序，仅删除超额记录，不重写已有条目', () async {
+    var box = Hive.box<BtmAppNavHive>('nav');
+    const last = BTNavNotifier.maxDynamicItems + 2;
+    await box.putAll({
+      for (var id = last; id > 0; id--)
+        '$id': BtmAppNavHive(title: ' 条目 $id ', subjectId: id),
+    });
+    var events = <BoxEvent>[];
+    var subscription = box.watch().listen(events.add);
+    var initial = container.read(navStoreProvider);
+    await box.flush();
+    await subscription.cancel();
+    expect(events.where((event) => !event.deleted), isEmpty);
+    expect(box.length, BTNavNotifier.maxDynamicItems);
+    expect(initial.navItems.first.title, '条目 3');
+    expect(initial.navItems.last.subjectId, last);
+    expect(initial.aliveKeys, ['const_0']);
+
+    // 访问最早的条目后，下一次淘汰应跳过它。
+    var notifier = container.read(navStoreProvider.notifier);
+    notifier.goIndex(initial.topNavCount);
+    notifier.addNavItemB(subject: last + 1);
+    expect(box.containsKey('3'), isTrue);
+    expect(box.containsKey('4'), isFalse);
+    expect(container.read(navStoreProvider).navItems.last.subjectId, last + 1);
+  });
+
+  test('批量关闭只发布最终状态，保留选中页和设置页的位置', () {
+    var notifier = container.read(navStoreProvider.notifier);
+    notifier.addNavItemB(subject: 43);
+    notifier.addNavItemB(subject: 44);
+    notifier.addNavItemB(subject: 43);
+    var changes = <BTNavState>[];
+    container.listen(navStoreProvider, (_, next) => changes.add(next));
+    notifier.removeNavItemOthers('subjectDetail_43');
+    var kept = changes.single;
+    expect(kept.navItems.single.subjectId, 43);
+    expect(kept.curIndex, kept.topNavCount);
+    expect(kept.aliveKeys, ['const_0', 'subjectDetail_43']);
+    expect(Hive.box<BtmAppNavHive>('nav').keys, ['43']);
+
+    notifier.goToSettings();
+    notifier.removeAllNavItems();
+    var last = changes.last;
+    expect(last.navItems, isEmpty);
+    expect(last.pageKeyForIndex(last.curIndex), BTNavNotifier.settingsPageKey);
+  });
+
   test('下载、播放入口、持久条目与设置页的索引不重叠', () {
     var notifier = container.read(navStoreProvider.notifier);
     var initial = container.read(navStoreProvider);

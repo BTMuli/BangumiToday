@@ -1,3 +1,6 @@
+// Dart imports:
+import 'dart:async';
+
 // Package imports:
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -42,9 +45,6 @@ class BTNavState {
 
   /// 内嵌播放页索引；使用独立播放窗口的平台返回 -1。
   int get playbackIndex => supportsPlaybackWindow ? -1 : topNavCount - 1;
-
-  /// 动态条目只读视图
-  List<NavRouteDescriptor> get dynamicNavItems => List.unmodifiable(navItems);
 
   /// 条目对应的页面键
   String pageKeyForItem(NavRouteDescriptor item) {
@@ -155,28 +155,44 @@ class BTNavNotifier extends Notifier<BTNavState> {
 
   @override
   BTNavState build() {
-    var hiveItems = Hive.box<BtmAppNavHive>('nav').values.toList();
-    hiveItems.sort((a, b) => a.subjectId.compareTo(b.subjectId));
-    // 按旧实现的顺序恢复动态条目并回到首页，全程只产生一个最终状态。
-    var draft = BTNavState(
+    // 直接从快照恢复，避免逐项走新增流程，复制列表并把原记录写回 Hive。
+    var box = Hive.box<BtmAppNavHive>('nav');
+    var titles = <int, String>{};
+    for (var item in box.values) {
+      var id = item.subjectId;
+      if (id <= 0) continue;
+      var title = item.title.trim();
+      titles[id] = title.isEmpty ? titles[id] ?? '条目详情 $id' : title;
+    }
+    var ids = titles.keys.toList()..sort();
+    if (ids.length > maxDynamicItems) {
+      var excess = ids.length - maxDynamicItems;
+      var keys = ids.take(excess).map((id) => id.toString()).toList();
+      unawaited(box.deleteAll(keys));
+      ids.removeRange(0, excess);
+    }
+    var routes = [for (var id in ids) _subjectRoute(id, titles[id]!)];
+    _recentParams
+      ..clear()
+      ..addAll(routes.map((route) => route.param!));
+    return BTNavState(
       curIndex: 0,
-      navItems: <NavRouteDescriptor>[],
-      aliveKeys: <String>[],
+      navItems: routes,
+      aliveKeys: const ['const_0'],
       topNavCount:
           3 +
           (supportsDownloadEngine ? 1 : 0) +
           (supportsPlaybackWindow ? 0 : 1),
     );
-    for (var item in hiveItems) {
-      draft = _addNavItemB(
-        draft,
-        subject: item.subjectId,
-        paneTitle: item.title,
-        jump: false,
-      );
-    }
-    return _goIndex(draft, 0);
   }
+
+  NavRouteDescriptor _subjectRoute(int subject, String title) =>
+      NavRouteDescriptor(
+        type: BtmAppNavItemType.subject,
+        title: title,
+        param: 'subjectDetail_$subject',
+        subjectId: subject,
+      );
 
   /// 标记页面被访问并维持 LRU 上限。
   BTNavState _visit(BTNavState draft, String key) {
@@ -314,16 +330,7 @@ class BTNavNotifier extends Notifier<BTNavState> {
     if (findIndex != -1 && draft.navItems[findIndex].title == title) {
       return jump ? _goIndex(draft, findIndex + draft.topNavCount) : draft;
     }
-    return _addNavItem(
-      draft,
-      NavRouteDescriptor(
-        type: BtmAppNavItemType.subject,
-        title: title,
-        param: param,
-        subjectId: subject,
-      ),
-      jump: jump,
-    );
+    return _addNavItem(draft, _subjectRoute(subject, title), jump: jump);
   }
 
   /// 添加动态条目
@@ -442,12 +449,7 @@ class BTNavNotifier extends Notifier<BTNavState> {
 
   /// 关闭除 [exceptParam] 以外的所有动态条目；为空时关闭全部动态条目。
   void removeNavItemOthers(String? exceptParam) {
-    var targets = state.navItems
-        .where((item) => item.param != exceptParam)
-        .toList();
-    for (var item in targets) {
-      removeNavItem(item.title, type: item.type, param: item.param);
-    }
+    state = _removeWhere(state, (item) => item.param != exceptParam);
   }
 
   /// 关闭全部动态条目。
@@ -473,28 +475,48 @@ class BTNavNotifier extends Notifier<BTNavState> {
     var findIndex = _navIndexOf(draft, type, title, param);
     if (findIndex == -1) return draft;
 
-    var actualIndex = findIndex + draft.topNavCount;
     var removed = draft.navItems[findIndex];
-    var removedKey = draft.pageKeyForItem(removed);
-    var items = List<NavRouteDescriptor>.of(draft.navItems)
-      ..removeAt(findIndex);
+    return _removeWhere(draft, (item) => identical(item, removed));
+  }
+
+  /// 批量关闭时只写一次 Hive、发布一次导航状态。索引始终按原列表计算。
+  BTNavState _removeWhere(
+    BTNavState draft,
+    bool Function(NavRouteDescriptor item) remove,
+  ) {
+    var items = <NavRouteDescriptor>[];
+    var removedKeys = <String>{};
+    var subjects = <String>[];
     var curIndex = draft.curIndex;
-    if (curIndex == actualIndex) {
-      curIndex = 0;
-    } else if (curIndex > actualIndex) {
-      curIndex -= 1;
+    for (var (i, item) in draft.navItems.indexed) {
+      if (!remove(item)) {
+        items.add(item);
+        continue;
+      }
+      var index = draft.topNavCount + i;
+      if (index == draft.curIndex) {
+        curIndex = 0;
+      } else if (index < draft.curIndex) {
+        curIndex--;
+      }
+      var key = draft.pageKeyForItem(item);
+      removedKeys.add(key);
+      _appPageBodies.remove(key);
+      _appPageEpochs.remove(key);
+      if (item.type == BtmAppNavItemType.subject) {
+        subjects.add(item.param!.replaceAll('subjectDetail_', ''));
+      }
     }
-    if (param != null) _recentParams.remove(param);
-    _appPageBodies.remove(removedKey);
-    _appPageEpochs.remove(removedKey);
-    if (type == BtmAppNavItemType.subject) {
-      var subject = param!.replaceAll('subjectDetail_', '');
-      Hive.box<BtmAppNavHive>('nav').delete(subject);
+    if (removedKeys.isEmpty) return draft;
+    _recentParams.removeWhere(removedKeys.contains);
+    if (subjects.isNotEmpty) {
+      unawaited(Hive.box<BtmAppNavHive>('nav').deleteAll(subjects));
     }
 
-    var next = draft.copyWith(navItems: items, curIndex: curIndex);
-    next = next.copyWith(
-      aliveKeys: List<String>.of(next.aliveKeys)..remove(removedKey),
+    var next = draft.copyWith(
+      navItems: items,
+      curIndex: curIndex,
+      aliveKeys: List.of(draft.aliveKeys)..removeWhere(removedKeys.contains),
     );
     return _visit(next, next.pageKeyForIndex(curIndex));
   }

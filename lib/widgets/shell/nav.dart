@@ -51,14 +51,13 @@ class NavWidget extends ConsumerStatefulWidget {
 /// 导航状态
 class _NavWidgetState extends ConsumerState<NavWidget>
     with AutomaticKeepAliveClientMixin {
-  /// 当前主题模式
-  ThemeMode get _curThemeMode => ref.watch(appStoreProvider).themeMode;
-
   /// moreFlyoutController
   final FlyoutController flyoutMore = FlyoutController();
 
-  /// 当前登录用户
-  BgmUserState get _user => ref.watch(bgmUserStoreProvider);
+  // 路由描述在切页时保持不变，更新标题或替换搜索内容时会生成新实例。
+  List<NavRouteDescriptor>? _routes;
+  String? _imageMirror;
+  var _paneItems = Map<NavRouteDescriptor, PaneItem>.identity();
 
   /// 认证相关客户端
   final BtrBangumiOauth apiOauth = BtrBangumiOauth();
@@ -194,7 +193,6 @@ class _NavWidgetState extends ConsumerState<NavWidget>
     await ref.read(bgmUserStoreProvider.notifier).deleteUser();
     if (mounted) {
       await BtInfobar.success(context, '已成功退出登录');
-      setState(() {});
     }
   }
 
@@ -221,15 +219,10 @@ class _NavWidgetState extends ConsumerState<NavWidget>
       progress.end();
       return;
     }
-    progress.update(title: '获取用户信息成功', text: '用户信息：${_user.user!.nickname}');
+    var user = userResp.data!;
+    progress.update(title: '获取用户信息成功', text: '用户信息：${user.nickname}');
     progress.end();
-    if (mounted) {
-      await BtInfobar.success(
-        context,
-        '成功获取[${_user.user!.id}]${_user.user!.nickname}信息',
-      );
-    }
-    if (mounted) setState(() {});
+    await BtInfobar.success(context, '成功获取[${user.id}]${user.nickname}信息');
   }
 
   /// 认证用户
@@ -331,7 +324,7 @@ class _NavWidgetState extends ConsumerState<NavWidget>
 
   /// 构建主题模式项
   PaneItemAction buildThemeModeItem() {
-    var config = getThemeModeConfig(_curThemeMode);
+    var config = getThemeModeConfig(ref.watch(themeModeProvider));
     return PaneItemAction(
       icon: Icon(config.icon),
       title: Text(config.label),
@@ -343,6 +336,10 @@ class _NavWidgetState extends ConsumerState<NavWidget>
 
   /// 获取常量项
   List<PaneItem> getConstItems() {
+    var user = ref.watch(bgmUserStoreProvider.select((state) => state.user));
+    if (user != null) {
+      ref.watch(appStoreProvider.select((state) => state.bangumiMirrorCatalog));
+    }
     return [
       PaneItem(
         icon: Image.asset('assets/images/platforms/bangumi-favicon.ico'),
@@ -360,7 +357,7 @@ class _NavWidgetState extends ConsumerState<NavWidget>
           title: const Text('下载管理'),
           body: const DownloadPage(),
         ),
-      _user.user == null
+      user == null
           ? PaneItemAction(
               icon: const Icon(FluentIcons.account_management),
               title: const Text('未登录'),
@@ -368,13 +365,13 @@ class _NavWidgetState extends ConsumerState<NavWidget>
             )
           : PaneItem(
               icon: CachedNetworkImage(
-                imageUrl: BtrBangumiApi.rewriteUrl(_user.user!.avatar.small),
+                imageUrl: BtrBangumiApi.rewriteUrl(user.avatar.small),
                 width: 18,
                 height: 18,
                 placeholder: (_, _) => const ProgressRing(),
                 errorWidget: (_, _, _) => const Icon(FluentIcons.error),
               ),
-              title: Text(_user.user!.nickname),
+              title: Text(user.nickname),
               body: const UserCollectionPage(),
             ),
       if (!supportsPlaybackWindow)
@@ -398,15 +395,16 @@ class _NavWidgetState extends ConsumerState<NavWidget>
     });
     var store = ref.watch(navStoreProvider);
     var notifier = ref.read(navStoreProvider.notifier);
-    var constItems = getConstItems();
-    var dynamicItems = _dynamicPaneItems(store, notifier);
+    var items = [
+      ...getConstItems(),
+      ..._dynamicPaneItems(store, notifier).values,
+    ];
     _schedulePlaybackWindowError();
     // Fluent 只给页面编号；store 的固定位置也包含登录动作。
     var paneIndices = <int>[
-      for (var i = 0; i < constItems.length; i++)
-        if (constItems[i] is! PaneItemAction && constItems[i].body != null) i,
-      for (var i = 0; i < store.navItems.length; i++) store.topNavCount + i,
-      store.topNavCount + store.navItems.length,
+      for (var i = 0; i < items.length; i++)
+        if (items[i] is! PaneItemAction && items[i].body != null) i,
+      items.length,
     ];
     var selected = paneIndices.indexOf(store.curIndex);
     if (selected < 0) {
@@ -419,6 +417,14 @@ class _NavWidgetState extends ConsumerState<NavWidget>
       });
     }
     var selectedKey = store.pageKeyForIndex(paneIndices[selected]);
+    var content = MacGlassSurface(
+      role: MacGlassRole.sidebar,
+      child: NavPageStack(
+        key: const ValueKey('nav-page-stack'),
+        selectedKey: selectedKey,
+        pages: _stackPages(store, items, selectedKey),
+      ),
+    );
     return NavigationPaneTheme.merge(
       // 展开动画期间面板会短暂以紧凑宽度布局磁贴，图标列默认
       // 左右各 12 的内边距会把「图标 + 标题 + 关闭」行挤出溢出，
@@ -427,23 +433,14 @@ class _NavWidgetState extends ConsumerState<NavWidget>
         iconPadding: EdgeInsetsDirectional.symmetric(horizontal: 8),
       ),
       child: NavigationView(
-        paneBodyBuilder: (_, _) {
-          return MacGlassSurface(
-            role: MacGlassRole.sidebar,
-            child: NavPageStack(
-              key: const ValueKey('nav-page-stack'),
-              selectedKey: selectedKey,
-              pages: _stackPages(store, notifier, constItems, selectedKey),
-            ),
-          );
-        },
+        paneBodyBuilder: (_, _) => content,
         pane: NavigationPane(
           selected: selected,
           onChanged: (index) => ref
               .read(navStoreProvider.notifier)
               .setCurIndex(paneIndices[index]),
           displayMode: PaneDisplayMode.compact,
-          items: [...constItems, ...dynamicItems],
+          items: items,
           footerItems: [
             _FlyoutPaneItemAction(
               controller: flyoutMore,
@@ -463,15 +460,31 @@ class _NavWidgetState extends ConsumerState<NavWidget>
     );
   }
 
-  List<PaneItem> _dynamicPaneItems(BTNavState store, BTNavNotifier notifier) {
-    return [
-      for (var route in store.dynamicNavItems)
-        buildNavPaneItem(
-          route,
-          actions: _closeActions(notifier, route),
-          appBody: notifier.appPageBodyFor(route),
-        ),
-    ];
+  Map<NavRouteDescriptor, PaneItem> _dynamicPaneItems(
+    BTNavState store,
+    BTNavNotifier notifier,
+  ) {
+    var mirror = ref.watch(
+      appStoreProvider.select((state) => state.bangumiImageUrl),
+    );
+    if (identical(_routes, store.navItems) && _imageMirror == mirror) {
+      return _paneItems;
+    }
+    var items = Map<NavRouteDescriptor, PaneItem>.identity();
+    for (var route in store.navItems) {
+      var cached = _imageMirror == mirror ? _paneItems[route] : null;
+      items[route] =
+          cached ??
+          buildNavPaneItem(
+            route,
+            actions: _closeActions(notifier, route),
+            appBody: notifier.appPageBodyFor(route),
+          );
+    }
+    _imageMirror = mirror;
+    _routes = store.navItems;
+    _paneItems = items;
+    return items;
   }
 
   NavPageCloseActions _closeActions(
@@ -491,29 +504,17 @@ class _NavWidgetState extends ConsumerState<NavWidget>
 
   List<NavPageEntry> _stackPages(
     BTNavState store,
-    BTNavNotifier notifier,
-    List<PaneItem> constItems,
+    List<PaneItem> items,
     String selectedKey,
   ) {
     var alive = store.aliveKeys;
     var entries = <NavPageEntry>[];
-    for (var i = 0; i < constItems.length; i++) {
-      var item = constItems[i];
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
       if (item is PaneItemAction || item.body == null) continue;
-      var key = 'const_$i';
+      var key = store.pageKeyForIndex(i);
       if (alive.contains(key) || key == selectedKey) {
         entries.add(NavPageEntry(pageKey: key, body: item.body!));
-      }
-    }
-    for (var route in store.dynamicNavItems) {
-      var body = buildNavPageBody(
-        route,
-        appBody: notifier.appPageBodyFor(route),
-      );
-      if (body == null) continue;
-      var key = store.pageKeyForItem(route);
-      if (alive.contains(key) || key == selectedKey) {
-        entries.add(NavPageEntry(pageKey: key, body: body));
       }
     }
     const settingsKey = BTNavNotifier.settingsPageKey;

@@ -20,10 +20,7 @@ class NavPageCloseActions {
   final VoidCallback onCloseAll;
 }
 
-/// 由路由描述构建侧边栏 [PaneItem]（含图标、关闭控件与占位 body）。
-///
-/// 实际内容栈由 [buildNavPageBody] 提供；此处 body 仅满足 Fluent
-/// [PaneItem] 非空约束。
+/// 构建侧边栏条目。内容栈直接复用条目的 body，只有保活页会挂载。
 PaneItem buildNavPaneItem(
   NavRouteDescriptor route, {
   required NavPageCloseActions actions,
@@ -38,7 +35,7 @@ PaneItem buildNavPaneItem(
     title: Text(route.title),
     tooltip: identity,
     semanticLabel: identity,
-    body: buildNavPageBody(route, appBody: appBody) ?? const SizedBox.shrink(),
+    body: _buildNavPageBody(route, appBody: appBody) ?? const SizedBox.shrink(),
     trailing: Tooltip(
       message: '关闭「$identity」',
       child: IconButton(
@@ -50,7 +47,7 @@ PaneItem buildNavPaneItem(
 }
 
 /// 由路由描述构建页面 body；app 类动态页使用 [appBody] 缓存。
-Widget? buildNavPageBody(NavRouteDescriptor route, {Widget? appBody}) {
+Widget? _buildNavPageBody(NavRouteDescriptor route, {Widget? appBody}) {
   if (route.type == BtmAppNavItemType.subject) {
     var id = route.subjectId;
     if (id == null || id <= 0) return null;
