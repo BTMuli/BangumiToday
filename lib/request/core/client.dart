@@ -153,7 +153,6 @@ class BtrClient {
         SystemProxyController.enabled == enabled &&
         SystemProxyController.config == config;
     SystemProxyController.configure(enabled: enabled, config: config);
-    // 启动阶段 main 与 AppStore 会先后下发同一份配置，
     // 无变化时保留现有连接池，避免打断仍在进行中的请求。
     if (unchanged) return;
     _logProxy(enabled: enabled, config: config);

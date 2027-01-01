@@ -20,6 +20,16 @@ final appStoreProvider = NotifierProvider<BTAppStore, BTAppSettings>(
   BTAppStore.new,
 );
 
+/// 启动页与主窗口使用同一次数据库读取，之后的主题切换由 appStore 管理。
+final startupThemeProvider = FutureProvider<ThemeMode>((ref) async {
+  try {
+    return await BtsAppConfig().readThemeMode();
+  } catch (error) {
+    BTLogTool.warn('读取启动主题失败，跟随系统：$error');
+    return ThemeMode.system;
+  }
+});
+
 /// 应用设置状态：主题、镜像地址与开关。
 ///
 /// 只保存可比较的配置值，SQLite 访问与客户端配置留在 [BTAppStore]。
@@ -175,27 +185,29 @@ class BTAppStore extends Notifier<BTAppSettings> {
   final BtsAppConfig sqlite = BtsAppConfig();
 
   bool _disposed = false;
+  late Future<void> _ready;
+
+  /// 启动流程只等待主题模式与网络客户端就绪。
+  Future<void> get ready => _ready;
+  late final Future<void> preferencesReady = _loadPreferences();
 
   @override
   BTAppSettings build() {
     ref.onDispose(() => _disposed = true);
     // 设置是异步读取的，先给出默认值，读取完成后整体替换，避免逐项通知
     // 造成主题与镜像地址的中间态。
-    Future.microtask(load);
+    _ready = Future.microtask(_loadStartupSettings);
     return const BTAppSettings();
   }
 
-  /// 从数据库读取全部设置。
-  Future<void> load() async {
-    var themeMode = await sqlite.readThemeMode();
-    var accentColor = await sqlite.readAccentColor();
-    var minimizeToTray = await sqlite.readMinimizeToTray();
+  Future<void> _loadStartupSettings() async {
+    if (_disposed) return;
+    var themeMode = await ref.read(startupThemeProvider.future);
     var bangumiMirrors = await sqlite.readBangumiMirrors();
     var bangumiUsePrivateApi = await sqlite.readBangumiUsePrivateApi();
     var mikanRss = await sqlite.readMikanUrl();
     var useSystemProxy = await sqlite.readUseSystemProxy();
     var proxySettings = await sqlite.readProxySettings();
-    var rssSelectionBehavior = await sqlite.readRssSelectionBehavior();
 
     BtrBangumiApi.setBaseUrl(bangumiMirrors.apiUrl);
     BtrBangumiApi.setUsePrivateApi(bangumiUsePrivateApi);
@@ -211,18 +223,41 @@ class BTAppStore extends Notifier<BTAppSettings> {
 
     state = BTAppSettings(
       themeMode: themeMode,
-      accentColor: accentColor,
       mikanRss: BtrMikanApi.baseUrl,
       bangumiUrl: bangumiMirrors.apiUrl,
       bangumiUsePrivateApi: bangumiUsePrivateApi,
       bangumiSiteUrl: bangumiMirrors.siteUrl,
       bangumiImageUrl: bangumiMirrors.imageUrl,
       bangumiMirrorCatalog: bangumiMirrors.catalog,
-      minimizeToTray: minimizeToTray,
       useSystemProxy: useSystemProxy,
       proxySettings: proxySettings,
-      rssSelectionBehavior: rssSelectionBehavior,
       loaded: true,
+    );
+  }
+
+  /// 与窗口和托盘初始化并行。单个偏好读取失败时保留默认值。
+  Future<void> _loadPreferences() async {
+    await ready;
+    if (_disposed) return;
+    Future<T> read<T>(Future<T> Function() load, T fallback) async {
+      try {
+        return await load();
+      } catch (error) {
+        BTLogTool.warn('读取应用偏好失败：$error');
+        return fallback;
+      }
+    }
+
+    var (accent, minimize, selection) = await (
+      read(sqlite.readAccentColor, state.accentColor),
+      read(sqlite.readMinimizeToTray, state.minimizeToTray),
+      read(sqlite.readRssSelectionBehavior, state.rssSelectionBehavior),
+    ).wait;
+    if (_disposed) return;
+    state = state.copyWith(
+      accentColor: accent,
+      minimizeToTray: minimize,
+      rssSelectionBehavior: selection,
     );
   }
 
@@ -234,6 +269,7 @@ class BTAppStore extends Notifier<BTAppSettings> {
 
   /// 设置主题色：写入成功后才替换状态。
   Future<void> setAccentColor(AccentColor value) async {
+    await preferencesReady;
     await sqlite.writeAccentColor(value);
     state = state.copyWith(accentColor: value);
   }
@@ -248,12 +284,14 @@ class BTAppStore extends Notifier<BTAppSettings> {
 
   /// 设置关闭后最小化到托盘配置。
   Future<void> setMinimizeToTray(bool value) async {
+    await preferencesReady;
     await sqlite.writeMinimizeToTray(value);
     state = state.copyWith(minimizeToTray: value);
   }
 
   /// 设置搜索 RSS 的默认行为，写入成功后更新状态。
   Future<void> setRssSelectionBehavior(RssSelectionBehavior value) async {
+    await preferencesReady;
     await sqlite.writeRssSelectionBehavior(value);
     state = state.copyWith(rssSelectionBehavior: value);
   }

@@ -16,7 +16,10 @@ import 'widgets/shell/nav.dart';
 /// 应用入口
 class BTApp extends ConsumerStatefulWidget {
   /// 构造函数
-  const BTApp({super.key});
+  const BTApp({super.key, this.initialWindowDark});
+
+  /// 启动页已成功应用的窗口材质。
+  final bool? initialWindowDark;
 
   static final navigatorKey = GlobalKey<NavigatorState>();
 
@@ -26,25 +29,13 @@ class BTApp extends ConsumerStatefulWidget {
 
 class _BTAppState extends ConsumerState<BTApp> {
   /// 已应用的窗口材质深浅色，避免重复设置
-  bool? _appliedWindowDark;
+  late bool? _appliedWindowDark = widget.initialWindowDark;
 
   /// 获取主题配置
-  FluentThemeData getTheme(BuildContext context, BTAppSettings appStore) {
-    Brightness brightness;
-    switch (appStore.themeMode) {
-      case ThemeMode.system:
-        brightness = MediaQuery.platformBrightnessOf(context);
-        break;
-      case ThemeMode.light:
-        brightness = Brightness.light;
-        break;
-      case ThemeMode.dark:
-        brightness = Brightness.dark;
-        break;
-    }
+  FluentThemeData getTheme(Brightness brightness, AccentColor accentColor) {
     return FluentThemeData(
       brightness: brightness,
-      accentColor: appStore.effectiveAccentColor,
+      accentColor: accentColor,
       fontFamily: 'SMonoSC',
       scaffoldBackgroundColor: Platform.isMacOS && windowMaterialReady
           ? Colors.transparent
@@ -56,13 +47,7 @@ class _BTAppState extends ConsumerState<BTApp> {
   }
 
   /// 让窗口背景材质跟随应用主题（含系统模式下系统深浅色的变化）
-  void _syncWindowMaterial(BuildContext context, ThemeMode mode) {
-    var dark = switch (mode) {
-      ThemeMode.system =>
-        MediaQuery.platformBrightnessOf(context) == Brightness.dark,
-      ThemeMode.light => false,
-      ThemeMode.dark => true,
-    };
+  void _syncWindowMaterial(bool dark) {
     if (_appliedWindowDark == dark) return;
     _appliedWindowDark = dark;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -76,13 +61,20 @@ class _BTAppState extends ConsumerState<BTApp> {
 
   @override
   Widget build(BuildContext context) {
-    var appStore = ref.watch(appStoreProvider);
-    _syncWindowMaterial(context, appStore.themeMode);
+    var (mode, accent) = ref.watch(
+      appStoreProvider.select((s) => (s.themeMode, s.effectiveAccentColor)),
+    );
+    var brightness = switch (mode) {
+      ThemeMode.system => MediaQuery.platformBrightnessOf(context),
+      ThemeMode.light => Brightness.light,
+      ThemeMode.dark => Brightness.dark,
+    };
+    _syncWindowMaterial(brightness == Brightness.dark);
     return FluentApp(
       title: 'BangumiToday',
       navigatorKey: BTApp.navigatorKey,
-      themeMode: appStore.themeMode,
-      theme: getTheme(context, appStore),
+      themeMode: mode,
+      theme: getTheme(brightness, accent),
       home: const NavWidget(),
       builder: (context, child) => PlaybackDropTarget(
         onTorrentDrop: (paths) async {

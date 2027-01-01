@@ -43,9 +43,8 @@ import 'database/bt_hive.dart';
 import 'database/bt_sqlite.dart';
 import 'pages/playback/playback_window.dart';
 import 'providers/bangumi_providers.dart';
-import 'request/bangumi/bangumi_api.dart';
 import 'request/core/client.dart';
-import 'request/mikan/mikan_api.dart';
+import 'store/app_store.dart';
 import 'store/bgm_user_hive.dart';
 import 'store/bmf_store.dart';
 import 'store/bt_download_store.dart';
@@ -101,12 +100,15 @@ Future<void> _startMainApplication() async {
   // 首帧前读取主题模式并应用窗口材质，让启动加载页与窗口背景在深浅主题下
   // 都与应用主题一致，避免启动阶段先出现白屏。
   var themeMode = ThemeMode.system;
+  bool? initialWindowDark;
   String? storageError;
   try {
     await BTLogTool.init();
     await BTSqlite.init();
-    themeMode = await BtsAppConfig().readThemeMode();
-    await applyWindowMaterial(dark: _resolveDark(themeMode));
+    themeMode = await globalContainer.read(startupThemeProvider.future);
+    var dark = _resolveDark(themeMode);
+    await applyWindowMaterial(dark: dark);
+    initialWindowDark = dark;
   } catch (error, stackTrace) {
     _reportUnhandledError(error, stackTrace);
     if (!BTSqlite.isInitialized) storageError = error.toString();
@@ -125,8 +127,12 @@ Future<void> _startMainApplication() async {
   _runApp(BTSplashScreen(errorMessage: storageError, themeMode: themeMode));
   if (storageError != null) return;
 
+  Future<void>? preferences;
   try {
     await _initBackgroundServices();
+    preferences = globalContainer
+        .read(appStoreProvider.notifier)
+        .preferencesReady;
     if (Platform.isWindows) {
       // Freeze the preferred backend before any settings or child Player
       // becomes available. Later preferences are for the next process.
@@ -147,12 +153,15 @@ Future<void> _startMainApplication() async {
       );
     });
     await _initDesktopTray();
-    _runApp(const BTApp());
+    _runApp(BTApp(initialWindowDark: initialWindowDark));
   } catch (error, stackTrace) {
     _reportUnhandledError(error, stackTrace);
     _runApp(
       BTSplashScreen(errorMessage: error.toString(), themeMode: themeMode),
     );
+  } finally {
+    // 显示主界面无需等待偏好，但退出清理必须等待读写结束。
+    await preferences;
   }
 }
 
@@ -371,34 +380,25 @@ Future<void> _initBackgroundServices() async {
   BangumiOAuthCoordinator.instance.attach();
 
   var appConfig = BtsAppConfig();
-  var bangumiMirrors = await appConfig.readBangumiMirrors();
-  BtrBangumiApi.setBaseUrl(bangumiMirrors.apiUrl);
-  BtrBangumiApi.setUsePrivateApi(await appConfig.readBangumiUsePrivateApi());
-  BtrBangumiApi.setSiteBaseUrl(bangumiMirrors.siteUrl);
-  BtrBangumiApi.setImageBaseUrl(bangumiMirrors.imageUrl);
-  BtrBangumiApi.setMirrorCatalog(bangumiMirrors.catalog);
-  BtrMikanApi.setBaseUrl(await appConfig.readMikanUrl());
-  await BtrClient.configureSystemProxy(
-    await appConfig.readUseSystemProxy(),
-    settings: await appConfig.readProxySettings(),
-  );
+  // 主窗口与后台服务共用设置快照，网络客户端就绪后再恢复账号和启动服务。
+  var (_, btDownloadConfig, useDownloadSystemProxy) = await (
+    Future.wait([
+      globalContainer.read(appStoreProvider.notifier).ready,
+      BTHiveTool.initNav(),
+    ]),
+    appConfig.readBtDownloadConfig(),
+    appConfig.readUseDownloadSystemProxy(),
+  ).wait;
   BgmUserHive.attach(globalContainer.read(bgmUserStoreProvider.notifier));
-  // 进壳前只打开 nav；用户 / tracker 盒延到首帧后。
-  await BTHiveTool.initNav();
   var trackerStore = globalContainer.read(trackerStoreProvider.notifier);
-  var btDownloadConfig = await appConfig.readBtDownloadConfig();
-  var useDownloadSystemProxy = await appConfig.readUseDownloadSystemProxy();
-  var themeMode = await appConfig.readThemeMode();
 
-  Future<void> prepareSatelliteStores() async {
-    await BTHiveTool.initSatelliteBoxes();
-    await trackerStore.init();
-  }
-
-  unawaited(_runOptionalService('Hive 卫星盒', prepareSatelliteStores));
+  var satelliteStores = BTHiveTool.initSatelliteBoxes().then(
+    (_) => trackerStore.init(),
+  );
+  unawaited(_runOptionalService('Hive 卫星盒', () => satelliteStores));
   unawaited(
     _runOptionalService('Bangumi Token 预刷新', () async {
-      await prepareSatelliteStores();
+      await satelliteStores;
       await BangumiTokenService.instance.ensureFresh();
     }),
   );
@@ -430,7 +430,7 @@ Future<void> _initBackgroundServices() async {
       _runOptionalService('通知服务', BTNotifierTool.init),
       if (supportsDownloadEngine && btDownloadConfig.engineEnabled)
         _runOptionalService('BT 下载引擎', () async {
-          await prepareSatelliteStores();
+          await satelliteStores;
           await BtEngineClient.instance.start(
             config: btDownloadConfig.toEngineJson(
               additionalTrackers: trackerStore.effectiveTrackers,
@@ -453,7 +453,7 @@ Future<void> _initBackgroundServices() async {
   if (supportsDownloadEngine) {
     unawaited(
       _runOptionalService('Tracker 自动更新', () async {
-        await prepareSatelliteStores();
+        await satelliteStores;
         await trackerStore.checkUpdate();
       }),
     );
@@ -465,20 +465,6 @@ Future<void> _initBackgroundServices() async {
   );
   unawaited(
     _runOptionalService('Shader 缓存', PlaybackShaderCacheService.instance.start),
-  );
-
-  unawaited(
-    _runOptionalService(
-      '窗口特效',
-      () => applyWindowMaterial(
-        dark: switch (themeMode) {
-          ThemeMode.dark => true,
-          ThemeMode.light => false,
-          ThemeMode.system =>
-            PlatformDispatcher.instance.platformBrightness == Brightness.dark,
-        },
-      ),
-    ),
   );
 
   // Let the first frame become interactive before the bulk RSS refresh.
