@@ -41,10 +41,15 @@ GPL build; sources and licensing are listed in the
 - `frame_scheduler.h` derives each frame's deadline headroom from the observed
   cadence and recent render cost. A slightly late frame still displays when it
   can finish before its successor; frames that cannot are skipped, at most eight
-  in a row. Cadence changes, including playback-rate switches, recalibrate
-  immediately, and pause/seek discontinuities reset the estimate. First frames,
-  forced changes, redraws and repeats still render. Deadlines from the pinned
-  runtime use nanoseconds.
+  in a row. Changing cadence recalibrates cost without clearing that limit.
+  Alternating short/long intervals from 1.5x or 2.5x AI selection use their
+  pair average once the pattern repeats. Pause/seek discontinuities reset the
+  estimate. First frames, forced changes, redraws and repeats still render.
+  Deadlines from the pinned runtime use nanoseconds.
+- The render worker asynchronously publishes cumulative deadline skips and
+  superseded asynchronous frames as a comma-separated pair in this player's
+  `user-data/bangumi/render-drops`. Updates are throttled to four per second.
+  These counters measure losses before the texture reaches Flutter.
 - Native D3D11 renders directly into a fresh immutable shared BGRA8 target,
   publishing only after its EVENT query completes. Its first GetData allows
   submission, then subsequent polls use DONOTFLUSH. ANGLE copies each rendered
