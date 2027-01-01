@@ -38,8 +38,10 @@ class MacAppBundleTest(unittest.TestCase):
         self.app = self.work / "番组 Today.app"
         self.main = self.file("Contents/MacOS/app")
         self.helper = self.file("Contents/Helpers/bt_download")
+        self.lan = self.file("Contents/Helpers/bt_lan")
         self.main.chmod(0o755)
         self.helper.chmod(0o755)
+        self.lan.chmod(0o755)
 
     def file(self, relative, content=b"\xcf\xfa\xed\xfe fixture, never executed"):
         path = self.app / relative
@@ -70,10 +72,10 @@ class MacAppBundleTest(unittest.TestCase):
     def test_framework_version_symlinks_are_preserved_and_not_walked_twice(self):
         binary = self.file("Contents/Frameworks/Test.framework/Versions/A/Test")
         framework = binary.parents[2]
-        (framework / "Versions/Current").symlink_to("A")
-        (framework / "Test").symlink_to("Versions/Current/Test")
+        (framework / "Versions/Current").symlink_to("A", target_is_directory=True)
+        (framework / "Test").symlink_to(Path("Versions/Current/Test"))
         entries = bundle.bundle_entries(self.app)
-        self.assertEqual(sum(bundle.is_macho(path) for path in entries), 3)
+        self.assertEqual(sum(bundle.is_macho(path) for path in entries), 4)
         records = bundle.inventory(self.app, entries)["files"]
         link = next(item for item in records if item["path"].endswith("Versions/Current"))
         self.assertEqual(link["symlink"], "A")
@@ -111,24 +113,55 @@ class MacAppBundleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "runtime manifest"):
             bundle.validate_engine(self.app)
 
-    def test_app_requires_exact_current_minimum_system_version(self):
+    def prepare_app(self, minimum="15.0"):
         self.engine()
         for resource in ("FlutterMacOS.framework", "App.framework/Resources/flutter_assets"):
-            (self.app / "Contents/Frameworks" / resource).mkdir(parents=True)
+            (self.app / "Contents/Frameworks" / resource).mkdir(parents=True, exist_ok=True)
         plist = {"CFBundleExecutable": "app", "CFBundlePackageType": "APPL",
                  "CFBundleIdentifier": "test.bangumi.today", "CFBundleShortVersionString": "1.0",
-                 "CFBundleVersion": "1", "LSMinimumSystemVersion": "15.0"}
-        target = self.app / "Contents/Info.plist"
-        with patch.object(bundle, "validate_dependencies", return_value=2), \
-                patch.object(bundle, "validate_signature"), patch.object(bundle, "tool"):
-            for minimum in ("13.0", "14.0", "16.0"):
-                plist["LSMinimumSystemVersion"] = minimum
-                target.write_bytes(plistlib.dumps(plist))
-                with self.assertRaisesRegex(ValueError, "must be macOS 15.0"):
-                    bundle.validate(self.app)
-            plist["LSMinimumSystemVersion"] = "15.0"
-            target.write_bytes(plistlib.dumps(plist))
-            self.assertEqual(bundle.validate(self.app)[2], 2)
+                 "CFBundleVersion": "1", "LSMinimumSystemVersion": minimum}
+        self.file("Contents/Info.plist", plistlib.dumps(plist))
+
+    def test_app_requires_exact_current_minimum_system_version(self):
+        for minimum in ("13.0", "14.0", "16.0"):
+            self.prepare_app(minimum)
+            with self.assertRaisesRegex(ValueError, "must be macOS 15.0"):
+                bundle.validate(self.app)
+        self.prepare_app()
+        with patch.object(bundle, "native_info", return_value=native()), \
+                patch.object(bundle, "validate_signature") as signature, patch.object(bundle, "tool"):
+            self.assertEqual(bundle.validate(self.app, distribution=True)[2], 3)
+            signature.assert_any_call(self.lan, True, True)
+
+    def test_app_requires_lan_executable(self):
+        self.prepare_app()
+        with patch.object(bundle.os, "access", side_effect=lambda path, mode: path != self.lan):
+            with self.assertRaisesRegex(ValueError, "non-executable Mach-O.*bt_lan"):
+                bundle.validate(self.app)
+        self.lan.unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "bt_lan"):
+            bundle.validate(self.app)
+        self.lan.symlink_to(self.helper.name)
+        with self.assertRaisesRegex(ValueError, "Symlink.*bt_lan"):
+            bundle.validate(self.app)
+        self.lan.unlink()
+        self.lan.write_bytes(b"not a Mach-O")
+        self.lan.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "non-executable Mach-O.*bt_lan"):
+            bundle.validate(self.app)
+
+    def test_lan_must_be_thin_arm64_and_resolve_its_own_dependencies(self):
+        self.prepare_app()
+        info = {self.main: native(rpaths=["@executable_path/../Frameworks"]),
+                self.helper: native(), self.lan: native(archs=["arm64", "x86_64"])}
+        with patch.object(bundle, "native_info", side_effect=info.__getitem__):
+            with self.assertRaisesRegex(ValueError, "bt_lan must be a thin arm64"):
+                bundle.validate(self.app)
+            library = self.file("Contents/Frameworks/libMain.dylib")
+            info[library] = native()
+            info[self.lan] = native(["@rpath/libMain.dylib"])
+            with self.assertRaisesRegex(ValueError, "Unresolved.*bt_lan"):
+                bundle.validate(self.app)
 
     def test_engine_manifest_rejects_traversal_and_missing_license(self):
         path, manifest = self.engine()
@@ -198,29 +231,29 @@ Load command 3
         first = self.file("Contents/Frameworks/libFirst.dylib")
         second = self.file("Contents/Frameworks/libSecond.dylib")
         info = {self.main: native(["@rpath/libFirst.dylib"], ["@executable_path/../Frameworks"]),
-                self.helper: native(["/usr/lib/libSystem.B.dylib"]),
+                self.helper: native(["/usr/lib/libSystem.B.dylib"]), self.lan: native(),
                 first: native(["@rpath/libSecond.dylib"]),
                 second: native(["@loader_path/libFirst.dylib"])}
         with patch.object(bundle, "native_info", side_effect=info.__getitem__):
-            self.assertEqual(bundle.validate_dependencies(self.app, list(info), self.main, self.helper), 4)
+            self.assertEqual(bundle.validate_dependencies(self.app, list(info), self.main, self.helper, self.lan), 5)
             second.unlink()
             with self.assertRaisesRegex(ValueError, "Unresolved"):
-                bundle.validate_dependencies(self.app, list(info), self.main, self.helper)
+                bundle.validate_dependencies(self.app, list(info), self.main, self.helper, self.lan)
 
     def test_absolute_developer_rpath_is_rejected_even_when_unused(self):
         info = {self.main: native([], ["/Users/developer/build/PackageFrameworks"]),
-                self.helper: native()}
+                self.helper: native(), self.lan: native()}
         with patch.object(bundle, "native_info", side_effect=info.__getitem__):
             with self.assertRaisesRegex(ValueError, "Non-relocatable"):
-                bundle.validate_dependencies(self.app, list(info), self.main, self.helper)
+                bundle.validate_dependencies(self.app, list(info), self.main, self.helper, self.lan)
 
     def test_homebrew_transitive_dependency_is_rejected(self):
         lib = self.file("Contents/Frameworks/libFirst.dylib")
         info = {self.main: native(["@rpath/libFirst.dylib"], ["@executable_path/../Frameworks"]),
-                self.helper: native(), lib: native(["/opt/homebrew/lib/libcurl.dylib"])}
+                self.helper: native(), self.lan: native(), lib: native(["/opt/homebrew/lib/libcurl.dylib"])}
         with patch.object(bundle, "native_info", side_effect=info.__getitem__):
             with self.assertRaisesRegex(ValueError, "Non-relocatable"):
-                bundle.validate_dependencies(self.app, list(info), self.main, self.helper)
+                bundle.validate_dependencies(self.app, list(info), self.main, self.helper, self.lan)
 
     def test_relative_rpath_cannot_escape_bundle(self):
         with self.assertRaisesRegex(ValueError, "escapes"):

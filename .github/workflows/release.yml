@@ -37,6 +37,19 @@ jobs:
           go-version-file: repos/bt_lan/go.mod
           cache: false
 
+      - name: 构建局域网服务 bt_lan（Windows x64）
+        shell: pwsh
+        working-directory: repos/bt_lan
+        env:
+          CGO_ENABLED: '0'
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          $binary = Join-Path $env:RUNNER_TEMP 'bt_lan.exe'
+          go build -trimpath -o "$binary" ./cmd/bt_lan
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "BT_LAN_EXECUTABLE=$binary" >> $env:GITHUB_ENV
+
       - name: 初始化 Flutter 环境
         # 使用已修复 Windows ANGLE 多引擎创建竞争的引擎。
         # https://github.com/flutter/flutter/issues/197347
@@ -207,6 +220,17 @@ jobs:
           go-version-file: repos/bt_lan/go.mod
           cache: false
 
+      - name: 构建局域网服务 bt_lan（macOS arm64）
+        working-directory: repos/bt_lan
+        env:
+          CGO_ENABLED: '0'
+          GOOS: darwin
+          GOARCH: arm64
+        run: |
+          binary="$RUNNER_TEMP/bt_lan"
+          go build -trimpath -o "$binary" ./cmd/bt_lan
+          echo "BT_LAN_EXECUTABLE=$binary" >> "$GITHUB_ENV"
+
       - name: 初始化 Flutter 环境
         uses: subosito/flutter-action@v2
         with:
@@ -224,6 +248,9 @@ jobs:
           "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
           echo "VCPKG_ROOT=$VCPKG_ROOT" >> "$GITHUB_ENV"
 
+      - name: 构建下载引擎 bt_download（macOS arm64）
+        run: ./scripts/build_macos_engine.sh
+
       - name: 构建并校验 macOS 应用与 DMG
         env:
           BANGUMI_APP_ID: ${{ secrets.BANGUMI_APP_ID }}
@@ -234,7 +261,8 @@ jobs:
           trap 'rm -f "$config"' EXIT
           jq -n '{BANGUMI_APP_ID: env.BANGUMI_APP_ID, BANGUMI_APP_SECRET: env.BANGUMI_APP_SECRET}' > "$config"
           unset BANGUMI_APP_ID BANGUMI_APP_SECRET
-          ./scripts/build_macos.sh --release --dart-define-from-file "$config"
+          export FLUTTER_XCODE_BT_LAN_EXECUTABLE="$BT_LAN_EXECUTABLE"
+          ./scripts/build_macos.sh --release --skip-engine --dart-define-from-file "$config"
           mv build/macos/BangumiToday_macos_arm64.dmg "BangumiToday_${RELEASE_VERSION}_macos_arm64.dmg"
 
       - name: 上传 DMG

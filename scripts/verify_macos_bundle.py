@@ -129,12 +129,13 @@ def expand_path(value, loader, executable, app):
     raise ValueError(f"Non-relocatable dependency or run path {value!r} in {loader}")
 
 
-def validate_dependencies(app, binaries, executable, helper):
+def validate_dependencies(app, binaries, executable, engine, lan):
     info = {path: native_info(path) for path in binaries}
-    if info[helper]["archs"] != ["arm64"]:
-        raise ValueError("bt_download must be a thin arm64 executable")
-    if info[helper]["rpaths"] or any(
-        not system_path(dependency) for dependency in info[helper]["dependencies"]
+    for helper in (engine, lan):
+        if info[helper]["archs"] != ["arm64"]:
+            raise ValueError(f"{helper.name} must be a thin arm64 executable")
+    if info[engine]["rpaths"] or any(
+        not system_path(dependency) for dependency in info[engine]["dependencies"]
     ):
         raise ValueError("Static bt_download must have only system dependencies and no rpaths")
     visited = set()
@@ -179,8 +180,8 @@ def validate_dependencies(app, binaries, executable, helper):
             if resolved in info:
                 visit(resolved, entrypoint, search, chain | {path})
 
-    visit(executable, executable, (), set())
-    visit(helper, helper, (), set())
+    for entrypoint in (executable, engine, lan):
+        visit(entrypoint, entrypoint, (), set())
     main_paths = tuple(expand_path(item, executable, executable, app)
                        for item in info[executable]["rpaths"])
     # Plugins and native assets can be dlopen'ed instead of appearing in LC_LOAD_DYLIB.
@@ -299,8 +300,13 @@ def validate(app, expected_version=None, build_number=None, distribution=False):
     if build_number is not None and plist["CFBundleVersion"] != build_number:
         raise ValueError("App build number does not match --build-number")
     executable = contained(contents / "MacOS" / name, app, strict=True)
-    helper = contained(contents / "Helpers/bt_download", app, strict=True)
-    for path in (executable, helper):
+    engine = contained(contents / "Helpers/bt_download", app, strict=True)
+    lan = contents / "Helpers/bt_lan"
+    if lan.is_symlink():
+        raise ValueError(f"Symlink in LAN service: {lan}")
+    lan = contained(lan, app, strict=True)
+    executables = (executable, engine, lan)
+    for path in executables:
         if not path.is_file() or not os.access(path, os.X_OK) or not is_macho(path):
             raise ValueError(f"Missing or non-executable Mach-O: {path}")
     for resource in ("Frameworks/FlutterMacOS.framework", "Frameworks/App.framework/Resources/flutter_assets"):
@@ -315,9 +321,9 @@ def validate(app, expected_version=None, build_number=None, distribution=False):
     specification.loader.exec_module(playback)
     playback.validate_embedded(contents)
     binaries = [path for path in entries if is_macho(path)]
-    count = validate_dependencies(app, binaries, executable, helper)
+    count = validate_dependencies(app, binaries, *executables)
     for path in binaries:
-        validate_signature(path, distribution, path in (executable, helper))
+        validate_signature(path, distribution, path in executables)
     validate_signature(app, distribution, executable=True)
     # --deep is used only for verification, never for signing.
     tool("/usr/bin/codesign", "--verify", "--deep", "--strict", "--all-architectures", str(app))
