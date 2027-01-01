@@ -247,6 +247,8 @@ class BtDownloadStore extends Notifier<BtDownloadState> {
   String? _lastStoreError;
   bool _refreshing = false;
   SmbProgressPublisher? _smbProgress;
+  StreamSubscription<bool>? _smbShares;
+  Timer? _smbHeartbeat;
   Future<void>? _proxyInit;
   static _BtDownloadStoreBindings? _bindings;
 
@@ -301,19 +303,54 @@ class BtDownloadStore extends Notifier<BtDownloadState> {
     if (!_injected) {
       _proxyInit = _initProxySetting();
       var lan = BTLanService.instance;
-      var progress = _smbProgress = SmbProgressPublisher(
+      _smbProgress = SmbProgressPublisher(
         roots: () => lan.progressRoots(writing: true),
         cleanupRoots: () => lan.progressRoots(writing: true, cleanupOnly: true),
         writerId: lan.progressWriterId,
         taskFiles: (id, offset) => _client.taskFiles(id, offset: offset),
       );
-      var timer = Timer.periodic(smbProgressInterval, (_) {
-        if (_client.isReady) unawaited(progress.publish(_client.tasks));
-      });
-      ref.onDispose(timer.cancel);
+      _syncSmbHeartbeat(initialTasks);
+      ref.onDispose(_stopSmbHeartbeat);
     }
     // build 尚未发布初始状态，不能读取 Notifier.state。
     return _buildState(const BtDownloadState(), initialTasks);
+  }
+
+  void _stopSmbHeartbeat() {
+    unawaited(_smbShares?.cancel());
+    _smbShares = null;
+    _smbHeartbeat?.cancel();
+    _smbHeartbeat = null;
+  }
+
+  void _syncSmbHeartbeat(List<BtTaskSnapshot> tasks) {
+    var progress = _smbProgress;
+    if (progress == null) return;
+    if (!_client.isReady || tasks.isEmpty) {
+      _stopSmbHeartbeat();
+      return;
+    }
+    if (_smbShares != null) return;
+    void publish() {
+      if (_client.isReady) unawaited(progress.publish(_client.tasks));
+    }
+
+    void sync(bool configured) {
+      if (!configured) {
+        _smbHeartbeat?.cancel();
+        _smbHeartbeat = null;
+      } else if (_smbHeartbeat == null) {
+        // 首次配置或引擎恢复时立即补发，包括已完成任务的标记清理。
+        publish();
+        _smbHeartbeat = Timer.periodic(smbProgressInterval, (_) => publish());
+      }
+    }
+
+    _smbShares = BtsAppConfig().watchHasLanShares().listen(
+      sync,
+      // 配置监听失败时保留原来的定时重试机制。
+      onError: (Object error) => sync(true),
+    );
   }
 
   /// 组装对外可见的状态快照。
@@ -419,8 +456,10 @@ class BtDownloadStore extends Notifier<BtDownloadState> {
     _updateTaskBaseStates(tasks);
     _notifyNewCompletions(tasks);
     if (unchanged) return;
+    if (tasks.isEmpty != state.tasks.isEmpty) _syncSmbHeartbeat(tasks);
     var progress = _smbProgress;
     if (progress != null &&
+        _smbHeartbeat != null &&
         _client.isReady &&
         tasks.any((task) => state.tasksById[task.id]?.state != task.state)) {
       // Publish before the next heartbeat when a task starts, pauses or ends.
@@ -434,6 +473,7 @@ class BtDownloadStore extends Notifier<BtDownloadState> {
     var errorCleared = ready && _lastStoreError != null;
     if (_engineState == next && !errorCleared) return;
     _engineState = next;
+    _syncSmbHeartbeat(state.tasks);
     if (ready) _lastStoreError = null;
     _publish();
   }

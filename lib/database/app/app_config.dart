@@ -29,6 +29,20 @@ class BtsAppConfig {
   /// 数据库
   BtDatabase get _db => BTSqlite().db;
 
+  /// 未配置共享时，下载服务无需定期读取共享目录和挂载状态。
+  Stream<bool> watchHasLanShares() =>
+      (_db.select(_db.appConfig)..where(
+            (table) => table.key.isIn(['lanPublisher', 'lanSavedShares']),
+          ))
+          .watch()
+          .map(
+            (rows) => rows.any((row) {
+              var value = row.value.trim();
+              return value.isNotEmpty && value != '[]';
+            }),
+          )
+          .distinct();
+
   /// 首页调整换日方式或更新数据集后，同步工作台的排期展示。
   Stream<({String? dataVersion, bool nightMode})> watchCalendarSettings() =>
       (_db.select(_db.appConfig)..where(
