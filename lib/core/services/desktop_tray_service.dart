@@ -1,6 +1,5 @@
 // Dart imports:
 import 'dart:async';
-import 'dart:ffi';
 import 'dart:io';
 import 'dart:ui' as ui show Size;
 
@@ -9,52 +8,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 // Package imports:
-import 'package:ffi/ffi.dart';
 import 'package:tray_manager/tray_manager.dart';
-import 'package:win32/win32.dart';
 import 'package:window_manager/window_manager.dart';
 
 // Project imports:
 import '../../core/logging/log_tool.dart';
 import 'macos_desktop_service.dart';
-import 'windows_tray_resources.dart';
 
-/// 在 Dart 所在线程上派发 Win32 消息。
-///
-/// `windows/runner` 显式让 Dart 跑在独立的 UI 线程上（避免原生模态对话框阻塞
-/// 界面），而托盘图标的消息窗口是在 Dart 里创建的，于是它属于这个没有 Win32
-/// 消息循环的线程。Shell 投递的图标鼠标消息只会由该线程的消息循环派发，没有
-/// 循环就永远到不了 Dart（nativeapi 用 isolateLocal 回调，必须在本线程派发），
-/// 表现就是托盘左右键都没反应。这里按帧频率手动取出并派发消息。
-class _TrayMessagePump {
-  /// 创建消息泵，预分配复用同一条消息结构。
-  _TrayMessagePump() : _message = calloc<MSG>();
-
-  final Pointer<MSG> _message;
-
-  Timer? _timer;
-
-  /// 启动消息泵；重复调用不会叠加定时器。
-  void start() {
-    _timer ??= Timer.periodic(const Duration(milliseconds: 16), (_) => _pump());
-  }
-
-  /// 停止消息泵并释放消息结构。
-  void dispose() {
-    _timer?.cancel();
-    _timer = null;
-    free(_message);
-  }
-
-  void _pump() {
-    while (PeekMessage(_message, null, 0, 0, PM_REMOVE)) {
-      TranslateMessage(_message);
-      DispatchMessage(_message);
-    }
-  }
-}
-
-/// 托盘原生能力抽象。
+/// macOS 菜单栏图标。Windows 使用主窗口的原生消息循环。
 abstract interface class BTTrayAdapter {
   /// 创建托盘图标，并注册图标事件与右键菜单。
   ///
@@ -68,8 +29,6 @@ abstract interface class BTTrayAdapter {
   });
 
   /// 弹出托盘右键菜单。
-  ///
-  /// Windows 上是 `TrackPopupMenu` 的模态循环，会阻塞到菜单关闭。
   void popUpContextMenu();
 
   /// 销毁托盘图标。
@@ -78,9 +37,6 @@ abstract interface class BTTrayAdapter {
 
 /// [tray_manager] 的默认适配器。
 class _TrayManagerAdapter implements BTTrayAdapter {
-  _TrayManagerAdapter(this._windowsResources);
-
-  final WindowsTrayResources? _windowsResources;
   TrayIcon? _trayIcon;
   Image? _icon;
   ListenerId? _listenerId;
@@ -99,7 +55,6 @@ class _TrayManagerAdapter implements BTTrayAdapter {
     }
     try {
       _trayIcon = trayIcon;
-      _windowsResources?.rememberTrayIcon(trayIcon);
       var icon = iconBase64 == null
           ? ImageAsset.fromAsset(iconPath) ?? Image.fromFile(iconPath)
           : Image.fromBase64(iconBase64);
@@ -107,18 +62,16 @@ class _TrayManagerAdapter implements BTTrayAdapter {
         throw ArgumentError.value(iconPath, 'iconPath', '无法加载托盘图标');
       }
       _icon = icon;
-      _windowsResources?.rememberImage(icon);
       trayIcon
         ..icon = icon
         ..setTooltip(toolTip);
-      if (!Platform.isWindows) trayIcon.setContextMenu(menu);
+      trayIcon.setContextMenu(menu);
       if (Platform.isMacOS && iconBase64 != null) {
         trayIcon
           ..isIconTemplate = true
           ..iconSize = const ui.Size(18, 18);
       }
       _listenerId = trayIcon.addListener(onEvent);
-      _windowsResources?.rememberTrayIcon(trayIcon, listener: _listenerId!);
       // 图标配置完成后再交给系统，避免托盘短暂显示默认图标。
       trayIcon.setVisible(true);
     } catch (_) {
@@ -221,9 +174,7 @@ class BTDesktopTrayService with WindowListener {
 
   static const _windowsMenu = MethodChannel('bangumi_today/tray_menu');
 
-  final WindowsTrayResources? _windowsResources =
-      kDebugMode && Platform.isWindows ? WindowsTrayResources() : null;
-  late final BTTrayAdapter _tray = _TrayManagerAdapter(_windowsResources);
+  final BTTrayAdapter _tray = _TrayManagerAdapter();
   final BTWindowAdapter _window;
   final bool _isSupported;
   final bool _isWindows;
@@ -248,7 +199,6 @@ class BTDesktopTrayService with WindowListener {
   Menu? _menu;
   final _menuItems = <({MenuItem item, ListenerId listener})>[];
   Future<void>? _contextMenuFuture;
-  _TrayMessagePump? _messagePump;
 
   /// 服务是否已完成托盘初始化。
   bool get isInitialized => _initialized;
@@ -264,7 +214,6 @@ class BTDesktopTrayService with WindowListener {
     required Future<void> Function() onOpenBmf,
     Future<void> Function()? onOpenDownload,
     required Future<bool> Function() onExit,
-    String windowsIconPath = 'assets/images/tray/tray_icon.ico',
     String macIconPath = 'assets/images/logo.png',
   }) async {
     if (!_isSupported || _initialized) return;
@@ -285,44 +234,29 @@ class BTDesktopTrayService with WindowListener {
     _exitRequested = false;
 
     try {
-      await _windowsResources?.recover();
       if (_isWindows) {
-        // 热重启后关闭上一轮面板，再接管原生菜单事件。
-        await _windowsMenu.invokeMethod<void>('hide');
-        _windowsMenu.setMethodCallHandler((call) async {
-          if (call.method == 'action') {
-            _onTrayMenuItemClick(call.arguments as String);
-          }
-        });
-      }
-      _menu = _buildMenu();
-      String? iconBase64;
-      if (!_isWindows) {
-        iconBase64 = await MacDesktopService.channel.invokeMethod<String>(
-          'menuBarIcon',
-        );
-      }
-      _tray.initialize(
-        iconPath: _isWindows ? windowsIconPath : macIconPath,
-        iconBase64: iconBase64,
-        toolTip: 'BangumiToday',
-        menu: _menu!,
-        onEvent: _onTrayIconEvent,
-      );
-      _trayCreated = true;
-
-      // macOS 的关闭语义由独立服务处理，即使菜单栏图标初始化失败也可从 Dock 恢复。
-      if (_isWindows) {
+        _windowsMenu.setMethodCallHandler(_handleWindowsEvent);
+        await _windowsMenu.invokeMethod<void>('installIcon');
         _window.addListener(this);
         _listenersRegistered = true;
         await _window.setPreventClose(true);
         _closePrevented = true;
+      } else {
+        _menu = _buildMenu();
+        var iconBase64 = await MacDesktopService.channel.invokeMethod<String>(
+          'menuBarIcon',
+        );
+        _tray.initialize(
+          iconPath: macIconPath,
+          iconBase64: iconBase64,
+          toolTip: 'BangumiToday',
+          menu: _menu!,
+          onEvent: _onTrayIconEvent,
+        );
+        _trayCreated = true;
       }
       _initialized = true;
       BTLogTool.info('系统托盘初始化完成');
-      if (_isWindows) {
-        _messagePump = _TrayMessagePump()..start();
-      }
     } catch (error, stackTrace) {
       await _cleanupAfterFailedInitialize();
       BTLogTool.error(['系统托盘初始化失败', error.toString(), stackTrace.toString()]);
@@ -336,7 +270,6 @@ class BTDesktopTrayService with WindowListener {
       throw StateError('创建系统托盘菜单失败');
     }
     _menu = menu;
-    _windowsResources?.rememberMenu(menu);
     menu.addItem(_buildMenuItem(showMainKey, '打开主界面'));
     menu.addSeparator();
     menu.addItem(_buildMenuItem(openBmfKey, 'BMF'));
@@ -356,11 +289,9 @@ class BTDesktopTrayService with WindowListener {
     }
     ListenerId? listener;
     try {
-      _windowsResources?.rememberMenuItem(item);
       listener = item.addListener((event) {
         if (event is MenuItemClickedEvent) _onTrayMenuItemClick(key);
       });
-      _windowsResources?.rememberMenuItem(item, listener: listener);
       _menuItems.add((item: item, listener: listener));
       return item;
     } catch (_) {
@@ -385,11 +316,9 @@ class BTDesktopTrayService with WindowListener {
       _trayCreated = false;
     }
     _destroyMenuSafely();
-    _stopMessagePump();
-    _windowsResources?.dispose();
   }
 
-  /// 停止托盘操作，保留消息泵和窗口关闭拦截直到持久化清理完成。
+  /// 停止托盘操作，保留托盘图标和窗口关闭拦截直到持久化清理完成。
   Future<void> prepareForExit() async {
     _exitRequested = true;
     await _waitForContextMenuToClose();
@@ -417,16 +346,14 @@ class BTDesktopTrayService with WindowListener {
       _trayCreated = false;
     }
     _destroyMenuSafely();
-    _stopMessagePump();
-    _windowsResources?.dispose();
   }
 
   Future<void> _disposeWindowsMenu() async {
     if (!_isWindows) return;
     try {
-      await _windowsMenu.invokeMethod<void>('hide');
+      await _windowsMenu.invokeMethod<void>('removeIcon');
     } catch (error, stackTrace) {
-      BTLogTool.warn(['关闭托盘面板失败', '$error', '$stackTrace']);
+      BTLogTool.warn(['移除托盘图标失败', '$error', '$stackTrace']);
     } finally {
       _windowsMenu.setMethodCallHandler(null);
     }
@@ -471,9 +398,23 @@ class BTDesktopTrayService with WindowListener {
     }
   }
 
-  void _stopMessagePump() {
-    _messagePump?.dispose();
-    _messagePump = null;
+  Future<void> _handleWindowsEvent(MethodCall call) async {
+    switch (call.method) {
+      case 'click':
+        _onTrayIconClicked();
+      case 'doubleClick':
+        _onTrayIconDoubleClicked();
+      case 'rightClick':
+        _onTrayIconRightClicked();
+      case 'action':
+        _onTrayMenuItemClick(call.arguments as String);
+      case 'iconLost':
+        // Explorer 重启后注册失败时，不能让主窗口留在无法恢复的隐藏状态。
+        if (!_initialized || _exitRequested) return;
+        BTLogTool.warn('系统托盘图标恢复失败，已停用关闭到托盘');
+        await _showMainWindow();
+        await dispose();
+    }
   }
 
   /// 处理托盘图标事件。
@@ -643,9 +584,6 @@ class BTDesktopTrayService with WindowListener {
     if (_exitRequested) return;
     _exitRequested = true;
     try {
-      // tray_manager 在 Windows 上用 TrackPopupMenu 弹出菜单，该方法会卡住
-      // 平台线程直到菜单关闭。菜单点击回调会在这段嵌套消息循环里送达，
-      // 此时若立刻 hide/destroy 窗口或托盘，主窗体会无响应直到菜单返回。
       await _waitForContextMenuToClose();
       // main.dart hides the window after playback has saved and unmounted.
       // Hiding here can prevent the frames needed to detach the video surface.

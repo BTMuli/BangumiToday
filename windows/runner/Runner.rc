@@ -60,6 +60,7 @@ IDI_TASKBAR_NEXT        ICON                    "resources\\taskbar_next.ico"
 IDI_TASKBAR_RSS         ICON                    "resources\\taskbar_rss.ico"
 IDI_TASKBAR_DOWNLOAD    ICON                    "resources\\taskbar_download.ico"
 IDI_TASKBAR_SETTINGS    ICON                    "resources\\taskbar_settings.ico"
+IDI_TRAY_ICON           ICON                    "..\\..\\assets\\images\\tray\\tray_icon.ico"
 
 
 /////////////////////////////////////////////////////////////////////////////

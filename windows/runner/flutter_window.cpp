@@ -62,7 +62,7 @@ bool FlutterWindow::OnCreate() {
   });
   RegisterMainPlugins(flutter_controller_->engine());
   tray_menu_ = std::make_unique<TrayMenu>(
-      flutter_controller_->engine()->messenger());
+      GetHandle(), flutter_controller_->engine()->messenger());
   exit_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           flutter_controller_->engine()->messenger(),
@@ -117,6 +117,9 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (tray_menu_ && tray_menu_->HandleMessage(message, wparam, lparam)) {
+    return 0;
+  }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

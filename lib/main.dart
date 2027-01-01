@@ -240,7 +240,7 @@ Future<bool> _performApplicationExit() async {
     _runApp(const BTApp());
     return false;
   }
-  // 托盘导航会读取容器。退出期间停止交互，但保留消息泵和关闭拦截。
+  // 托盘导航会读取容器。退出期间停止交互，但保留图标和关闭拦截。
   await _runExitStep('停止托盘交互', BTDesktopTrayService.instance.prepareForExit);
   await _runExitStep(
     '停止 macOS 桌面交互',

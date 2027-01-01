@@ -3,26 +3,42 @@
 #include <commctrl.h>
 #include <flutter/standard_method_codec.h>
 #include <flutter_windows.h>
+#include <shellapi.h>
 
 #include <algorithm>
 
+#include "resource.h"
 #include "tray_menu_renderer.h"
 
 namespace {
 using namespace TrayMenuLayout;
 constexpr wchar_t kWindowClass[] = L"BangumiToday.TrayMenu";
+constexpr UINT kTrayCallback = WM_APP + 0x3B1;
+constexpr UINT kTrayId = IDI_TRAY_ICON;
 constexpr const char* kActions[] = {"open_bmf", "open_download", "show_main",
                                   "exit_app"};
 }  // namespace
 
-TrayMenu::TrayMenu(flutter::BinaryMessenger* messenger)
-    : renderer_(std::make_unique<TrayMenuRenderer>()) {
+TrayMenu::TrayMenu(HWND owner, flutter::BinaryMessenger* messenger)
+    : owner_(owner), renderer_(std::make_unique<TrayMenuRenderer>()) {
   channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           messenger, "bangumi_today/tray_menu",
           &flutter::StandardMethodCodec::GetInstance());
   channel_->SetMethodCallHandler([this](const auto& call, auto result) {
-    if (call.method_name() == "show") {
+    if (call.method_name() == "installIcon") {
+      Hide();
+      if (InstallIcon()) {
+        icon_enabled_ = true;
+        result->Success();
+      } else {
+        result->Error("tray_icon_failed", "Could not install the tray icon.");
+      }
+    } else if (call.method_name() == "removeIcon") {
+      Hide();
+      RemoveIcon();
+      result->Success();
+    } else if (call.method_name() == "show") {
       if (Show()) {
         result->Success();
       } else {
@@ -39,9 +55,64 @@ TrayMenu::TrayMenu(flutter::BinaryMessenger* messenger)
 
 TrayMenu::~TrayMenu() {
   channel_->SetMethodCallHandler(nullptr);
+  RemoveIcon();
   Hide();
   renderer_.reset();
   if (window_) DestroyWindow(window_);
+}
+
+// The runner already pumps messages on the platform thread, even when hidden.
+// Keep the same owner/id across Dart hot restarts.
+bool TrayMenu::InstallIcon() {
+  NOTIFYICONDATAW icon{};
+  icon.cbSize = sizeof(icon);
+  icon.hWnd = owner_;
+  icon.uID = kTrayId;
+  icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+  icon.uCallbackMessage = kTrayCallback;
+  wcscpy_s(icon.szTip, L"BangumiToday");
+  icon.hIcon = static_cast<HICON>(LoadImageW(
+      GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_TRAY_ICON), IMAGE_ICON,
+      GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
+  if (!icon.hIcon) return false;
+  const bool installed =
+      (icon_enabled_ && Shell_NotifyIconW(NIM_MODIFY, &icon)) ||
+      Shell_NotifyIconW(NIM_ADD, &icon);
+  DestroyIcon(icon.hIcon);
+  return installed;
+}
+
+void TrayMenu::RemoveIcon() {
+  if (!icon_enabled_) return;
+  icon_enabled_ = false;
+  NOTIFYICONDATAW icon{};
+  icon.cbSize = sizeof(icon);
+  icon.hWnd = owner_;
+  icon.uID = kTrayId;
+  Shell_NotifyIconW(NIM_DELETE, &icon);
+}
+
+bool TrayMenu::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
+  if (!icon_enabled_) return false;
+  if (taskbar_created_ && message == taskbar_created_) {
+    if (!InstallIcon()) {
+      channel_->InvokeMethod("iconLost", nullptr);
+    }
+    return false;  // Other plugins also need this broadcast.
+  }
+  if (message != kTrayCallback || wparam != kTrayId) return false;
+  switch (lparam) {
+    case WM_LBUTTONUP:
+      channel_->InvokeMethod("click", nullptr);
+      break;
+    case WM_LBUTTONDBLCLK:
+      channel_->InvokeMethod("doubleClick", nullptr);
+      break;
+    case WM_RBUTTONUP:
+      channel_->InvokeMethod("rightClick", nullptr);
+      break;
+  }
+  return true;
 }
 
 bool TrayMenu::Show() {
