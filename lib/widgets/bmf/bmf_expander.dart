@@ -20,6 +20,7 @@ import '../../core/utils/playback_paths.dart';
 import '../../core/utils/subject_local_file_filter.dart';
 import '../../models/database/app_bmf_model.dart';
 import '../../pages/playback/playback_actions.dart';
+import '../../providers/window_visibility.dart';
 import '../../request/mikan/mikan_api.dart';
 import '../../store/bt_dir_download_state.dart';
 import '../../store/bt_download_store.dart';

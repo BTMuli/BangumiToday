@@ -17,6 +17,7 @@ import '../../core/services/bt_engine_client.dart';
 import '../../core/services/file_service.dart';
 import '../../core/theme/bt_theme.dart';
 import '../../core/utils/playback_paths.dart';
+import '../../providers/window_visibility.dart';
 import '../../store/bt_download_store.dart';
 import '../../store/nav_store.dart';
 import '../../ui/bt_infobar.dart';
@@ -51,7 +52,8 @@ class DownloadTaskDetails extends ConsumerStatefulWidget {
       _DownloadTaskDetailsState();
 }
 
-class _DownloadTaskDetailsState extends ConsumerState<DownloadTaskDetails> {
+class _DownloadTaskDetailsState extends ConsumerState<DownloadTaskDetails>
+    with BTPageActivity {
   BtTaskDetails? _details;
   DownloadFilePage? _files;
   final DownloadFilePager _filePager = DownloadFilePager();
@@ -76,7 +78,7 @@ class _DownloadTaskDetailsState extends ConsumerState<DownloadTaskDetails> {
   String? _peerTrackerUrl;
   String? _trackerPeerEndpoint;
   var _reannouncing = false;
-  var _routeActive = false;
+  bool get _routeActive => pageActive;
 
   static const _peerTabIndex = 2;
   static const _filesTabIndex = 3;
@@ -92,13 +94,12 @@ class _DownloadTaskDetailsState extends ConsumerState<DownloadTaskDetails> {
   };
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    // 桌面窗口失焦时路由仍为当前路由，详情应继续实时刷新。
-    var routeActive = ModalRoute.isCurrentOf(context) ?? true;
-    if (_routeActive == routeActive) return;
-    _routeActive = routeActive;
-    if (!_routeActive) {
+  bool isPageOnstage(BuildContext context) =>
+      super.isPageOnstage(context) && (ModalRoute.isCurrentOf(context) ?? true);
+
+  @override
+  void onPageActivityChanged(bool active) {
+    if (!active) {
       _resetFileRates();
       _stopRefreshTimer();
       return;

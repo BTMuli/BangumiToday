@@ -20,6 +20,7 @@ import '../store/bt_download_store.dart';
 import '../store/nav_store.dart';
 import 'bmf_providers.dart';
 import 'playback_episode_link_providers.dart';
+import 'window_visibility.dart';
 
 final subjectPlaybackHistoryProvider = StreamProvider.autoDispose
     .family<PlaybackItem?, int>((ref, subject) {
@@ -63,11 +64,15 @@ class SubjectLocalFilesNotifier extends AsyncNotifier<SubjectLocalFiles> {
   Future<SubjectLocalFiles> build() async {
     var generation = ++_generation;
     var buildRef = ref;
-    if (!ref.watch(subjectFilesActiveProvider(subject))) return _last;
+    if (!ref.watch(windowVisibleProvider) ||
+        !ref.watch(subjectFilesActiveProvider(subject))) {
+      return _last;
+    }
     var repository = ref.watch(bmfRepositoryProvider);
     Timer? debounce;
     Timer? poll;
     Timer? retry;
+    SubjectFileMonitor? currentMonitor;
     void schedule() {
       if (!buildRef.mounted || generation != _generation) return;
       debounce?.cancel();
@@ -77,11 +82,30 @@ class SubjectLocalFilesNotifier extends AsyncNotifier<SubjectLocalFiles> {
     var subscription = repository.changes.listen((change) {
       if (change.subject == subject) schedule();
     });
-    ref.onDispose(() {
+    void stop() {
+      if (generation != _generation) return;
+      _generation++;
       debounce?.cancel();
       poll?.cancel();
       retry?.cancel();
+      currentMonitor?.dispose();
       unawaited(subscription.cancel());
+    }
+
+    // 保活页暂停监听时不一定会销毁 provider。主动释放目录句柄和 SMB 轮询，
+    // 重新可见时用一次完整扫描补齐暂停期间的变化。
+    ref.onCancel(() {
+      // 依赖重建时可能在同一轮同步取消并恢复监听，避免反复拆建监控。
+      scheduleMicrotask(() {
+        if (buildRef.mounted && buildRef.isPaused) stop();
+      });
+    });
+    ref.onDispose(stop);
+    ref.onResume(() {
+      if (generation == _generation) return;
+      scheduleMicrotask(() {
+        if (buildRef.mounted && !buildRef.isPaused) buildRef.invalidateSelf();
+      });
     });
     var extraFiles = {
       for (var link in ref.watch(subjectEpisodeLinksProvider(subject)))
@@ -186,7 +210,7 @@ class SubjectLocalFilesNotifier extends AsyncNotifier<SubjectLocalFiles> {
         retry ??= Timer(const Duration(seconds: 30), ref.invalidateSelf);
       },
     );
-    ref.onDispose(monitor.dispose);
+    currentMonitor = monitor;
     await monitor.start();
     if (!ref.mounted || generation != _generation) return _last;
     var downloads = ref.read(btDownloadStoreProvider.notifier);

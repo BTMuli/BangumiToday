@@ -30,17 +30,16 @@ class BmfFileExpander extends ConsumerStatefulWidget {
   ConsumerState<BmfFileExpander> createState() => _BmfFileExpanderState();
 }
 
-class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
+class _BmfFileExpanderState extends ConsumerState<BmfFileExpander>
+    with BTPageActivity {
   final BTFileTool fileTool = BTFileTool();
-  late BtDownloadState _downloadStore;
   List<String> files = [];
   SubjectLocalFileFilter _fileFilter = SubjectLocalFileFilter.video;
   bool _sortDescending = false;
   final Map<String, int> _fileSizes = {};
   final Map<String, List<BtTaskFileDetail>> _taskFileDetails = {};
   final Map<String, DateTime> _taskFileDetailsFetchedAt = {};
-  final Set<String> _knownTaskIds = {};
-  late Timer timerFiles;
+  Timer? _fileTimer;
   int _refreshGeneration = 0;
   bool _refreshingFiles = false;
   bool _refreshFilesQueued = false;
@@ -52,11 +51,16 @@ class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
   List<BtTaskSnapshot> _dirTasks = const [];
 
   @override
-  void initState() {
-    super.initState();
+  void onPageActivityChanged(bool active) {
+    if (!active) {
+      _refreshGeneration++;
+      _refreshFilesQueued = false;
+      _fileTimer?.cancel();
+      _fileTimer = null;
+      return;
+    }
+    _taskFileDetailsFetchedAt.clear();
     _dirTasks = _tasksForDir(ref.read(btDownloadStoreProvider.notifier).tasks);
-    _knownTaskIds.addAll(_dirTasks.map((task) => task.id));
-    timerFiles = getTimerFiles();
     Future.microtask(refreshFiles);
   }
 
@@ -67,12 +71,11 @@ class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
       _refreshGeneration++;
       files.clear();
       _fileSizes.clear();
+      _taskFileDetails.clear();
+      _taskFileDetailsFetchedAt.clear();
       _dirTasks = _tasksForDir(
         ref.read(btDownloadStoreProvider.notifier).tasks,
       );
-      _knownTaskIds
-        ..clear()
-        ..addAll(_dirTasks.map((task) => task.id));
       Future.microtask(refreshFiles);
     }
   }
@@ -80,18 +83,12 @@ class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
   @override
   void dispose() {
     _refreshGeneration++;
-    timerFiles.cancel();
+    _fileTimer?.cancel();
     super.dispose();
   }
 
-  Timer getTimerFiles() {
-    return Timer.periodic(
-      const Duration(seconds: 5),
-      (timer) async => await refreshFiles(),
-    );
-  }
-
   Future<void> refreshFiles() async {
+    if (!mounted || !pageActive) return;
     if (_refreshingFiles) {
       _refreshFilesQueued = true;
       return;
@@ -101,8 +98,8 @@ class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
     var downloadDir = widget.downloadDir;
     try {
       var filesGet = await fileTool.getFileNames(downloadDir, recursive: true);
-      filesGet.sort(PlaybackPaths.naturalCompare);
       if (!mounted || generation != _refreshGeneration) return;
+      filesGet.sort(PlaybackPaths.naturalCompare);
       var fileSizesGet = <String, int>{};
       for (var file in filesGet) {
         var size = fileTool.getFileSize(path.join(downloadDir, file));
@@ -110,19 +107,7 @@ class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
       }
       await _refreshTaskFileDetails(downloadDir, generation);
       if (!mounted || generation != _refreshGeneration) return;
-      var store = ref.read(btDownloadStoreProvider.notifier);
-      var dirState = computeDirDownloadState(
-        dir: downloadDir,
-        tasks: store.tasks,
-        fileDetailsByTaskId: _taskFileDetails,
-        dirFileNames: filesGet,
-      );
-      if (dirState.hasActiveTasks) {
-        if (!timerFiles.isActive) timerFiles = getTimerFiles();
-      } else if (timerFiles.isActive) {
-        timerFiles.cancel();
-      }
-      if (!mounted || generation != _refreshGeneration) return;
+      _syncFileTimer(_tasksForDir(ref.read(btDownloadStoreProvider).tasks));
       setState(() {
         files = _sortDescending ? filesGet.reversed.toList() : filesGet;
         _fileSizes
@@ -135,6 +120,24 @@ class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
         _refreshFilesQueued = false;
         unawaited(refreshFiles());
       }
+    }
+  }
+
+  void _syncFileTimer(List<BtTaskSnapshot> tasks) {
+    // 暂停、失败的任务仍计入未完成数，但不会产生新的文件。
+    var writing = tasks.any(
+      (task) =>
+          !isTaskAvailable(task) &&
+          !const {'paused', 'stopped', 'error'}.contains(task.state),
+    );
+    if (writing) {
+      _fileTimer ??= Timer.periodic(
+        const Duration(seconds: 5),
+        (_) => unawaited(refreshFiles()),
+      );
+    } else {
+      _fileTimer?.cancel();
+      _fileTimer = null;
     }
   }
 
@@ -187,6 +190,7 @@ class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
           var result = await ref
               .read(btDownloadStoreProvider.notifier)
               .taskFiles(id, offset: offset);
+          if (!mounted || generation != _refreshGeneration) return;
           details.addAll(result.files);
           if (!result.truncated) break;
           var next = result.nextOffset;
@@ -198,6 +202,7 @@ class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
         _taskFileDetails[id] = details;
         _taskFileDetailsFetchedAt[id] = DateTime.now();
       } catch (error) {
+        if (!mounted || generation != _refreshGeneration) return;
         _taskFileDetails.remove(id);
         _taskFileDetailsFetchedAt.remove(id);
         BTLogTool.warn('刷新 BMF 下载任务文件详情失败: $error');
@@ -214,15 +219,26 @@ class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
   }
 
   /// store 通知后安排一次状态刷新（新任务出现时立即拉取文件详情）。
-  void _scheduleRefresh() {
-    var dirTasks = _tasksForDir(_downloadStore.tasks);
+  void _scheduleRefresh(List<BtTaskSnapshot> tasks) {
+    if (!pageActive) return;
+    var dirTasks = _tasksForDir(tasks);
     if (BtDownloadStore.sameTaskSnapshots(_dirTasks, dirTasks)) return;
+    var phaseChanged =
+        _dirTasks.length != dirTasks.length ||
+        dirTasks.indexed.any((entry) {
+          var (index, task) = entry;
+          var old = _dirTasks[index];
+          return old.id != task.id || old.state != task.state;
+        });
     _dirTasks = dirTasks;
-    var currentIds = dirTasks.map((task) => task.id).toSet();
-    var hasNewTask = !_knownTaskIds.containsAll(currentIds);
+    if (phaseChanged) {
+      _taskFileDetailsFetchedAt.clear();
+      unawaited(refreshFiles());
+      return;
+    }
+    if (_refreshingFiles) return;
     var now = DateTime.now();
-    if (!hasNewTask &&
-        _lastStoreRefreshAt != null &&
+    if (_lastStoreRefreshAt != null &&
         now.difference(_lastStoreRefreshAt!) < _minStoreRefreshInterval) {
       return;
     }
@@ -232,7 +248,7 @@ class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
     unawaited(
       Future<void>.microtask(() async {
         _storeRefreshScheduled = false;
-        if (!mounted) return;
+        if (!mounted || !pageActive) return;
         await _refreshStoreState();
       }),
     );
@@ -240,22 +256,10 @@ class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
 
   /// 响应 store 通知：刷新文件详情，让 BMF 文件级进度跟随引擎更新。
   ///
-  /// 常规快照更新不重复扫描目录；新任务出现时才走完整目录扫描，
-  /// 用于发现磁盘上的新文件。
+  /// 字节变化只更新文件进度，成员或阶段改变时才立即重扫目录。
   Future<void> _refreshStoreState() async {
+    if (_refreshingFiles) return;
     var generation = ++_refreshGeneration;
-    var store = ref.read(btDownloadStoreProvider.notifier);
-    var currentIds = _tasksForDir(store.tasks).map((task) => task.id).toSet();
-    // 新任务出现在当前集合中，但不在已知集合中。
-    var hasNewTask = !_knownTaskIds.containsAll(currentIds);
-    _knownTaskIds
-      ..clear()
-      ..addAll(currentIds);
-    if (!mounted || generation != _refreshGeneration) return;
-    if (hasNewTask) {
-      await refreshFiles();
-      return;
-    }
     await _refreshTaskFileDetails(widget.downloadDir, generation);
     if (!mounted || generation != _refreshGeneration) return;
     setState(() {});
@@ -263,21 +267,17 @@ class _BmfFileExpanderState extends ConsumerState<BmfFileExpander> {
 
   @override
   Widget build(BuildContext context) {
-    _downloadStore = ref.watch(btDownloadStoreProvider);
-    // 引擎快照按字节刷新，这里只监听任务 id 与阶段状态，避免每帧重建；
-    // 状态转换时刷新文件详情，让 BMF 文件级进度跟上。
-    ref.listen<List<(String, String)>>(
-      btDownloadStoreProvider.select(
-        (store) => [for (var task in store.tasks) (task.id, task.state)],
-      ),
-      (_, _) {
-        if (mounted) _scheduleRefresh();
-      },
-    );
+    // 只在当前目录的任务变化时刷新，使用通知携带的新快照。
+    if (pageActive) {
+      ref.listen(
+        btDownloadStoreProvider.select((store) => store.tasks),
+        (_, tasks) => _scheduleRefresh(tasks),
+      );
+    }
     var accentColor = FluentTheme.of(context).accentColor;
     _dirState = computeDirDownloadState(
       dir: widget.downloadDir,
-      tasks: _downloadStore.tasks,
+      tasks: ref.read(btDownloadStoreProvider).tasks,
       fileDetailsByTaskId: _taskFileDetails,
       dirFileNames: files,
     );

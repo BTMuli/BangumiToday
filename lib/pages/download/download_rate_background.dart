@@ -1,5 +1,4 @@
 // Dart imports:
-import 'dart:async';
 import 'dart:math' as math;
 
 // Flutter imports:
@@ -10,42 +9,9 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 // Project imports:
-import '../../core/services/bt_engine_client.dart';
 import '../../core/theme/bt_theme.dart';
-import '../../store/bt_download_store.dart';
 import 'download_rate_history.dart';
-
-final downloadRateGraphsVisibleProvider =
-    NotifierProvider<DownloadRateGraphsVisible, bool>(
-      DownloadRateGraphsVisible.new,
-    );
-
-class DownloadRateGraphsVisible extends Notifier<bool> {
-  @override
-  bool build() => true;
-
-  void toggle() => state = !state;
-}
-
-final _rateHistoryProvider = Provider.autoDispose<DownloadRateHistory>((ref) {
-  var history = DownloadRateHistory();
-  void sample() {
-    var store = ref.read(btDownloadStoreProvider);
-    history.record({
-      if (store.engineState == BtEngineClientState.ready)
-        for (var task in store.tasks)
-          task.id: (download: task.downloadRate, upload: task.uploadRate),
-    }, history.elapsed);
-  }
-
-  sample();
-  var timer = Timer.periodic(const Duration(seconds: 1), (_) => sample());
-  ref.onDispose(() {
-    timer.cancel();
-    history.dispose();
-  });
-  return history;
-});
+import 'download_rate_providers.dart';
 
 class DownloadRateBackground extends ConsumerStatefulWidget {
   const DownloadRateBackground({required this.child, this.taskIds, super.key});
@@ -129,7 +95,7 @@ class _DownloadRateBackgroundState extends ConsumerState<DownloadRateBackground>
       _visible = visible;
       _syncAnimation();
     }
-    var history = ref.watch(_rateHistoryProvider);
+    var history = ref.watch(downloadRateHistoryProvider);
     if (_history != history) {
       _history?.removeListener(_syncAnimation);
       _history = history..addListener(_syncAnimation);

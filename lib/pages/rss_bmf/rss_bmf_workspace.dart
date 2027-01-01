@@ -26,6 +26,7 @@ import '../../models/database/app_rss_cache_model.dart';
 import '../../models/database/app_subscription_model.dart';
 import '../../models/rss/rss.dart';
 import '../../providers/app_providers.dart';
+import '../../providers/window_visibility.dart';
 import '../../request/bangumi/bangumi_api.dart';
 import '../../ui/bt_dialog.dart';
 import '../../ui/bt_icon.dart';
@@ -57,7 +58,7 @@ class RssBmfWorkspace extends ConsumerStatefulWidget {
 }
 
 abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
-    with AutomaticKeepAliveClientMixin, BTNotificationView {
+    with AutomaticKeepAliveClientMixin, BTNotificationView, BTPageActivity {
   @override
   bool displaysNotification(BTNotificationTarget target) => target is RssUpdate;
 
@@ -80,6 +81,7 @@ abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
   String _loadedSubjectSignature = '';
   int _statusLoadGeneration = 0;
   int _subjectLoadGeneration = 0;
+  bool _loadingSubjects = false;
   bool _refreshing = false;
   bool _clearingRecovery = false;
 
@@ -103,28 +105,31 @@ abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
   @override
   void initState() {
     super.initState();
-    _broadcastTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-      _refreshBroadcastClock();
-    });
     _calendarSettingsSubscription = ref
         .read(appStoreProvider.notifier)
         .watchCalendarSettings()
         .listen((_) {
-          if (mounted) setState(() => _loadedSubjectSignature = '');
+          _loadedSubjectSignature = '';
+          if (mounted && pageActive) setState(() {});
         });
     _statusSubscription = BmfRssService.instance.statusStream.listen((event) {
       if (!mounted) return;
-      setState(() {
-        _statusRevisions.update(
-          event.subject,
-          (value) => value + 1,
-          ifAbsent: () => 1,
-        );
-        _filterModel.pendingCounts[event.subject] = event.pendingCount;
-      });
+      _statusRevisions.update(
+        event.subject,
+        (value) => value + 1,
+        ifAbsent: () => 1,
+      );
+      _filterModel.pendingCounts[event.subject] = event.pendingCount;
+      if (pageActive) setState(() {});
     });
     _updateSubscription = BmfRssService.instance.updateStream.listen((event) {
       if (!mounted) return;
+      if (!pageActive) {
+        // 后台可能连收多条订阅更新，回到工作台只读一次存储。
+        _loadedStatusSignature = '';
+        _statusLoadGeneration++;
+        return;
+      }
       var subject = event.subject;
       setState(() {
         _updateRevisions.update(
@@ -135,6 +140,28 @@ abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
       });
       unawaited(_loadUpdateStateForSubject(subject, _statusLoadGeneration));
     });
+  }
+
+  @override
+  void onPageActivityChanged(bool active) {
+    if (!active) {
+      _broadcastTimer?.cancel();
+      _broadcastTimer = null;
+      if (_loadingSubjects) {
+        _subjectLoadGeneration++;
+        _loadingSubjects = false;
+        _loadedSubjectSignature = '';
+      }
+      return;
+    }
+    _broadcastTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      _refreshBroadcastClock();
+    });
+    var refreshAt = _nextSubjectRefresh;
+    if (refreshAt != null && !DateTime.now().isBefore(refreshAt)) {
+      _loadedSubjectSignature = '';
+    }
+    setState(() {});
   }
 
   /// 仅在放送分类实际变化时重建，避免每分钟无意义整页 setState。
@@ -240,6 +267,7 @@ abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
       _loadedSubjectSignature = subjectSignature;
       _nextSubjectRefresh = null;
       var generation = ++_subjectLoadGeneration;
+      _loadingSubjects = true;
       unawaited(_loadSubjectData(bmfList, generation));
     }
     var rssSignature = bmfList
@@ -265,13 +293,16 @@ abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
       var collections = await ref
           .read(bangumiRepositoryProvider)
           .getLocalCollections();
+      if (!mounted || generation != _subjectLoadGeneration) return;
       var byId = {for (var item in collections) item.subjectId: item.subject};
       var schedules = await ref
           .read(bangumiDatasetRepositoryProvider)
           .readItemsForSubjects(bmfList.map((item) => item.subject).toSet());
+      if (!mounted || generation != _subjectLoadGeneration) return;
       var nightMode = await ref
           .read(appStoreProvider.notifier)
           .readCalendarNightMode();
+      if (!mounted || generation != _subjectLoadGeneration) return;
       var entries = await Future.wait(
         bmfList.map((item) async {
           var cached = await BgmSubjectCache().read(
@@ -347,6 +378,8 @@ abstract class _RssBmfWorkspaceStateBase extends ConsumerState<RssBmfWorkspace>
         );
       }
       BTLogTool.warn('Failed to load BMF subject cache: $error');
+    } finally {
+      if (generation == _subjectLoadGeneration) _loadingSubjects = false;
     }
   }
 
@@ -675,7 +708,7 @@ class _RssBmfWorkspaceState extends _RssBmfWorkspaceStateBase
     _applyNavigationIntent(navigation);
     return bmfListAsync.when(
       data: (bmfList) {
-        _scheduleDataLoad(bmfList);
+        if (pageActive) _scheduleDataLoad(bmfList);
         _filterModel.applyFilter(bmfList);
         var active = TickerMode.valuesOf(context).enabled
             ? {

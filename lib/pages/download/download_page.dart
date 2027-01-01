@@ -1,6 +1,3 @@
-// Dart imports:
-import 'dart:async';
-
 // Package imports:
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:fluent_ui/fluent_ui.dart';
@@ -23,6 +20,7 @@ import '../../widgets/common/bt_card.dart';
 import '../../widgets/common/bt_drawer.dart';
 import '../../widgets/download/manual_download_dialog.dart';
 import 'download_rate_background.dart';
+import 'download_rate_providers.dart';
 import 'download_settings_drawer.dart';
 import 'download_task_details.dart';
 import 'download_task_helpers.dart';
@@ -34,50 +32,6 @@ part 'download_page/header_widgets.dart';
 part 'download_page/removal_dialog.dart';
 part 'download_page/subject_group.dart';
 part 'download_page/task_card.dart';
-
-/// 驱动速率/剩余时间排序的采样时钟；成员变化不依赖此时钟。
-final _downloadRateSortTickerProvider =
-    NotifierProvider.autoDispose<_DownloadRateSortTicker, int>(
-      _DownloadRateSortTicker.new,
-    );
-
-class _DownloadRateSortTicker extends Notifier<int> {
-  Timer? _timer;
-
-  @override
-  int build() {
-    _timer?.cancel();
-    _timer = Timer.periodic(downloadRateSortSampleInterval, (_) {
-      state++;
-    });
-    ref.onDispose(() {
-      _timer?.cancel();
-      _timer = null;
-    });
-    return 0;
-  }
-}
-
-/// 成员或状态变化立即重排；速率键最多按 [downloadRateSortSampleInterval] 采样。
-final _sortedDownloadIdsProvider = Provider.autoDispose
-    .family<
-      DownloadTaskOrder,
-      ({DownloadTaskSortField field, bool descending})
-    >((ref, key) {
-      ref.watch(
-        btDownloadStoreProvider.select(
-          (state) => DownloadTaskMembership(state.activeTasks),
-        ),
-      );
-      if (key.field != DownloadTaskSortField.defaultOrder) {
-        ref.watch(_downloadRateSortTickerProvider);
-      }
-      var values = DownloadTaskSortValues(
-        ref.read(btDownloadStoreProvider).activeTasks,
-        key.field,
-      );
-      return DownloadTaskOrder(values.sortedIds(descending: key.descending));
-    });
 
 class DownloadPage extends ConsumerStatefulWidget {
   const DownloadPage({super.key});
@@ -112,14 +66,15 @@ class _DownloadPageState extends ConsumerState<DownloadPage>
 
   @override
   Widget build(BuildContext context) {
-    ref.listen(
-      btDownloadStoreProvider.select(
-        (store) => Object.hashAll(store.tasks.map((task) => task.id)),
-      ),
-      (_, _) {
-        _pruneSelection(ref.read(btDownloadStoreProvider));
-      },
-    );
+    if (_selecting && _selectedIds.isNotEmpty) {
+      // 速率和字节数更新会复用这两份列表，无需逐次遍历并计算任务 ID 哈希。
+      ref.listen(
+        btDownloadStoreProvider.select(
+          (store) => (store.activeEntries, store.stoppedEntries),
+        ),
+        (_, _) => _pruneSelection(ref.read(btDownloadStoreProvider)),
+      );
+    }
     var tasks = ref.watch(
       btDownloadStoreProvider.select(
         (store) => _tabIndex == 0 ? store.activeEntries : store.stoppedEntries,
@@ -301,8 +256,9 @@ class _DownloadPageState extends ConsumerState<DownloadPage>
 
   void _pruneSelection(BtDownloadState store) {
     if (_selectedIds.isEmpty) return;
-    var knownIds = store.tasks.map((task) => task.id).toSet();
-    var stale = _selectedIds.difference(knownIds);
+    var stale = _selectedIds
+        .where((id) => !store.tasksById.containsKey(id))
+        .toList();
     if (stale.isEmpty) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -550,7 +506,7 @@ class _DownloadTaskPane extends ConsumerWidget {
       var visible = taskIds.toSet();
       taskIds = ref
           .watch(
-            _sortedDownloadIdsProvider((
+            sortedDownloadIdsProvider((
               field: sortField,
               descending: sortDescending,
             )),
