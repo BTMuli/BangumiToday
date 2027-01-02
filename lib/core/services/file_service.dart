@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 // Project imports:
 import '../../core/logging/log_tool.dart';
@@ -55,6 +56,9 @@ Future<String> playbackTensorRtDirectory() {
     return directory;
   }();
 }
+
+/// 目录不存在与系统无法打开目录是不同的失败原因。
+enum DirectoryOpenResult { opened, notFound, failed }
 
 /// 文件工具
 class BTFileTool {
@@ -163,21 +167,28 @@ class BTFileTool {
   }
 
   /// 打开目录
-  Future<bool> openDir(String dirPath) async {
-    var check = await isDirExist(dirPath);
-    if (!check) return false;
+  Future<DirectoryOpenResult> openDir(String dirPath) async {
     try {
-      var result = await Process.run(
-        Platform.isMacOS ? '/usr/bin/open' : 'explorer',
-        [path.absolute(dirPath)],
-        runInShell: false,
-      );
-      if (result.exitCode == 0) return true;
+      if (!await isDirExist(dirPath)) return DirectoryOpenResult.notFound;
+      if (Platform.isWindows) {
+        // url_launcher 使用 ShellExecuteW；Explorer 的进程退出码不代表打开结果。
+        var opened = await launchUrl(
+          Uri.directory(path.absolute(dirPath)),
+          mode: LaunchMode.externalApplication,
+        );
+        if (opened) return DirectoryOpenResult.opened;
+        BTLogTool.warn('打开目录失败：$dirPath（Shell 未能打开目录）');
+        return DirectoryOpenResult.failed;
+      }
+      var result = await Process.run('/usr/bin/open', [
+        path.absolute(dirPath),
+      ], runInShell: false);
+      if (result.exitCode == 0) return DirectoryOpenResult.opened;
       BTLogTool.warn('打开目录失败：$dirPath（退出码 ${result.exitCode}）');
-    } on ProcessException catch (error) {
+    } on Exception catch (error) {
       BTLogTool.warn('打开目录失败：$dirPath，$error');
     }
-    return false;
+    return DirectoryOpenResult.failed;
   }
 
   /// 将unit8list写入文件并返回文件路径

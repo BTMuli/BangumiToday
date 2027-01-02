@@ -106,8 +106,15 @@ extension _ResourceFiles on _SubjectDetailResourcesState {
                       '打开下载目录',
                       FluentIcons.folder_open,
                       () => _run(() async {
-                        if (!await _fileTool.openDir(directory) && mounted) {
-                          await BtInfobar.error(context, '下载目录不存在');
+                        var result = await _fileTool.openDir(directory);
+                        if (!mounted) return;
+                        switch (result) {
+                          case DirectoryOpenResult.opened:
+                            break;
+                          case DirectoryOpenResult.notFound:
+                            await BtInfobar.error(context, '下载目录不存在');
+                          case DirectoryOpenResult.failed:
+                            await BtInfobar.error(context, '打开下载目录失败');
                         }
                       }),
                     ),

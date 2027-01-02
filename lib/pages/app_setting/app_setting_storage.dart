@@ -241,9 +241,15 @@ class _AppSettingStorageState extends ConsumerState<AppSettingStorage> {
 
   Future<void> _openLogDirectory(String directory) async {
     try {
-      var opened = await BTFileTool().openDir(directory);
-      if (!opened && mounted) {
-        await BtInfobar.info(context, '日志目录已不存在，请刷新日志列表');
+      var result = await BTFileTool().openDir(directory);
+      if (!mounted) return;
+      switch (result) {
+        case DirectoryOpenResult.opened:
+          break;
+        case DirectoryOpenResult.notFound:
+          await BtInfobar.info(context, '日志目录已不存在，请刷新日志列表');
+        case DirectoryOpenResult.failed:
+          await BtInfobar.error(context, '打开日志目录失败');
       }
     } catch (error) {
       if (mounted) await BtInfobar.error(context, '打开日志目录失败：$error');
