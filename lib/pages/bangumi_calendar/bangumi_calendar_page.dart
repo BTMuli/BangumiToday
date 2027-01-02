@@ -1090,11 +1090,12 @@ class _BangumiCalendarPageState extends ConsumerState<BangumiCalendarPage>
           onPressed: () => onTapSlot(slot),
           style: headerButtonStyle(context, selected: isActive),
           child: ExcludeSemantics(
-            child: Wrap(
-              alignment: WrapAlignment.center,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
               spacing: 6,
-              runSpacing: 2,
               children: [
                 Text(
                   date.day.toString().padLeft(2, '0'),
